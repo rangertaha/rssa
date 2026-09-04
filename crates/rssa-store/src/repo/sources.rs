@@ -1,0 +1,400 @@
+//! Source records — the URIs the scheduler fires on.
+
+use crate::dto::{config_map_to_json, json_to_value, status_str, table, SourceRow};
+use crate::repo::{db_err, is_unique_violation};
+use crate::Store;
+use rssa_core::model::{Domain, DomainId, Source, SourceId, SourceStatus};
+use rssa_core::{Error, Result};
+use std::collections::BTreeMap;
+use surrealdb::types::Datetime;
+use url::Url;
+
+/// The fields `rssa feed update` may change. `None` leaves a field alone, which
+/// is what makes `update` a merge rather than a replace.
+#[derive(Debug, Default, Clone)]
+pub struct SourceUpdate {
+    /// Replaces the whole schedule set — `feed update <url> -s '@hourly'` reads
+    /// as "this feed is now hourly", not "also hourly".
+    pub schedules: Option<Vec<String>>,
+    pub downloaders: Option<Vec<String>>,
+    pub enabled: Option<bool>,
+    pub title: Option<String>,
+    pub config: Option<BTreeMap<String, toml::Value>>,
+}
+
+impl SourceUpdate {
+    pub fn is_empty(&self) -> bool {
+        self.schedules.is_none()
+            && self.downloaders.is_none()
+            && self.enabled.is_none()
+            && self.title.is_none()
+            && self.config.is_none()
+    }
+}
+
+pub struct Sources<'a> {
+    store: &'a Store,
+}
+
+impl<'a> Sources<'a> {
+    pub(crate) fn new(store: &'a Store) -> Self {
+        Self { store }
+    }
+
+    /// Every source, including disabled ones. The scheduler loads this at
+    /// startup and filters itself.
+    pub async fn list(&self) -> Result<Vec<Source>> {
+        self.query_sources("SELECT * FROM source ORDER BY url", vec![])
+            .await
+    }
+
+    pub async fn list_by_domain(&self, domain: &DomainId) -> Result<Vec<Source>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM source WHERE domain = type::record($tb, $id) ORDER BY url")
+            .bind(("tb", table::DOMAIN))
+            .bind(("id", domain.0.clone()))
+            .await
+            .map_err(|e| db_err("listing sources", e))?;
+        let rows: Vec<SourceRow> = res.take(0).map_err(|e| db_err("listing sources", e))?;
+        rows.into_iter().map(Source::try_from).collect()
+    }
+
+    /// Direct children of a source — one level of the `URI -> URI` chain.
+    pub async fn children(&self, parent: &SourceId) -> Result<Vec<Source>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM source WHERE parent = type::record($tb, $id) ORDER BY url")
+            .bind(("tb", table::SOURCE))
+            .bind(("id", parent.0.clone()))
+            .await
+            .map_err(|e| db_err("listing child sources", e))?;
+        let rows: Vec<SourceRow> = res
+            .take(0)
+            .map_err(|e| db_err("listing child sources", e))?;
+        rows.into_iter().map(Source::try_from).collect()
+    }
+
+    pub async fn get(&self, id: &SourceId) -> Result<Option<Source>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM type::record($tb, $id)")
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .await
+            .map_err(|e| db_err("fetching a source", e))?;
+        let row: Option<SourceRow> = res.take(0).map_err(|e| db_err("fetching a source", e))?;
+        row.map(Source::try_from).transpose()
+    }
+
+    /// Look a source up by URL — how every `rssa feed` verb addresses one.
+    pub async fn by_url(&self, url: &Url) -> Result<Option<Source>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM source WHERE url = $url LIMIT 1")
+            .bind(("url", url.to_string()))
+            .await
+            .map_err(|e| db_err("fetching a source by url", e))?;
+        let row: Option<SourceRow> = res.take(0).map_err(|e| db_err("fetching a source", e))?;
+        row.map(Source::try_from).transpose()
+    }
+
+    /// Create a source under `domain`.
+    ///
+    /// Fails with a clear message if the URL is already tracked, rather than
+    /// silently creating a second copy that would fetch the same feed twice.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn create(
+        &self,
+        domain: &Domain,
+        url: &Url,
+        downloaders: Vec<String>,
+        schedules: Vec<String>,
+        parent: Option<&SourceId>,
+        config: BTreeMap<String, toml::Value>,
+    ) -> Result<Source> {
+        if self.by_url(url).await?.is_some() {
+            return Err(Error::Invalid(format!("{url} is already tracked")));
+        }
+
+        let now = Datetime::from(chrono::Utc::now());
+        let mut q = self
+            .store
+            .db()
+            .query(
+                "CREATE source SET
+                     domain = type::record($dtb, $did),
+                     parent = IF $pid = NONE THEN NONE ELSE type::record($stb, $pid) END,
+                     url = $url, title = NONE,
+                     downloaders = $downloaders, schedules = $schedules,
+                     config = $config, enabled = true, status = 'new',
+                     etag = NONE, last_modified = NONE,
+                     last_run = NONE, next_run = NONE, last_error = NONE,
+                     failure_count = 0, backoff_until = NONE, item_count = 0,
+                     created_at = $now, updated_at = $now",
+            )
+            .bind(("dtb", table::DOMAIN))
+            .bind(("did", domain.id.0.clone()))
+            .bind(("stb", table::SOURCE))
+            .bind(("pid", parent.map(|p| p.0.clone())))
+            .bind(("url", url.to_string()))
+            .bind(("downloaders", downloaders))
+            .bind(("schedules", schedules))
+            .bind(("config", json_to_value(&config_map_to_json(&config))))
+            .bind(("now", now))
+            .await
+            .map_err(|e| db_err("creating a source", e))?;
+
+        let errs = q.take_errors();
+        if let Some((_, e)) = errs.into_iter().next() {
+            let msg = e.to_string();
+            if is_unique_violation(&msg) {
+                return Err(Error::Invalid(format!("{url} is already tracked")));
+            }
+            return Err(db_err("creating a source", msg));
+        }
+
+        let row: Option<SourceRow> = q.take(0).map_err(|e| db_err("creating a source", e))?;
+        row.ok_or_else(|| Error::store("creating a source returned no record"))
+            .and_then(Source::try_from)
+    }
+
+    /// Apply a partial update. Absent fields are left as they are.
+    pub async fn update(&self, id: &SourceId, update: SourceUpdate) -> Result<Source> {
+        if update.is_empty() {
+            return self
+                .get(id)
+                .await?
+                .ok_or_else(|| Error::NotFound(format!("source {id}")));
+        }
+
+        let config_json = update
+            .config
+            .as_ref()
+            .map(|c| json_to_value(&config_map_to_json(c)));
+
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) MERGE {
+                     schedules:   IF $schedules   = NONE THEN schedules   ELSE $schedules   END,
+                     downloaders: IF $downloaders = NONE THEN downloaders ELSE $downloaders END,
+                     enabled:     IF $enabled     = NONE THEN enabled     ELSE $enabled     END,
+                     title:       IF $title       = NONE THEN title       ELSE $title       END,
+                     config:      IF $config      = NONE THEN config      ELSE $config      END,
+                     updated_at:  $now
+                 }",
+            )
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .bind(("schedules", update.schedules))
+            .bind(("downloaders", update.downloaders))
+            .bind(("enabled", update.enabled))
+            .bind(("title", update.title))
+            .bind(("config", config_json))
+            .bind(("now", Datetime::from(chrono::Utc::now())))
+            .await
+            .map_err(|e| db_err("updating a source", e))?;
+
+        let row: Option<SourceRow> = res.take(0).map_err(|e| db_err("updating a source", e))?;
+        row.ok_or_else(|| Error::NotFound(format!("source {id}")))
+            .and_then(Source::try_from)
+    }
+
+    /// Store the HTTP validators from a fetch, so the next one can be
+    /// conditional and an unchanged feed costs a 304 with no body.
+    ///
+    /// Separate from [`record_success`](Self::record_success) because the two
+    /// are written by different parts of the engine: the merge task knows the
+    /// validators, the bookkeeper knows the outcome. They touch disjoint
+    /// fields, so neither can clobber the other.
+    pub async fn set_cache_hints(
+        &self,
+        id: &SourceId,
+        etag: Option<String>,
+        last_modified: Option<String>,
+    ) -> Result<()> {
+        if etag.is_none() && last_modified.is_none() {
+            return Ok(());
+        }
+        self.store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) MERGE {
+                     etag: IF $etag = NONE THEN etag ELSE $etag END,
+                     last_modified: IF $lm = NONE THEN last_modified ELSE $lm END
+                 }",
+            )
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .bind(("etag", etag))
+            .bind(("lm", last_modified))
+            .await
+            .map_err(|e| db_err("storing cache validators", e))?
+            .check()
+            .map_err(|e| db_err("storing cache validators", e))?;
+        Ok(())
+    }
+
+    /// Record the outcome of a successful run, clearing any backoff.
+    ///
+    /// Deliberately does not touch `next_run`: the scheduler owns that field
+    /// and writes it through [`set_next_run`](Self::set_next_run). Two writers
+    /// would mean a successful fetch blanking the next scheduled time.
+    pub async fn record_success(&self, id: &SourceId, new_items: u64) -> Result<()> {
+        self.store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) MERGE {
+                     status: 'ok', failure_count: 0, backoff_until: NONE, last_error: NONE,
+                     last_run: $now,
+                     item_count: item_count + $new,
+                     updated_at: $now
+                 }",
+            )
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .bind(("new", new_items as i64))
+            .bind(("now", Datetime::from(chrono::Utc::now())))
+            .await
+            .map_err(|e| db_err("recording a successful run", e))?
+            .check()
+            .map_err(|e| db_err("recording a successful run", e))?;
+        Ok(())
+    }
+
+    /// Record a failure and the backoff it earned.
+    pub async fn record_failure(
+        &self,
+        id: &SourceId,
+        error: &str,
+        backoff_until: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<u32> {
+        let status = if backoff_until.is_some() {
+            SourceStatus::Backoff
+        } else {
+            SourceStatus::Error
+        };
+
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) MERGE {
+                     status: $status,
+                     failure_count: failure_count + 1,
+                     backoff_until: $until,
+                     last_error: $error,
+                     last_run: $now,
+                     updated_at: $now
+                 }",
+            )
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .bind(("status", status_str(status)))
+            .bind(("until", backoff_until.map(Datetime::from)))
+            .bind(("error", error.to_string()))
+            .bind(("now", Datetime::from(chrono::Utc::now())))
+            .await
+            .map_err(|e| db_err("recording a failed run", e))?;
+
+        let row: Option<SourceRow> = res
+            .take(0)
+            .map_err(|e| db_err("recording a failed run", e))?;
+        Ok(row.map(|r| r.failure_count.max(0) as u32).unwrap_or(0))
+    }
+
+    /// Set the backoff deadline earned by the failures recorded so far.
+    ///
+    /// Separate from [`record_failure`](Self::record_failure) because the delay
+    /// is a function of the new failure count, which only exists after that
+    /// write returns.
+    pub async fn record_failure_backoff(
+        &self,
+        id: &SourceId,
+        until: chrono::DateTime<chrono::Utc>,
+    ) -> Result<()> {
+        self.store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) MERGE {
+                     status: 'backoff', backoff_until: $until
+                 }",
+            )
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .bind(("until", Datetime::from(until)))
+            .await
+            .map_err(|e| db_err("setting a backoff deadline", e))?
+            .check()
+            .map_err(|e| db_err("setting a backoff deadline", e))?;
+        Ok(())
+    }
+
+    /// Store the next scheduled fire time, for `rssa feed list` and the TUI.
+    pub async fn set_next_run(
+        &self,
+        id: &SourceId,
+        next_run: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<()> {
+        self.store
+            .db()
+            .query("UPDATE type::record($tb, $id) MERGE { next_run: $next }")
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .bind(("next", next_run.map(Datetime::from)))
+            .await
+            .map_err(|e| db_err("setting the next run time", e))?
+            .check()
+            .map_err(|e| db_err("setting the next run time", e))?;
+        Ok(())
+    }
+
+    /// Delete a source and every item it produced.
+    pub async fn delete(&self, id: &SourceId) -> Result<()> {
+        self.store
+            .db()
+            .query(
+                "DELETE item WHERE source = type::record($tb, $id);
+                 DELETE run  WHERE source = type::record($tb, $id);
+                 UPDATE source SET parent = NONE WHERE parent = type::record($tb, $id);
+                 DELETE type::record($tb, $id);",
+            )
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .await
+            .map_err(|e| db_err("deleting a source", e))?
+            .check()
+            .map_err(|e| db_err("deleting a source", e))?;
+        Ok(())
+    }
+
+    pub async fn count(&self) -> Result<u64> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT count() AS n FROM source GROUP ALL")
+            .await
+            .map_err(|e| db_err("counting sources", e))?;
+        let n: Option<i64> = res
+            .take((0, "n"))
+            .map_err(|e| db_err("counting sources", e))?;
+        Ok(n.unwrap_or(0).max(0) as u64)
+    }
+
+    async fn query_sources(&self, sql: &str, _binds: Vec<()>) -> Result<Vec<Source>> {
+        let mut res = self
+            .store
+            .db()
+            .query(sql)
+            .await
+            .map_err(|e| db_err("listing sources", e))?;
+        let rows: Vec<SourceRow> = res.take(0).map_err(|e| db_err("listing sources", e))?;
+        rows.into_iter().map(Source::try_from).collect()
+    }
+}

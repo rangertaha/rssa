@@ -1,0 +1,63 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all -- --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace
+
+      # The diagrams are hand-authored, so a malformed one would otherwise only
+      # be noticed when someone opened the docs.
+      - name: Diagrams are well-formed
+        run: |
+          python3 - <<'PY'
+          import pathlib, sys, xml.etree.ElementTree as ET
+          bad = []
+          for svg in sorted(pathlib.Path('docs/diagrams').glob('*.svg')):
+              try:
+                  ET.parse(svg)
+              except Exception as e:
+                  bad.append(f'{svg}: {e}')
+          if bad:
+              print('\n'.join(bad)); sys.exit(1)
+          print(f'{len(list(pathlib.Path("docs/diagrams").glob("*.svg")))} diagrams OK')
+          PY
+
+      - name: Documentation links resolve
+        run: |
+          python3 - <<'PY'
+          import re, pathlib, sys
+          broken = []
+          for md in list(pathlib.Path('docs').glob('*.md')) + [pathlib.Path('README.md')]:
+              for m in re.finditer(r'\]\(([^)#][^)]*)\)', md.read_text()):
+                  t = m.group(1).split('#')[0]
+                  if t.startswith(('http://', 'https://', 'mailto:')):
+                      continue
+                  if not (md.parent / t).exists():
+                      broken.append(f'{md} -> {t}')
+          if broken:
+              print('\n'.join(broken)); sys.exit(1)
+          print('all documentation links resolve')
+          PY

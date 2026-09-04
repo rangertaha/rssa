@@ -1,0 +1,103 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 380" role="img" aria-labelledby="t d">
+  <style><![CDATA[
+    /* Concrete colours, not CSS custom properties: var() is unsupported by
+       several SVG renderers (librsvg among them) and collapses to black.
+       Presentation attributes on the elements carry the same light values, so
+       a renderer that ignores stylesheets entirely still gets a correct
+       light-mode diagram; the dark rules below simply do not apply there. */
+    text  { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }
+    .lbl  { font-size: 13px; }
+    .sm   { font-size: 11px; fill: #656d76; }
+    .xs   { font-size: 10px; fill: #656d76; }
+    .lane { font-size: 12px; fill: #656d76; letter-spacing: .08em; }
+    .band   { fill: #f6f8fa; stroke: none; }
+    .node   { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .node-a { fill: #ffffff; stroke: #0969da; stroke-width: 2; }
+    .node-p { fill: #ffffff; stroke: #8250df; stroke-width: 2; }
+    .node-s { fill: #ffffff; stroke: #1a7f37; stroke-width: 2; }
+    .dash   { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .flow   { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    .flow-a { stroke: #0969da; stroke-width: 2;   fill: none; marker-end: url(#arrow-a); }
+    .ctrl   { stroke: #656d76; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow-m); }
+    .ah   { fill: #8c959f; }
+    .ah-a { fill: #0969da; }
+    .ah-m { fill: #656d76; }
+
+    @media (prefers-color-scheme: dark) {
+      text  { fill: #e6edf3; }
+      .sm, .xs, .lane { fill: #9198a1; }
+      .band   { fill: #161b22; }
+      .node   { fill: #0d1117; stroke: #6e7681; }
+      .node-a { fill: #0d1117; stroke: #4493f8; }
+      .node-p { fill: #0d1117; stroke: #ab7df8; }
+      .node-s { fill: #0d1117; stroke: #3fb950; }
+      .dash   { stroke: #6e7681; }
+      .flow   { stroke: #6e7681; }
+      .flow-a { stroke: #4493f8; }
+      .ctrl   { stroke: #9198a1; }
+      .ah   { fill: #6e7681; }
+      .ah-a { fill: #4493f8; }
+      .ah-m { fill: #9198a1; }
+    }
+  ]]></style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah" d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/>
+    </marker>
+    <marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah-a" d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah-m" d="M 0 0 L 10 5 L 0 10 z" fill="#656d76"/>
+    </marker>
+  </defs>
+  <title id="t">rssa system architecture</title>
+  <desc id="d">The CLI and TUI are HTTP clients of a single server process, which owns the API, the engine and the embedded SurrealDB database.</desc>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="24" y="96" width="150" height="56" rx="8"/>
+  <text class="lbl mono" x="99" y="120" text-anchor="middle">rssa feed …</text>
+  <text class="xs" x="99" y="138" text-anchor="middle">CLI</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="24" y="220" width="150" height="56" rx="8"/>
+  <text class="lbl mono" x="99" y="244" text-anchor="middle">rssa</text>
+  <text class="xs" x="99" y="262" text-anchor="middle">TUI</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 178 122 L 274 122"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 274 140 L 178 140"/>
+  <text class="xs" x="226" y="112" text-anchor="middle">HTTP</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 178 246 L 274 246"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 274 264 L 178 264"/>
+  <text class="xs" x="226" y="236" text-anchor="middle">HTTP + SSE</text>
+
+  <rect class="band" fill="#f6f8fa" x="286" y="40" width="560" height="300" rx="10"/>
+  <rect class="dash" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4" x="286" y="40" width="560" height="300" rx="10"/>
+  <text class="lane" x="302" y="66">rssa server — one process</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="308" y="92" width="104" height="222" rx="8"/>
+  <text class="lbl" x="360" y="198" text-anchor="middle">API</text>
+  <text class="xs" x="360" y="216" text-anchor="middle">axum</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="440" y="92" width="240" height="116" rx="8"/>
+  <text class="lbl" x="560" y="126" text-anchor="middle">Engine</text>
+  <text class="xs" x="560" y="148" text-anchor="middle">scheduler · downloaders · merge</text>
+  <text class="xs" x="560" y="164" text-anchor="middle">pipeline · exporters</text>
+  <text class="xs" x="560" y="186" text-anchor="middle">joined by tokio channels</text>
+
+  <ellipse class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" cx="560" cy="250" rx="120" ry="14"/>
+  <path class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" d="M 440 250 L 440 300 A 120 14 0 0 0 680 300 L 680 250"/>
+  <ellipse class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" cx="560" cy="250" rx="120" ry="14"/>
+  <text class="lbl" x="560" y="282" text-anchor="middle">SurrealDB</text>
+  <text class="xs" x="560" y="298" text-anchor="middle">embedded · surrealkv</text>
+
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 416 140 L 436 140"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 416 266 L 436 266"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 560 212 L 560 232"/>
+
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 700 134 L 790 134"/>
+  <text class="xs" x="745" y="124" text-anchor="middle">fetch</text>
+  <text class="sm" x="796" y="138">the web</text>
+
+  <text class="xs" x="302" y="332">One process opens the database. Clients never touch it, so there is only ever one writer.</text>
+</svg>

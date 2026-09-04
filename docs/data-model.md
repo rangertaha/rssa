@@ -1,0 +1,76 @@
+# Data model
+
+![The rssa data model](diagrams/data-model.svg)
+
+Five tables in an embedded SurrealDB database, all `SCHEMAFULL`. The schema
+lives in [`migrations/`](../migrations) and is applied at startup; applied
+versions are recorded in `_migration`, so a restart is a no-op and an upgrade
+runs only what is new.
+
+## The tables
+
+**`domain`** — a site. `host` is unique, and includes the port when there is
+one, because `example.com:8080` and `example.com` serve different things.
+
+**`source`** — one URI, fetched on a schedule. The interesting fields:
+
+- `downloaders[]` — more than one means their results are
+  [merged](pipeline.md).
+- `schedules[]` — one entry per `-s` flag.
+- `parent` — the source this one was discovered on, which is what forms the
+  `DOMAIN → URI → URI` chain in the diagram.
+- `etag` / `last_modified` — HTTP validators, so the next fetch is conditional.
+- `status`, `failure_count`, `backoff_until` — the health machinery the
+  [scheduler](scheduler.md) reads.
+
+**`item`** — a story. `fingerprint` is unique; see below.
+
+**`topic`** — a tag and its matching rules.
+
+**`run`** — one fetch, with its outcome and counts. What `rssa feed runs` shows.
+
+## The two indexes that carry the weight
+
+```sql
+DEFINE INDEX source_url    ON source FIELDS url         UNIQUE;
+DEFINE INDEX item_fp       ON item   FIELDS fingerprint UNIQUE;
+```
+
+`source_url` is why every `rssa feed` verb can address a feed by its URL rather
+than by an id nobody wants to type, and why tracking the same feed twice is
+refused rather than silently duplicated.
+
+`item_fp` makes deduplication a **database guarantee** rather than a hope. The
+`dedupe` stage is an optimisation on top of it: it avoids doing work that would
+be thrown away, but correctness does not depend on it. Two concurrent runs of
+one source race, and only the database can settle that.
+
+## Full-text search
+
+```sql
+DEFINE ANALYZER rssa_en TOKENIZERS class FILTERS lowercase, snowball(english);
+DEFINE INDEX item_search_title   ON item FIELDS title   FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
+DEFINE INDEX item_search_summary ON item FIELDS summary FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
+```
+
+A full-text index covers exactly one column in SurrealDB 3, so title and summary
+get one each and `rssa search` sums their BM25 scores.
+
+Article bodies are deliberately **not** indexed. Whole-body indexing multiplies
+the index size for a modest gain in recall, and title plus summary answers the
+query people actually type.
+
+## Loosely typed columns
+
+`source.config`, `item.media`, `item.extra` and `topic.rules` are
+`FLEXIBLE` objects. Their shape belongs to a plugin, not to the schema, which is
+what lets a third-party downloader store whatever it needs without a migration.
+
+These are converted structurally rather than through serde, because SurrealDB's
+`Value` derives serde as an externally-tagged enum — a plain JSON object does
+not deserialize into it, and doing it through JSON would be lossy anyway.
+
+## Next
+
+- [Pipeline](pipeline.md) — where fingerprints come from
+- [API](api.md) — how these tables are exposed

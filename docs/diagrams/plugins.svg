@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" role="img" aria-labelledby="t d">
+  <style><![CDATA[
+    /* Concrete colours, not CSS custom properties: var() is unsupported by
+       several SVG renderers (librsvg among them) and collapses to black.
+       Presentation attributes on the elements carry the same light values, so
+       a renderer that ignores stylesheets entirely still gets a correct
+       light-mode diagram; the dark rules below simply do not apply there. */
+    text  { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }
+    .lbl  { font-size: 13px; }
+    .sm   { font-size: 11px; fill: #656d76; }
+    .xs   { font-size: 10px; fill: #656d76; }
+    .lane { font-size: 12px; fill: #656d76; letter-spacing: .08em; }
+    .band   { fill: #f6f8fa; stroke: none; }
+    .node   { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .node-a { fill: #ffffff; stroke: #0969da; stroke-width: 2; }
+    .node-p { fill: #ffffff; stroke: #8250df; stroke-width: 2; }
+    .node-s { fill: #ffffff; stroke: #1a7f37; stroke-width: 2; }
+    .dash   { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .flow   { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    .flow-a { stroke: #0969da; stroke-width: 2;   fill: none; marker-end: url(#arrow-a); }
+    .ctrl   { stroke: #656d76; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow-m); }
+    .ah   { fill: #8c959f; }
+    .ah-a { fill: #0969da; }
+    .ah-m { fill: #656d76; }
+
+    @media (prefers-color-scheme: dark) {
+      text  { fill: #e6edf3; }
+      .sm, .xs, .lane { fill: #9198a1; }
+      .band   { fill: #161b22; }
+      .node   { fill: #0d1117; stroke: #6e7681; }
+      .node-a { fill: #0d1117; stroke: #4493f8; }
+      .node-p { fill: #0d1117; stroke: #ab7df8; }
+      .node-s { fill: #0d1117; stroke: #3fb950; }
+      .dash   { stroke: #6e7681; }
+      .flow   { stroke: #6e7681; }
+      .flow-a { stroke: #4493f8; }
+      .ctrl   { stroke: #9198a1; }
+      .ah   { fill: #6e7681; }
+      .ah-a { fill: #4493f8; }
+      .ah-m { fill: #9198a1; }
+    }
+  ]]></style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah" d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/>
+    </marker>
+    <marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah-a" d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah-m" d="M 0 0 L 10 5 L 0 10 z" fill="#656d76"/>
+    </marker>
+  </defs>
+  <title id="t">The plugin registry</title>
+  <desc id="d">Factories are registered by name into a central registry; the config selects them by name and the engine builds configured instances.</desc>
+
+  <text class="lane" x="24" y="34">REGISTRATION — COMPILE TIME</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="24" y="56" width="188" height="46" rx="8"/>
+  <text class="lbl mono" x="118" y="78" text-anchor="middle">rssa_plugins</text>
+  <text class="xs" x="118" y="93" text-anchor="middle">the built-ins</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="24" y="118" width="188" height="46" rx="8"/>
+  <text class="lbl mono" x="118" y="140" text-anchor="middle">your_crate</text>
+  <text class="xs" x="118" y="155" text-anchor="middle">anything you write</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="292" y="76" width="180" height="70" rx="8"/>
+  <text class="lbl" x="382" y="102" text-anchor="middle">Registry</text>
+  <text class="xs mono" x="382" y="120" text-anchor="middle">name → factory</text>
+  <text class="xs" x="382" y="136" text-anchor="middle">rejects duplicates</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 216 82 C 250 82 258 100 288 100"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 216 140 C 250 140 258 124 288 124"/>
+  <text class="xs mono" x="252" y="70" text-anchor="middle">.downloader(…)</text>
+  <text class="xs mono" x="252" y="160" text-anchor="middle">.exporter(…)</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="552" y="76" width="196" height="70" rx="8"/>
+  <text class="lbl mono" x="650" y="100" text-anchor="middle">config.toml</text>
+  <text class="xs mono" x="650" y="118" text-anchor="middle">[downloaders.feed]</text>
+  <text class="xs mono" x="650" y="134" text-anchor="middle">enabled = true</text>
+  <path class="ctrl" fill="none" stroke="#656d76" stroke-width="1.4" stroke-dasharray="5 4" d="M 548 110 L 478 110"/>
+  <text class="xs" x="513" y="100" text-anchor="middle">selects</text>
+
+  <line class="dash" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4" x1="24" y1="188" x2="856" y2="188"/>
+  <text class="lane" x="24" y="218">THE THREE TRAITS</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="24" y="238" width="252" height="122" rx="8"/>
+  <text class="lbl mono" x="150" y="264" text-anchor="middle">Downloader</text>
+  <text class="xs mono" x="150" y="288" text-anchor="middle">fetch(ctx, target)</text>
+  <text class="xs mono" x="150" y="304" text-anchor="middle">→ Fetched</text>
+  <text class="xs" x="150" y="326" text-anchor="middle">items · discovered URIs</text>
+  <text class="xs" x="150" y="342" text-anchor="middle">ETag / Last-Modified</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="314" y="238" width="252" height="122" rx="8"/>
+  <text class="lbl mono" x="440" y="264" text-anchor="middle">Stage</text>
+  <text class="xs mono" x="440" y="288" text-anchor="middle">process(ctx, batch)</text>
+  <text class="xs mono" x="440" y="304" text-anchor="middle">→ Batch</text>
+  <text class="xs" x="440" y="326" text-anchor="middle">enrich, or return fewer</text>
+  <text class="xs" x="440" y="342" text-anchor="middle">items to filter</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="604" y="238" width="252" height="122" rx="8"/>
+  <text class="lbl mono" x="730" y="264" text-anchor="middle">Exporter</text>
+  <text class="xs mono" x="730" y="288" text-anchor="middle">export(batch)</text>
+  <text class="xs mono" x="730" y="304" text-anchor="middle">→ ExportReport</text>
+  <text class="xs" x="730" y="326" text-anchor="middle">flush() on shutdown</text>
+  <text class="xs" x="730" y="342" text-anchor="middle">failures are isolated</text>
+
+  <text class="xs" x="24" y="392">Each trait has a matching factory, because one plugin type backs many sources: the html downloader carries different</text>
+  <text class="xs" x="24" y="406">selectors per site. A factory receives that source's options as an opaque table and deserializes them itself, so plugin</text>
+  <text class="xs" x="24" y="420">options never have to be declared in rssa-core.</text>
+</svg>

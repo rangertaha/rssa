@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 430" role="img" aria-labelledby="t d">
+  <style><![CDATA[
+    /* Concrete colours, not CSS custom properties: var() is unsupported by
+       several SVG renderers (librsvg among them) and collapses to black.
+       Presentation attributes on the elements carry the same light values, so
+       a renderer that ignores stylesheets entirely still gets a correct
+       light-mode diagram; the dark rules below simply do not apply there. */
+    text  { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }
+    .lbl  { font-size: 13px; }
+    .sm   { font-size: 11px; fill: #656d76; }
+    .xs   { font-size: 10px; fill: #656d76; }
+    .lane { font-size: 12px; fill: #656d76; letter-spacing: .08em; }
+    .band   { fill: #f6f8fa; stroke: none; }
+    .node   { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .node-a { fill: #ffffff; stroke: #0969da; stroke-width: 2; }
+    .node-p { fill: #ffffff; stroke: #8250df; stroke-width: 2; }
+    .node-s { fill: #ffffff; stroke: #1a7f37; stroke-width: 2; }
+    .dash   { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .flow   { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    .flow-a { stroke: #0969da; stroke-width: 2;   fill: none; marker-end: url(#arrow-a); }
+    .ctrl   { stroke: #656d76; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow-m); }
+    .ah   { fill: #8c959f; }
+    .ah-a { fill: #0969da; }
+    .ah-m { fill: #656d76; }
+
+    @media (prefers-color-scheme: dark) {
+      text  { fill: #e6edf3; }
+      .sm, .xs, .lane { fill: #9198a1; }
+      .band   { fill: #161b22; }
+      .node   { fill: #0d1117; stroke: #6e7681; }
+      .node-a { fill: #0d1117; stroke: #4493f8; }
+      .node-p { fill: #0d1117; stroke: #ab7df8; }
+      .node-s { fill: #0d1117; stroke: #3fb950; }
+      .dash   { stroke: #6e7681; }
+      .flow   { stroke: #6e7681; }
+      .flow-a { stroke: #4493f8; }
+      .ctrl   { stroke: #9198a1; }
+      .ah   { fill: #6e7681; }
+      .ah-a { fill: #4493f8; }
+      .ah-m { fill: #9198a1; }
+    }
+  ]]></style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah" d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/>
+    </marker>
+    <marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah-a" d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah-m" d="M 0 0 L 10 5 L 0 10 z" fill="#656d76"/>
+    </marker>
+  </defs>
+  <title id="t">How the scheduler plans fetches</title>
+  <desc id="d">Each source and schedule expression pair becomes one timer in a heap ordered by fire time; jitter spreads them and backoff suppresses failing sources.</desc>
+
+  <text class="lane" x="24" y="34">A SOURCE WITH TWO SCHEDULES</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="24" y="56" width="228" height="76" rx="8"/>
+  <text class="lbl mono" x="138" y="80" text-anchor="middle">example.com/feed.xml</text>
+  <text class="xs mono" x="138" y="102" text-anchor="middle">-s '@hourly'  -s '@daily'</text>
+  <text class="xs" x="138" y="120" text-anchor="middle">one source, two expressions</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 256 82 C 288 82 296 84 316 84"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 256 106 C 288 106 296 128 316 128"/>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="320" y="64" width="188" height="40" rx="6"/>
+  <text class="lbl mono" x="414" y="82" text-anchor="middle">timer  @hourly</text>
+  <text class="xs" x="414" y="97" text-anchor="middle">next 11:00 + jitter</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="320" y="112" width="188" height="40" rx="6"/>
+  <text class="lbl mono" x="414" y="130" text-anchor="middle">timer  @daily</text>
+  <text class="xs" x="414" y="145" text-anchor="middle">next 00:00 + jitter</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="576" y="64" width="188" height="88" rx="8"/>
+  <text class="lbl" x="670" y="90" text-anchor="middle">BinaryHeap</text>
+  <text class="xs" x="670" y="110" text-anchor="middle">ordered by fire time</text>
+  <text class="xs mono" x="670" y="130" text-anchor="middle">sleep_until(head)</text>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 512 84 L 572 92"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 512 132 L 572 124"/>
+
+  <text class="xs" x="24" y="164">Each pair gets its own timer, so the two never interfere: the hourly one firing does not move the daily one.</text>
+
+  <line class="dash" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4" x1="24" y1="192" x2="856" y2="192"/>
+  <text class="lane" x="24" y="222">WHEN A TIMER FIRES</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="24" y="242" width="150" height="52" rx="8"/>
+  <text class="lbl" x="99" y="264" text-anchor="middle">due?</text>
+  <text class="xs" x="99" y="281" text-anchor="middle">pop the heap head</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="226" y="242" width="164" height="52" rx="8"/>
+  <text class="lbl" x="308" y="264" text-anchor="middle">reschedule first</text>
+  <text class="xs" x="308" y="281" text-anchor="middle">from the planned time</text>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 178 268 L 222 268"/>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="442" y="242" width="164" height="52" rx="8"/>
+  <text class="lbl" x="524" y="264" text-anchor="middle">in backoff?</text>
+  <text class="xs" x="524" y="281" text-anchor="middle">skip, keep the slot</text>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 394 268 L 438 268"/>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="658" y="242" width="182" height="52" rx="8"/>
+  <text class="lbl mono" x="749" y="264" text-anchor="middle">try_send(FetchJob)</text>
+  <text class="xs" x="749" y="281" text-anchor="middle">never blocks the tick</text>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 610 268 L 654 268"/>
+
+  <text class="xs" x="24" y="332">Rescheduling is anchored to the time the timer was <tspan class="mono">planned</tspan> for, not to the moment it actually ran. A tick that</text>
+  <text class="xs" x="24" y="346">arrives 45 seconds late still puts the next fire on the hour, so an hourly feed does not drift later all day.</text>
+  <text class="xs" x="24" y="368">Jitter is derived from the source id, not from a random number, so a source keeps the same offset across restarts —</text>
+  <text class="xs" x="24" y="382">predictable, and still enough to stop a thousand hourly feeds stampeding on the stroke of the hour.</text>
+  <text class="xs" x="24" y="404">Backoff grows as base × factor^(failures−1), capped. A failing feed keeps its place in the rotation but is not fetched.</text>
+</svg>

@@ -1,0 +1,579 @@
+//! Integration tests for the store, against an in-memory SurrealDB.
+//!
+//! These run the real schema and the real queries, so they catch SurrealQL
+//! mistakes that unit tests cannot.
+
+use rssa_core::model::*;
+use rssa_store::repo::{ItemFilter, SourceUpdate};
+use rssa_store::Store;
+use std::collections::BTreeMap;
+use url::Url;
+
+async fn store() -> Store {
+    Store::memory().await.expect("in-memory store")
+}
+
+fn url(s: &str) -> Url {
+    Url::parse(s).unwrap()
+}
+
+fn item(source: &Source, fingerprint: &str, title: &str) -> Item {
+    Item {
+        id: None,
+        source: source.id.clone(),
+        domain: source.domain.clone(),
+        url: format!("https://example.com/{fingerprint}"),
+        guid: None,
+        fingerprint: fingerprint.to_string(),
+        title: title.to_string(),
+        summary: Some(format!("summary of {title}")),
+        content: None,
+        author: None,
+        lang: None,
+        published_at: Some(chrono::Utc::now()),
+        fetched_at: chrono::Utc::now(),
+        categories: vec![],
+        topics: vec![],
+        media: vec![],
+        provenance: vec!["feed".into()],
+        read: false,
+        starred: false,
+        extra: BTreeMap::new(),
+    }
+}
+
+async fn a_source(store: &Store, url_str: &str) -> Source {
+    let domain = store.domains().ensure("example.com").await.unwrap();
+    store
+        .sources()
+        .create(
+            &domain,
+            &url(url_str),
+            vec!["feed".into()],
+            vec!["@hourly".into()],
+            None,
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_domain_is_created_once_and_reused() {
+    let store = store().await;
+    let a = store.domains().ensure("example.com").await.unwrap();
+    let b = store.domains().ensure("example.com").await.unwrap();
+    assert_eq!(a.id, b.id, "ensure must not create a second domain");
+    assert_eq!(store.domains().list().await.unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_source_round_trips_with_its_schedules_and_downloaders() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    assert_eq!(source.schedules, vec!["@hourly"]);
+    assert_eq!(source.downloaders, vec!["feed"]);
+    assert_eq!(source.status, SourceStatus::New);
+    assert!(source.enabled);
+
+    let fetched = store
+        .sources()
+        .by_url(&url("https://example.com/feed.xml"))
+        .await
+        .unwrap();
+    assert_eq!(fetched.unwrap().id, source.id);
+}
+
+#[tokio::test]
+async fn multiple_schedules_and_downloaders_survive_a_round_trip() {
+    let store = store().await;
+    let domain = store.domains().ensure("example.com").await.unwrap();
+    let source = store
+        .sources()
+        .create(
+            &domain,
+            &url("https://example.com/feed.xml"),
+            vec!["feed".into(), "html".into()],
+            vec!["@hourly".into(), "@daily".into()],
+            None,
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+
+    // This is the `-s '@hourly' -s '@daily'` case from the README, and the
+    // two-downloader fan-out from the architecture diagram.
+    assert_eq!(source.schedules, vec!["@hourly", "@daily"]);
+    assert_eq!(source.downloaders, vec!["feed", "html"]);
+}
+
+#[tokio::test]
+async fn tracking_the_same_url_twice_is_refused() {
+    let store = store().await;
+    a_source(&store, "https://example.com/feed.xml").await;
+
+    let domain = store.domains().ensure("example.com").await.unwrap();
+    let err = store
+        .sources()
+        .create(
+            &domain,
+            &url("https://example.com/feed.xml"),
+            vec![],
+            vec![],
+            None,
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("already tracked"), "{err}");
+}
+
+#[tokio::test]
+async fn update_replaces_schedules_but_leaves_untouched_fields_alone() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    let updated = store
+        .sources()
+        .update(
+            &source.id,
+            SourceUpdate {
+                schedules: Some(vec!["@daily".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // `feed update <url> -s '@daily'` means "this feed is now daily".
+    assert_eq!(updated.schedules, vec!["@daily"]);
+    // Everything not named is preserved.
+    assert_eq!(updated.downloaders, vec!["feed"]);
+    assert!(updated.enabled);
+    assert_eq!(updated.url, source.url);
+}
+
+#[tokio::test]
+async fn per_source_plugin_config_round_trips_through_toml() {
+    let store = store().await;
+    let domain = store.domains().ensure("example.com").await.unwrap();
+
+    let mut config = BTreeMap::new();
+    config.insert(
+        "html".to_string(),
+        toml::Value::Table(toml::map::Map::from_iter([(
+            "article_selector".to_string(),
+            toml::Value::String("article.post".into()),
+        )])),
+    );
+
+    let source = store
+        .sources()
+        .create(
+            &domain,
+            &url("https://example.com/blog"),
+            vec!["html".into()],
+            vec![],
+            None,
+            config,
+        )
+        .await
+        .unwrap();
+
+    let selector = source.config["html"]["article_selector"].as_str();
+    assert_eq!(selector, Some("article.post"));
+}
+
+#[tokio::test]
+async fn a_duplicate_fingerprint_is_reported_as_a_duplicate_not_an_error() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+    let it = item(&source, "fp-1", "First post");
+
+    let first = store.items().insert(&it).await.unwrap();
+    assert!(first.is_some(), "the first insert stores the item");
+
+    // Polling an unchanged feed re-offers the same item every time; that must
+    // not look like a failure.
+    let second = store.items().insert(&it).await.unwrap();
+    assert!(
+        second.is_none(),
+        "a repeat insert is a duplicate, not an error"
+    );
+
+    assert_eq!(store.items().count().await.unwrap(), 1);
+}
+
+#[tokio::test]
+async fn existing_fingerprints_answers_a_whole_batch_in_one_query() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+    store
+        .items()
+        .insert(&item(&source, "fp-1", "One"))
+        .await
+        .unwrap();
+    store
+        .items()
+        .insert(&item(&source, "fp-3", "Three"))
+        .await
+        .unwrap();
+
+    let mut found = store
+        .items()
+        .existing_fingerprints(&["fp-1".into(), "fp-2".into(), "fp-3".into()])
+        .await
+        .unwrap();
+    found.sort();
+    assert_eq!(found, vec!["fp-1", "fp-3"]);
+
+    assert!(store
+        .items()
+        .existing_fingerprints(&[])
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn items_can_be_listed_and_filtered_by_source() {
+    let store = store().await;
+    let a = a_source(&store, "https://example.com/a.xml").await;
+    let b = a_source(&store, "https://example.com/b.xml").await;
+    store
+        .items()
+        .insert(&item(&a, "fp-a", "From A"))
+        .await
+        .unwrap();
+    store
+        .items()
+        .insert(&item(&b, "fp-b", "From B"))
+        .await
+        .unwrap();
+
+    let all = store.items().list(&ItemFilter::default()).await.unwrap();
+    assert_eq!(all.len(), 2);
+
+    let only_a = store
+        .items()
+        .list(&ItemFilter {
+            source: Some(a.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(only_a.len(), 1);
+    assert_eq!(only_a[0].title, "From A");
+}
+
+#[tokio::test]
+async fn full_text_search_ranks_and_filters_by_topic() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    let crypto = store.topics().create("crypto", vec![]).await.unwrap();
+
+    let mut btc = item(&source, "fp-btc", "Bitcoin surges past its record high");
+    btc.topics = vec![crypto.id.clone()];
+    store.items().insert(&btc).await.unwrap();
+    store
+        .items()
+        .insert(&item(&source, "fp-sport", "Local team wins the final"))
+        .await
+        .unwrap();
+
+    let hits = store.items().search("bitcoin", &[], 10).await.unwrap();
+    assert_eq!(hits.len(), 1, "search must match only the bitcoin item");
+    assert_eq!(hits[0].item.title, "Bitcoin surges past its record high");
+
+    // `rssa search 'bitcoin' --topic crypto`
+    let scoped = store
+        .items()
+        .search("bitcoin", std::slice::from_ref(&crypto.id), 10)
+        .await
+        .unwrap();
+    assert_eq!(scoped.len(), 1);
+
+    // A topic the item does not carry excludes it.
+    let other = store.topics().create("sports", vec![]).await.unwrap();
+    let none = store
+        .items()
+        .search("bitcoin", &[other.id], 10)
+        .await
+        .unwrap();
+    assert!(none.is_empty());
+}
+
+#[tokio::test]
+async fn topics_are_addressed_by_name_or_slug_and_rename_keeps_their_id() {
+    let store = store().await;
+    let sports = store.topics().create("Sports", vec![]).await.unwrap();
+    assert_eq!(sports.slug, "sports");
+
+    assert_eq!(
+        store.topics().by_name("Sports").await.unwrap().unwrap().id,
+        sports.id
+    );
+    assert_eq!(
+        store.topics().by_name("sports").await.unwrap().unwrap().id,
+        sports.id
+    );
+
+    // `rssa topic rename 'sports' 'politics'` must keep every tagged item.
+    let renamed = store.topics().rename(&sports.id, "politics").await.unwrap();
+    assert_eq!(renamed.id, sports.id, "rename must not create a new topic");
+    assert_eq!(renamed.name, "politics");
+    assert_eq!(renamed.slug, "politics");
+    assert!(store.topics().by_name("sports").await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_duplicate_topic_name_is_refused() {
+    let store = store().await;
+    store.topics().create("sports", vec![]).await.unwrap();
+    let err = store.topics().create("sports", vec![]).await.unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+}
+
+#[tokio::test]
+async fn resolving_an_unknown_topic_name_reports_it() {
+    let store = store().await;
+    store.topics().create("sports", vec![]).await.unwrap();
+
+    let ok = store
+        .topics()
+        .resolve_all(&["sports".into()])
+        .await
+        .unwrap();
+    assert_eq!(ok.len(), 1);
+
+    // A typo must not silently widen the search to everything.
+    let err = store
+        .topics()
+        .resolve_all(&["sports".into(), "spurts".into()])
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("spurts"), "{err}");
+}
+
+#[tokio::test]
+async fn deleting_a_topic_detaches_it_from_its_items() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+    let topic = store.topics().create("sports", vec![]).await.unwrap();
+
+    let mut it = item(&source, "fp-1", "A match report");
+    it.topics = vec![topic.id.clone()];
+    let id = store.items().insert(&it).await.unwrap().unwrap();
+
+    store.topics().delete(&topic.id).await.unwrap();
+
+    let stored = store.items().get(&id).await.unwrap().unwrap();
+    assert!(
+        stored.topics.is_empty(),
+        "the item must not point at a deleted topic"
+    );
+}
+
+#[tokio::test]
+async fn success_clears_backoff_and_failure_records_it() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    let until = chrono::Utc::now() + chrono::Duration::minutes(5);
+    let failures = store
+        .sources()
+        .record_failure(&source.id, "connection refused", Some(until))
+        .await
+        .unwrap();
+    assert_eq!(failures, 1);
+
+    let after_failure = store.sources().get(&source.id).await.unwrap().unwrap();
+    assert_eq!(after_failure.status, SourceStatus::Backoff);
+    assert_eq!(
+        after_failure.last_error.as_deref(),
+        Some("connection refused")
+    );
+    assert!(after_failure.backoff_until.is_some());
+    assert!(
+        !after_failure.is_runnable(chrono::Utc::now()),
+        "backoff must hold the source off"
+    );
+
+    let next = chrono::Utc::now() + chrono::Duration::hours(1);
+    store
+        .sources()
+        .set_next_run(&source.id, Some(next))
+        .await
+        .unwrap();
+    store
+        .sources()
+        .set_cache_hints(&source.id, Some("etag-1".into()), None)
+        .await
+        .unwrap();
+    store.sources().record_success(&source.id, 3).await.unwrap();
+
+    let after_success = store.sources().get(&source.id).await.unwrap().unwrap();
+    assert_eq!(after_success.status, SourceStatus::Ok);
+    assert_eq!(after_success.failure_count, 0);
+    assert!(
+        after_success.backoff_until.is_none(),
+        "success must clear the backoff"
+    );
+    assert!(after_success.last_error.is_none());
+    assert_eq!(after_success.etag.as_deref(), Some("etag-1"));
+    assert_eq!(after_success.item_count, 3);
+    assert!(after_success.is_runnable(chrono::Utc::now()));
+    // The scheduler owns next_run; a successful fetch must not blank it.
+    assert!(
+        after_success.next_run.is_some(),
+        "recording success must not clear next_run"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_source_removes_its_items_and_orphans_no_children() {
+    let store = store().await;
+    let parent = a_source(&store, "https://example.com/index.html").await;
+    let domain = store.domains().ensure("example.com").await.unwrap();
+    let child = store
+        .sources()
+        .create(
+            &domain,
+            &url("https://example.com/section/feed.xml"),
+            vec!["feed".into()],
+            vec![],
+            Some(&parent.id),
+            BTreeMap::new(),
+        )
+        .await
+        .unwrap();
+
+    // The DOMAIN -> URI -> URI chain from the diagram.
+    assert_eq!(store.sources().children(&parent.id).await.unwrap().len(), 1);
+
+    store
+        .items()
+        .insert(&item(&parent, "fp-1", "One"))
+        .await
+        .unwrap();
+    assert_eq!(store.items().count().await.unwrap(), 1);
+
+    store.sources().delete(&parent.id).await.unwrap();
+
+    assert!(store.sources().get(&parent.id).await.unwrap().is_none());
+    assert_eq!(
+        store.items().count().await.unwrap(),
+        0,
+        "its items go with it"
+    );
+
+    let orphan = store.sources().get(&child.id).await.unwrap().unwrap();
+    assert!(
+        orphan.parent.is_none(),
+        "a surviving child must not point at a deleted parent"
+    );
+}
+
+#[tokio::test]
+async fn runs_are_recorded_from_start_to_finish() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    let run_id = store
+        .runs()
+        .start(&source.id, Trigger::Manual)
+        .await
+        .unwrap();
+    assert!(!run_id.is_empty());
+
+    let running = store.runs().recent(Some(&source.id), 10).await.unwrap();
+    assert_eq!(running.len(), 1);
+    assert_eq!(running[0].status, RunStatus::Running);
+    assert_eq!(running[0].trigger, Trigger::Manual);
+
+    store
+        .runs()
+        .finish(&run_id, RunStatus::Ok, 12, 5, None)
+        .await
+        .unwrap();
+
+    let done = store.runs().recent(Some(&source.id), 10).await.unwrap();
+    assert_eq!(done[0].status, RunStatus::Ok);
+    assert_eq!(done[0].items_found, 12);
+    assert_eq!(done[0].items_new, 5);
+    assert!(done[0].finished_at.is_some());
+}
+
+#[tokio::test]
+async fn item_flags_can_be_toggled_independently() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+    let id = store
+        .items()
+        .insert(&item(&source, "fp-1", "One"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let read = store
+        .items()
+        .set_flags(&id, Some(true), None)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(read.read);
+    assert!(!read.starred, "setting read must not touch starred");
+
+    let starred = store
+        .items()
+        .set_flags(&id, None, Some(true))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(starred.read, "setting starred must not clear read");
+    assert!(starred.starred);
+}
+
+#[tokio::test]
+async fn scanning_visits_every_item_exactly_once() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+    for i in 0..12 {
+        store
+            .items()
+            .insert(&item(&source, &format!("fp-{i}"), &format!("Item {i}")))
+            .await
+            .unwrap();
+    }
+
+    // Page through the whole table and check we saw each item once — the
+    // property `list` cannot promise, because its ordering has ties.
+    let mut seen = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = store.items().scan(offset, 5).await.unwrap();
+        if page.is_empty() {
+            break;
+        }
+        let n = page.len();
+        seen.extend(page.into_iter().map(|i| i.fingerprint));
+        if n < 5 {
+            break;
+        }
+        offset += 5;
+    }
+
+    seen.sort();
+    let mut unique = seen.clone();
+    unique.dedup();
+    assert_eq!(seen.len(), 12, "every item is visited");
+    assert_eq!(unique.len(), 12, "and none is visited twice");
+}
+
+#[tokio::test]
+async fn scanning_an_empty_table_terminates() {
+    let store = store().await;
+    assert!(store.items().scan(0, 100).await.unwrap().is_empty());
+}

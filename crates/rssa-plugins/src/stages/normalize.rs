@@ -1,0 +1,350 @@
+//! The `normalize` stage: make items comparable.
+//!
+//! Feeds are inconsistent. The same story arrives with tracking parameters on
+//! its URL from one downloader and without them from another, with HTML
+//! entities in its title, with a summary that is really truncated body text.
+//! Everything downstream — fingerprinting, deduplication, merging — depends on
+//! this stage having made those forms identical.
+
+use async_trait::async_trait;
+use rssa_core::plugin::*;
+use rssa_core::Result;
+use serde::Deserialize;
+use url::Url;
+
+pub const NAME: &str = "normalize";
+
+static META: PluginMeta = PluginMeta {
+    name: NAME,
+    kind: PluginKind::Stage,
+    version: env!("CARGO_PKG_VERSION"),
+    description: "Canonicalizes URLs, cleans text and settles timestamps",
+};
+
+/// Query parameters that identify a campaign, not a document. Stripping them
+/// is what stops the same article being stored once per referrer.
+const TRACKING_PREFIXES: &[&str] = &["utm_", "mc_", "pk_", "ga_"];
+const TRACKING_PARAMS: &[&str] = &[
+    "fbclid", "gclid", "dclid", "msclkid", "igshid", "mkt_tok", "ref", "referrer", "source",
+    "cmpid", "spm", "yclid", "_hsenc", "_hsmi", "vero_id", "wt_zmc",
+];
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct NormalizeOptions {
+    pub strip_tracking_params: bool,
+    /// Drop a trailing slash, so `/post/` and `/post` are one document.
+    pub strip_trailing_slash: bool,
+    /// Lowercase the host. Hosts are case-insensitive; paths are not.
+    pub lowercase_host: bool,
+    /// Truncate summaries to this many characters. 0 disables.
+    pub max_summary_chars: usize,
+    /// Drop items with no usable title.
+    pub require_title: bool,
+    /// Drop items with no usable URL.
+    pub require_url: bool,
+}
+
+impl Default for NormalizeOptions {
+    fn default() -> Self {
+        Self {
+            strip_tracking_params: true,
+            strip_trailing_slash: true,
+            lowercase_host: true,
+            max_summary_chars: 2000,
+            require_title: true,
+            require_url: true,
+        }
+    }
+}
+
+pub struct Normalize {
+    options: NormalizeOptions,
+}
+
+impl Normalize {
+    pub fn new(options: NormalizeOptions) -> Self {
+        Self { options }
+    }
+
+    /// Canonicalize a URL so two spellings of one document agree.
+    pub fn canonical_url(&self, raw: &str) -> Option<String> {
+        let mut url = Url::parse(raw.trim()).ok()?;
+
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+
+        if self.options.lowercase_host {
+            if let Some(host) = url.host_str() {
+                let lower = host.to_ascii_lowercase();
+                if lower != host {
+                    url.set_host(Some(&lower)).ok()?;
+                }
+            }
+        }
+
+        if self.options.strip_tracking_params {
+            let kept: Vec<(String, String)> = url
+                .query_pairs()
+                .filter(|(k, _)| !is_tracking_param(k))
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+
+            if kept.is_empty() {
+                url.set_query(None);
+            } else {
+                let mut serializer = form_urlencoded::Serializer::new(String::new());
+                for (k, v) in &kept {
+                    serializer.append_pair(k, v);
+                }
+                url.set_query(Some(&serializer.finish()));
+            }
+        }
+
+        // A fragment addresses a place within a document, not a document.
+        url.set_fragment(None);
+
+        if self.options.strip_trailing_slash {
+            let path = url.path().to_string();
+            if path.len() > 1 && path.ends_with('/') {
+                url.set_path(path.trim_end_matches('/'));
+            }
+        }
+
+        Some(url.to_string())
+    }
+}
+
+fn is_tracking_param(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    TRACKING_PREFIXES.iter().any(|p| key.starts_with(p)) || TRACKING_PARAMS.contains(&key.as_str())
+}
+
+/// Strip tags and collapse whitespace, leaving readable plain text.
+pub fn clean_text(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut in_tag = false;
+    for ch in input.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    let decoded = decode_entities(&out);
+    decoded.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Decode the handful of entities that actually appear in feed titles.
+fn decode_entities(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(start) = rest.find('&') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let Some(end) = tail.find(';').filter(|e| *e <= 10) else {
+            out.push('&');
+            rest = &tail[1..];
+            continue;
+        };
+        let entity = &tail[1..end];
+        let replacement = match entity {
+            "amp" => Some("&".to_string()),
+            "lt" => Some("<".to_string()),
+            "gt" => Some(">".to_string()),
+            "quot" => Some("\"".to_string()),
+            "apos" | "#39" => Some("'".to_string()),
+            "nbsp" => Some(" ".to_string()),
+            "hellip" => Some("…".to_string()),
+            "mdash" => Some("—".to_string()),
+            "ndash" => Some("–".to_string()),
+            other => other.strip_prefix('#').and_then(|n| {
+                let code = if let Some(hex) = n.strip_prefix(['x', 'X']) {
+                    u32::from_str_radix(hex, 16).ok()
+                } else {
+                    n.parse::<u32>().ok()
+                }?;
+                char::from_u32(code).map(|c| c.to_string())
+            }),
+        };
+        match replacement {
+            Some(r) => {
+                out.push_str(&r);
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    if max == 0 || s.chars().count() <= max {
+        return s.to_string();
+    }
+    let truncated: String = s.chars().take(max).collect();
+    // Prefer to cut at a word boundary rather than mid-word.
+    match truncated.rfind(' ') {
+        Some(i) if i > max / 2 => format!("{}…", &truncated[..i]),
+        _ => format!("{truncated}…"),
+    }
+}
+
+#[async_trait]
+impl Stage for Normalize {
+    fn meta(&self) -> &'static PluginMeta {
+        &META
+    }
+
+    async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
+        let before = batch.items.len();
+        let now = chrono::Utc::now();
+
+        batch.items.retain_mut(|item| {
+            item.title = clean_text(&item.title);
+            item.summary = item
+                .summary
+                .as_deref()
+                .map(clean_text)
+                .filter(|s| !s.is_empty())
+                .map(|s| truncate_chars(&s, self.options.max_summary_chars));
+            item.author = item
+                .author
+                .as_deref()
+                .map(clean_text)
+                .filter(|s| !s.is_empty());
+
+            match self.canonical_url(&item.url) {
+                Some(url) => item.url = url,
+                None if self.options.require_url => return false,
+                None => {}
+            }
+
+            if self.options.require_title && item.title.is_empty() {
+                return false;
+            }
+
+            // A feed that dates an item in the future is guessing; treat the
+            // moment we saw it as the truth instead, or ordering breaks.
+            if let Some(published) = item.published_at {
+                if published > now + chrono::Duration::hours(24) {
+                    item.published_at = Some(now);
+                }
+            }
+
+            item.categories.retain(|c| !c.trim().is_empty());
+            item.categories = item.categories.iter().map(|c| clean_text(c)).collect();
+            item.categories.sort();
+            item.categories.dedup();
+
+            true
+        });
+
+        batch.stats.filtered += (before - batch.items.len()) as u64;
+        Ok(batch)
+    }
+}
+
+pub struct NormalizeFactory;
+
+impl StageFactory for NormalizeFactory {
+    fn meta(&self) -> &'static PluginMeta {
+        &META
+    }
+
+    fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Stage>> {
+        Ok(std::sync::Arc::new(Normalize::new(cfg.get()?)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn norm() -> Normalize {
+        Normalize::new(NormalizeOptions::default())
+    }
+
+    #[test]
+    fn tracking_parameters_are_stripped_but_real_ones_are_kept() {
+        let n = norm();
+        assert_eq!(
+            n.canonical_url("https://example.com/post?utm_source=twitter&id=42")
+                .unwrap(),
+            "https://example.com/post?id=42"
+        );
+        assert_eq!(
+            n.canonical_url("https://example.com/post?utm_source=x&fbclid=y")
+                .unwrap(),
+            "https://example.com/post"
+        );
+    }
+
+    #[test]
+    fn the_same_article_reached_two_ways_canonicalizes_identically() {
+        let n = norm();
+        // This is what makes cross-downloader merging work at all.
+        let a = n
+            .canonical_url("https://Example.COM/post/?utm_campaign=rss#comments")
+            .unwrap();
+        let b = n.canonical_url("https://example.com/post").unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn fragments_and_trailing_slashes_go_but_the_root_slash_stays() {
+        let n = norm();
+        assert_eq!(
+            n.canonical_url("https://example.com/a/#x").unwrap(),
+            "https://example.com/a"
+        );
+        assert_eq!(
+            n.canonical_url("https://example.com/").unwrap(),
+            "https://example.com/"
+        );
+    }
+
+    #[test]
+    fn non_http_urls_are_rejected() {
+        let n = norm();
+        assert!(n.canonical_url("javascript:alert(1)").is_none());
+        assert!(n.canonical_url("mailto:a@example.com").is_none());
+        assert!(n.canonical_url("not a url").is_none());
+    }
+
+    #[test]
+    fn markup_and_entities_are_removed_from_text() {
+        assert_eq!(clean_text("<b>Bold</b> &amp; brash"), "Bold & brash");
+        assert_eq!(clean_text("  spread   over\n lines  "), "spread over lines");
+        assert_eq!(clean_text("<p>a</p><p>b</p>"), "ab");
+        assert_eq!(clean_text("caf&#233;"), "café");
+        assert_eq!(clean_text("&#x2014;"), "—");
+    }
+
+    #[test]
+    fn an_unknown_entity_is_left_alone_rather_than_eaten() {
+        assert_eq!(clean_text("100 &widget; wide"), "100 &widget; wide");
+        assert_eq!(clean_text("A & B"), "A & B");
+    }
+
+    #[test]
+    fn summaries_are_truncated_at_a_word_boundary() {
+        let long = "word ".repeat(50);
+        let out = truncate_chars(&long, 20);
+        assert!(out.chars().count() <= 21, "{out}");
+        assert!(out.ends_with('…'));
+        assert!(!out.contains("wor…"), "must not cut mid-word: {out}");
+    }
+
+    #[test]
+    fn short_text_is_not_truncated() {
+        assert_eq!(truncate_chars("short", 20), "short");
+        assert_eq!(truncate_chars("unbounded", 0), "unbounded");
+    }
+}

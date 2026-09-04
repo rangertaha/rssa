@@ -1,0 +1,67 @@
+# rssa documentation
+
+A modular, plugin-based news aggregation framework in Rust.
+
+Every page here opens with a diagram and explains it underneath. Nothing is
+introduced in prose that you have not already seen drawn.
+
+## The two pictures worth knowing
+
+**One process owns everything.** The CLI and the TUI are HTTP clients; the
+server owns the engine and the embedded database, so there is only ever one
+writer.
+
+![rssa system architecture](diagrams/architecture.svg)
+
+**The engine is four lanes of plugins**, joined by tokio channels. A scheduler
+fires, downloaders fetch, their results merge, a pipeline of stages transforms,
+and every enabled exporter receives the result.
+
+![The rssa engine lanes](diagrams/engine.svg)
+
+## Pages
+
+| Page | What it covers |
+|---|---|
+| [Architecture](architecture.md) | The process boundary, and why the clients are thin |
+| [Engine](engine.md) | The four lanes and what owns which task |
+| [Messaging](messaging.md) | Channel topology, message types, backpressure |
+| [Plugins](plugins.md) | The registry, the three traits, writing your own |
+| [Downloaders](downloaders.md) | `feed`, `html`, `jsonapi`, and discovery |
+| [Pipeline](pipeline.md) | Merge semantics and the stage chain |
+| [Scheduler](scheduler.md) | Several schedules per feed, jitter, backoff |
+| [Data model](data-model.md) | Tables, indexes, and what they guarantee |
+| [Configuration](config.md) | `config.toml`, and where it is found |
+| [HTTP API](api.md) | Endpoints and the live event stream |
+| [TUI](tui.md) | Screen layout and key bindings |
+
+## Quick start
+
+```bash
+# Run the daemon. It writes /etc/rssa/config.toml on first run, or
+# ~/.config/rssa/config.toml when /etc is not writable.
+rssa server
+
+# Track a feed on two schedules.
+rssa feed create https://news.ycombinator.com/rss -s '@hourly' -s '@daily'
+
+# See what is happening.
+rssa feed list
+rssa search 'btc news'
+
+# Or watch it live.
+rssa
+```
+
+## Diagram sources
+
+The diagrams are hand-authored SVG in [`diagrams/`](diagrams/). They carry no
+external references, so they render anywhere, and they define a dark palette
+under `prefers-color-scheme`, so they stay legible in either theme.
+[`diagrams/theme.css`](diagrams/theme.css) is the reference copy of the palette;
+each file inlines it, because an SVG loaded through an `<img>` cannot fetch an
+external stylesheet.
+
+`rssa` and `rssa.png` in the repository root are the original hand-drawn sketch
+(a Dia document and its export), kept as a record of where the design came from.
+Neither is on any build path.

@@ -1,0 +1,38 @@
+[package]
+name = "rssa"
+description = "RSS aggregator: a modular, plugin-based news aggregation framework"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+
+[[bin]]
+name = "rssa"
+path = "src/main.rs"
+
+[dependencies]
+rssa-core.workspace = true
+rssa-store.workspace = true
+rssa-plugins.workspace = true
+rssa-server.workspace = true
+rssa-client.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+futures.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+chrono.workspace = true
+url.workspace = true
+clap.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }

@@ -1,0 +1,357 @@
+//! Key handling.
+//!
+//! F-keys as htop has them, with vim keys alongside for people who reach for
+//! those first.
+
+use super::app::{App, Confirm, Mode, View};
+use anyhow::Result;
+use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use rssa_client::{ItemQuery, UpdateFeed};
+
+/// Handle one terminal event. Returns `true` when the TUI should exit.
+pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
+    let Event::Key(key) = event else {
+        return Ok(false);
+    };
+
+    // Key *releases* also arrive on some terminals; acting on both would run
+    // every action twice.
+    if key.kind != KeyEventKind::Press {
+        return Ok(false);
+    }
+
+    match app.mode.clone() {
+        Mode::Help => {
+            app.mode = Mode::Normal;
+            Ok(false)
+        }
+        Mode::Reading => reading(app, key).await,
+        Mode::Confirming(confirm) => confirming(app, key, confirm).await,
+        Mode::Filtering => text_entry(app, key, false).await,
+        Mode::Searching => text_entry(app, key, true).await,
+        Mode::Normal => normal(app, key).await,
+    }
+}
+
+async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
+    // Ctrl-C always quits, whatever else is bound.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return Ok(true);
+    }
+
+    match key.code {
+        KeyCode::F(10) | KeyCode::Char('q') => return Ok(true),
+
+        KeyCode::F(1) | KeyCode::Char('?') => app.mode = Mode::Help,
+
+        KeyCode::Tab => {
+            app.view = app.view.next();
+            app.selected = 0;
+        }
+        KeyCode::BackTab => {
+            app.view = app.view.previous();
+            app.selected = 0;
+        }
+
+        KeyCode::Down | KeyCode::Char('j') => app.select_next(),
+        KeyCode::Up | KeyCode::Char('k') => app.select_previous(),
+        KeyCode::PageDown => app.page_down(20),
+        KeyCode::PageUp => app.page_up(20),
+        KeyCode::Home | KeyCode::Char('g') => app.select_first(),
+        KeyCode::End | KeyCode::Char('G') => app.select_last(),
+
+        KeyCode::F(4) => {
+            app.filter.clear();
+            app.mode = Mode::Filtering;
+        }
+        KeyCode::F(3) | KeyCode::Char('/') => {
+            app.filter.clear();
+            app.mode = Mode::Searching;
+        }
+
+        KeyCode::Esc => {
+            // Esc peels back one layer at a time: the filter, then the scope.
+            if !app.filter.is_empty() {
+                app.filter.clear();
+                app.clamp_selection();
+            } else if app.scoped_feed.is_some() {
+                app.scoped_feed = None;
+                app.refresh().await;
+            }
+        }
+
+        KeyCode::F(5) | KeyCode::Char('t') => {
+            app.tree = !app.tree;
+            app.set_status(if app.tree { "tree view" } else { "flat view" });
+        }
+
+        KeyCode::F(6) | KeyCode::Char('s') => {
+            app.sort = app.sort.next();
+            app.set_status(format!("sorted by {}", app.sort.label()));
+        }
+        KeyCode::Char('r') => {
+            app.sort_reversed = !app.sort_reversed;
+        }
+
+        KeyCode::F(7) | KeyCode::Char('f') => fetch_selected(app).await,
+        KeyCode::F(8) | KeyCode::Char('e') => toggle_selected(app).await,
+        KeyCode::F(9) | KeyCode::Char('d') => confirm_delete(app),
+
+        KeyCode::Char('m') => toggle_read(app).await,
+        KeyCode::Char('*') => toggle_star(app).await,
+        KeyCode::Char('o') => open_selected(app),
+
+        KeyCode::Enter => enter(app).await,
+
+        KeyCode::Char('R') => {
+            app.refresh().await;
+            app.set_status("refreshed");
+        }
+
+        _ => {}
+    }
+
+    Ok(false)
+}
+
+/// Enter drills in: a feed scopes the Items view to it, an item opens to read.
+async fn enter(app: &mut App) {
+    match app.view {
+        View::Feeds => {
+            if let Some(feed) = app.selected_feed() {
+                app.scoped_feed = Some(feed.id.clone());
+                app.view = View::Items;
+                app.selected = 0;
+
+                let query = ItemQuery {
+                    feed: Some(feed.id),
+                    limit: 200,
+                    ..Default::default()
+                };
+                match app.client.items(&query).await {
+                    Ok(items) => app.items = items,
+                    Err(e) => app.set_status(format!("could not load items: {e}")),
+                }
+            }
+        }
+        View::Items if app.selected_item().is_some() => {
+            app.mode = Mode::Reading;
+            // Opening an item marks it read, as any reader would.
+            mark_read(app, true).await;
+        }
+        _ => {}
+    }
+}
+
+async fn reading(app: &mut App, key: KeyEvent) -> Result<bool> {
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.mode = Mode::Normal,
+        KeyCode::Char('o') => open_selected(app),
+        KeyCode::Char('*') => toggle_star(app).await,
+        _ => {}
+    }
+    Ok(false)
+}
+
+async fn confirming(app: &mut App, key: KeyEvent, confirm: Confirm) -> Result<bool> {
+    // Anything but an explicit `y` cancels.
+    if !matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
+        app.mode = Mode::Normal;
+        app.set_status("cancelled");
+        return Ok(false);
+    }
+
+    app.mode = Mode::Normal;
+    match confirm {
+        Confirm::DeleteFeed { id, url } => match app.client.remove_feed(&id).await {
+            Ok(()) => {
+                app.feeds.retain(|f| f.id != id);
+                app.clamp_selection();
+                app.set_status(format!("removed {url}"));
+            }
+            Err(e) => app.set_status(format!("could not remove {url}: {e}")),
+        },
+    }
+
+    Ok(false)
+}
+
+/// The filter and search boxes.
+async fn text_entry(app: &mut App, key: KeyEvent, is_search: bool) -> Result<bool> {
+    match key.code {
+        KeyCode::Esc => {
+            app.filter.clear();
+            app.mode = Mode::Normal;
+            app.clamp_selection();
+        }
+
+        KeyCode::Enter => {
+            app.mode = Mode::Normal;
+            if is_search {
+                run_search(app).await;
+            }
+            app.clamp_selection();
+        }
+
+        KeyCode::Backspace => {
+            app.filter.pop();
+            app.clamp_selection();
+        }
+
+        KeyCode::Char(c) => {
+            app.filter.push(c);
+            app.clamp_selection();
+        }
+
+        _ => {}
+    }
+
+    Ok(false)
+}
+
+async fn run_search(app: &mut App) {
+    let query = app.filter.clone();
+    if query.trim().is_empty() {
+        return;
+    }
+
+    match app.client.search(&query, None, 200).await {
+        Ok(hits) => {
+            app.items = hits.into_iter().map(|h| h.item).collect();
+            app.view = View::Items;
+            app.selected = 0;
+            // The results are the server's answer, so the local filter would
+            // only narrow them a second time and confuse the count.
+            app.filter.clear();
+            app.set_status(format!("{} result(s) for `{query}`", app.items.len()));
+        }
+        Err(e) => app.set_status(format!("search failed: {e}")),
+    }
+}
+
+async fn fetch_selected(app: &mut App) {
+    let Some(feed) = app.selected_feed() else {
+        return;
+    };
+    match app.client.fetch_feed(&feed.id).await {
+        Ok(()) => app.set_status(format!(
+            "queued a fetch of {}",
+            super::app::short_url(&feed.url)
+        )),
+        Err(e) => app.set_status(format!("could not queue a fetch: {e}")),
+    }
+}
+
+async fn toggle_selected(app: &mut App) {
+    let Some(feed) = app.selected_feed() else {
+        return;
+    };
+    let enabled = !feed.enabled;
+
+    match app
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                enabled: Some(enabled),
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Ok(updated) => {
+            if let Some(existing) = app.feeds.iter_mut().find(|f| f.id == updated.id) {
+                *existing = updated;
+            }
+            app.set_status(format!(
+                "{} {}",
+                if enabled { "enabled" } else { "disabled" },
+                super::app::short_url(&feed.url)
+            ));
+        }
+        Err(e) => app.set_status(format!("could not update the feed: {e}")),
+    }
+}
+
+fn confirm_delete(app: &mut App) {
+    if app.view != View::Feeds {
+        return;
+    }
+    if let Some(feed) = app.selected_feed() {
+        app.mode = Mode::Confirming(Confirm::DeleteFeed {
+            id: feed.id,
+            url: feed.url,
+        });
+    }
+}
+
+async fn toggle_read(app: &mut App) {
+    let Some(item) = app.selected_item() else {
+        return;
+    };
+    mark_read(app, !item.read).await;
+}
+
+async fn mark_read(app: &mut App, read: bool) {
+    let Some(item) = app.selected_item() else {
+        return;
+    };
+    let Some(id) = item.id.as_ref() else { return };
+
+    if let Ok(updated) = app
+        .client
+        .set_item_flags(id.as_str(), Some(read), None)
+        .await
+    {
+        if let Some(existing) = app.items.iter_mut().find(|i| i.id == updated.id) {
+            *existing = updated;
+        }
+    }
+}
+
+async fn toggle_star(app: &mut App) {
+    let Some(item) = app.selected_item() else {
+        return;
+    };
+    let Some(id) = item.id.as_ref() else { return };
+
+    match app
+        .client
+        .set_item_flags(id.as_str(), None, Some(!item.starred))
+        .await
+    {
+        Ok(updated) => {
+            let starred = updated.starred;
+            if let Some(existing) = app.items.iter_mut().find(|i| i.id == updated.id) {
+                *existing = updated;
+            }
+            app.set_status(if starred { "starred" } else { "unstarred" });
+        }
+        Err(e) => app.set_status(format!("could not update the item: {e}")),
+    }
+}
+
+/// Open the selected item in the user's browser.
+fn open_selected(app: &mut App) {
+    let Some(item) = app.selected_item() else {
+        return;
+    };
+    if item.url.is_empty() {
+        app.set_status("this item has no URL");
+        return;
+    }
+
+    let browser = std::env::var("BROWSER").unwrap_or_else(|_| "xdg-open".to_string());
+
+    // Detached, with its output silenced: a browser writing to stdout would
+    // corrupt the alternate screen.
+    match std::process::Command::new(&browser)
+        .arg(&item.url)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+    {
+        Ok(_) => app.set_status(format!("opened in {browser}")),
+        Err(e) => app.set_status(format!("could not run {browser}: {e}")),
+    }
+}

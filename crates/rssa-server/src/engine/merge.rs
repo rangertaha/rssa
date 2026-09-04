@@ -1,0 +1,760 @@
+//! The Merge task.
+//!
+//! In the architecture sketch a URI fans out to an RSS parser and an HTML
+//! parser, each producing its own items, and both arrows converge on a single
+//! `MERGE` node before anything downstream. This is that node.
+//!
+//! It exists because the two downloaders see the *same stories* through
+//! different windows: the feed gives clean metadata and a truncated summary,
+//! the scraper gives the full body but a messier title. Storing both would be
+//! wrong, and picking one would throw away what the other knew. So the merge
+//! collects every downloader's result for one run, groups items by identity,
+//! and folds each group into one item that keeps the best of each field and
+//! records which downloaders contributed.
+//!
+//! It is a task rather than a pipeline stage because it must join *across*
+//! downloader results, which a stage — handed one batch at a time — cannot see.
+
+use chrono::Utc;
+use rssa_core::bus::{DownloadResult, Event, EventBus, SchedulerCmd};
+use rssa_core::model::{DomainId, Item, RawItem, RunStatus, SourceId};
+use rssa_core::plugin::{Batch, BatchStats};
+use std::collections::HashMap;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+/// Results accumulated for one run, until every downloader has reported.
+struct Pending {
+    source: SourceId,
+    domain: DomainId,
+    expected: usize,
+    /// How many downloaders have reported, whatever they reported.
+    ///
+    /// Counted separately from `contributions` because a downloader can report
+    /// *nothing* — a 304, or a feed with no entries — and that is the normal
+    /// steady state of a polled feed. Completing on `contributions.len()` would
+    /// leave those runs open forever and leak an entry per poll.
+    reported: usize,
+    /// `(downloader name, items)` for each downloader that produced items.
+    contributions: Vec<(String, Vec<RawItem>)>,
+    errors: Vec<String>,
+    /// Set when at least one downloader answered 304.
+    any_not_modified: bool,
+    started: std::time::Instant,
+}
+
+/// Run the merge task until its input closes or it is cancelled.
+/// Run the merge task.
+///
+/// It is given only what it sends to — its output channel and the event bus —
+/// rather than the whole `Channels`. Handing it the full set would give it a
+/// sender to its own input, which would make the input-closed shutdown path
+/// unreachable.
+pub async fn run(
+    mut results: mpsc::Receiver<DownloadResult>,
+    merged: mpsc::Sender<Batch>,
+    commands: mpsc::Sender<SchedulerCmd>,
+    events: EventBus,
+    store: rssa_store::Store,
+    cancel: CancellationToken,
+) {
+    let mut pending: HashMap<Uuid, Pending> = HashMap::new();
+
+    loop {
+        let result = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => break,
+            r = results.recv() => match r {
+                Some(r) => r,
+                None => break,
+            },
+        };
+
+        let run_id = result.run_id;
+        let entry = pending.entry(run_id).or_insert_with(|| Pending {
+            source: result.source.clone(),
+            domain: result.domain.clone(),
+            expected: result.expected,
+            reported: 0,
+            contributions: Vec::new(),
+            errors: Vec::new(),
+            any_not_modified: false,
+            started: std::time::Instant::now(),
+        });
+
+        entry.reported += 1;
+
+        match result.outcome {
+            Ok(fetched) => {
+                if fetched.not_modified {
+                    entry.any_not_modified = true;
+                }
+                // Store the HTTP validators so the next fetch of this source can
+                // be conditional. This task is the only one that sees them.
+                if fetched.cache.etag.is_some() || fetched.cache.last_modified.is_some() {
+                    if let Err(e) = store
+                        .sources()
+                        .set_cache_hints(
+                            &result.source,
+                            fetched.cache.etag.clone(),
+                            fetched.cache.last_modified.clone(),
+                        )
+                        .await
+                    {
+                        tracing::debug!(source = %result.source, "could not store validators: {e}");
+                    }
+                }
+                // URIs the downloader found beneath this one become child
+                // sources, which is what grows the DOMAIN -> URI -> URI chain
+                // and makes `rssa feed scan` do anything.
+                if !fetched.discovered.is_empty() {
+                    register_discovered(
+                        &store,
+                        &commands,
+                        &events,
+                        &result.source,
+                        &fetched.discovered,
+                    )
+                    .await;
+                }
+
+                if !fetched.items.is_empty() {
+                    entry.contributions.push((result.downloader, fetched.items));
+                }
+            }
+            Err(e) => entry
+                .errors
+                .push(format!("{}: {}", result.downloader, e.message)),
+        }
+
+        if entry.reported < entry.expected {
+            continue;
+        }
+
+        let Pending {
+            source,
+            domain,
+            contributions,
+            errors,
+            any_not_modified,
+            started,
+            ..
+        } = pending.remove(&run_id).expect("just inserted");
+
+        let found: u64 = contributions
+            .iter()
+            .map(|(_, items)| items.len() as u64)
+            .sum();
+        let items = merge(contributions, &source, &domain);
+        let merged_count = found.saturating_sub(items.len() as u64);
+
+        // Nothing to process: report the run and move on without troubling the
+        // pipeline. An unchanged feed takes this path on almost every poll.
+        if items.is_empty() {
+            let status = if !errors.is_empty() {
+                RunStatus::Failed
+            } else if any_not_modified {
+                RunStatus::Unchanged
+            } else {
+                RunStatus::Ok
+            };
+            events.publish(Event::RunFinished {
+                run_id,
+                source,
+                status,
+                stats: BatchStats {
+                    found,
+                    merged: merged_count,
+                    ..Default::default()
+                },
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                error: (!errors.is_empty()).then(|| errors.join("; ")),
+                at: Utc::now(),
+            });
+            continue;
+        }
+
+        let mut batch = Batch::new(run_id, source, items);
+        batch.stats.found = found;
+        batch.stats.merged = merged_count;
+
+        if merged.send(batch).await.is_err() {
+            break; // pipeline gone; we are shutting down
+        }
+    }
+}
+
+/// Cap on how many URIs one fetch may add. Discovery on a large site can
+/// surface thousands of links; adding them all would turn one scan into a crawl
+/// nobody asked for.
+const MAX_DISCOVERED_PER_RUN: usize = 50;
+
+/// Turn discovered URIs into child sources of the one they were found on.
+///
+/// Each inherits the parent's schedules, so a discovered feed is polled as often
+/// as the page it was found on. Already-tracked URLs are skipped rather than
+/// being reported as errors — rediscovering the same feed on every scan is the
+/// normal case.
+async fn register_discovered(
+    store: &rssa_store::Store,
+    commands: &mpsc::Sender<SchedulerCmd>,
+    events: &EventBus,
+    parent_id: &SourceId,
+    discovered: &[url::Url],
+) {
+    let Ok(Some(parent)) = store.sources().get(parent_id).await else {
+        return;
+    };
+    let Ok(Some(domain)) = store.domains().get(&parent.domain).await else {
+        return;
+    };
+
+    for url in discovered.iter().take(MAX_DISCOVERED_PER_RUN) {
+        match store.sources().by_url(url).await {
+            Ok(Some(_)) => continue,
+            Ok(None) => {}
+            Err(e) => {
+                tracing::debug!(%url, "could not check for an existing source: {e}");
+                continue;
+            }
+        }
+
+        let created = store
+            .sources()
+            .create(
+                &domain,
+                url,
+                vec![crate::DISCOVERED_DOWNLOADER.to_string()],
+                parent.schedules.clone(),
+                Some(parent_id),
+                Default::default(),
+            )
+            .await;
+
+        match created {
+            Ok(source) => {
+                tracing::info!(%url, parent = %parent_id, "discovered a new URI");
+                events.publish(Event::SourceDiscovered {
+                    source: source.id.clone(),
+                    parent: Some(parent_id.clone()),
+                    url: url.to_string(),
+                    at: Utc::now(),
+                });
+                let _ = commands.send(SchedulerCmd::Upsert(source.id)).await;
+            }
+            // A concurrent run of the same scan got there first.
+            Err(rssa_core::Error::Invalid(_)) => {}
+            Err(e) => tracing::warn!(%url, "could not register a discovered URI: {e}"),
+        }
+    }
+}
+
+/// Fold every downloader's items for one run into one set.
+///
+/// Grouping is by the strongest identity available before normalization: the
+/// URL, else the feed's guid, else the lowercased title. Items in a group are
+/// folded field by field, preferring the richer value.
+pub fn merge(
+    contributions: Vec<(String, Vec<RawItem>)>,
+    source: &SourceId,
+    domain: &DomainId,
+) -> Vec<Item> {
+    let now = Utc::now();
+    // Insertion-ordered, so the output does not shuffle between runs.
+    let mut order: Vec<String> = Vec::new();
+    let mut groups: HashMap<String, Item> = HashMap::new();
+
+    for (downloader, raws) in contributions {
+        for raw in raws {
+            let key = identity(&raw);
+            match groups.get_mut(&key) {
+                Some(existing) => {
+                    fold(existing, raw);
+                    if !existing.provenance.contains(&downloader) {
+                        existing.provenance.push(downloader.clone());
+                    }
+                }
+                None => {
+                    order.push(key.clone());
+                    let mut item = to_item(raw, source, domain, now);
+                    item.provenance.push(downloader.clone());
+                    groups.insert(key, item);
+                }
+            }
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|k| groups.remove(&k))
+        .collect()
+}
+
+/// The key two downloaders must agree on for their items to merge.
+fn identity(raw: &RawItem) -> String {
+    if let Some(url) = raw.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        // Compare without a fragment or trailing slash, so the feed's link and
+        // the scraper's href match even before the `normalize` stage runs.
+        let trimmed = url.split('#').next().unwrap_or(url);
+        return format!("u\x1f{}", trimmed.trim_end_matches('/'));
+    }
+    if let Some(guid) = raw.guid.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        return format!("g\x1f{guid}");
+    }
+    format!(
+        "t\x1f{}",
+        raw.title.as_deref().unwrap_or("").trim().to_lowercase()
+    )
+}
+
+/// Merge one raw item into an item already in the group.
+///
+/// The rule is "prefer the richer value": a longer body beats a truncated one,
+/// a present field beats an absent one, the earliest publication date wins
+/// because that is when the story actually appeared.
+fn fold(item: &mut Item, raw: RawItem) {
+    if let Some(title) = raw.title.filter(|t| !t.trim().is_empty()) {
+        if item.title.trim().is_empty() {
+            item.title = title;
+        }
+    }
+
+    if let Some(summary) = raw.summary.filter(|s| !s.trim().is_empty()) {
+        if item
+            .summary
+            .as_ref()
+            .is_none_or(|existing| existing.len() < summary.len())
+        {
+            item.summary = Some(summary);
+        }
+    }
+
+    // The whole point of running a scraper alongside a feed: the feed truncates
+    // the body and the scraper does not.
+    if let Some(content) = raw.content.filter(|c| !c.trim().is_empty()) {
+        if item
+            .content
+            .as_ref()
+            .is_none_or(|existing| existing.len() < content.len())
+        {
+            item.content = Some(content);
+        }
+    }
+
+    if item.author.is_none() {
+        item.author = raw.author.filter(|a| !a.trim().is_empty());
+    }
+    if item.guid.is_none() {
+        item.guid = raw.guid.filter(|g| !g.trim().is_empty());
+    }
+
+    if let Some(published) = raw.published {
+        item.published_at = Some(match item.published_at {
+            Some(existing) => existing.min(published),
+            None => published,
+        });
+    }
+
+    for category in raw.categories {
+        if !category.trim().is_empty() && !item.categories.contains(&category) {
+            item.categories.push(category);
+        }
+    }
+    for media in raw.media {
+        if !item.media.iter().any(|m| m.url == media.url) {
+            item.media.push(media);
+        }
+    }
+    for (k, v) in raw.extra {
+        item.extra.entry(k).or_insert(v);
+    }
+}
+
+fn to_item(raw: RawItem, source: &SourceId, domain: &DomainId, now: chrono::DateTime<Utc>) -> Item {
+    Item {
+        id: None,
+        source: source.clone(),
+        domain: domain.clone(),
+        url: raw.url.unwrap_or_default(),
+        guid: raw.guid,
+        // Filled in by the `fingerprint` stage.
+        fingerprint: String::new(),
+        title: raw.title.unwrap_or_default(),
+        summary: raw.summary,
+        content: raw.content,
+        author: raw.author,
+        lang: None,
+        published_at: raw.published.or(raw.updated),
+        fetched_at: now,
+        categories: raw.categories,
+        topics: Vec::new(),
+        media: raw.media,
+        provenance: Vec::new(),
+        read: false,
+        starred: false,
+        extra: raw.extra,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rssa_core::bus::{capacity, Capacities, DownloadError};
+    use rssa_core::plugin::Fetched;
+
+    /// Drive the merge task with `results` and collect what it emits.
+    ///
+    /// The task is stopped by closing its input, which is also how the engine
+    /// shuts it down, so the test exercises the real termination path.
+    async fn drive(results: Vec<DownloadResult>) -> (Vec<Batch>, Vec<rssa_core::bus::Event>) {
+        let (channels, mut receivers) = rssa_core::bus::channels(Capacities::default());
+        let mut events = channels.events.subscribe();
+        let store = rssa_store::Store::memory().await.unwrap();
+
+        let task = tokio::spawn(super::run(
+            receivers.results,
+            channels.merged.clone(),
+            channels.commands.clone(),
+            channels.events.clone(),
+            store,
+            CancellationToken::new(),
+        ));
+
+        for result in results {
+            channels.results.send(result).await.unwrap();
+        }
+        // The task holds no sender to its own input, so this closes it.
+        drop(channels.results);
+
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("the merge task must stop when its input closes")
+            .expect("the merge task must not panic");
+
+        let mut batches = Vec::new();
+        receivers.merged.close();
+        while let Ok(batch) = receivers.merged.try_recv() {
+            batches.push(batch);
+        }
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            seen.push(event);
+        }
+        let _ = capacity::EVENTS;
+        (batches, seen)
+    }
+
+    fn result(
+        run_id: Uuid,
+        downloader: &str,
+        expected: usize,
+        outcome: Result<Fetched, DownloadError>,
+    ) -> DownloadResult {
+        DownloadResult {
+            run_id,
+            source: SourceId::new("s1"),
+            domain: DomainId::new("d1"),
+            downloader: downloader.to_string(),
+            expected,
+            outcome,
+            elapsed: std::time::Duration::from_millis(1),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_not_modified_response_completes_the_run_rather_than_hanging() {
+        // The steady state of any polled feed. If this did not complete, the
+        // run would stay open forever and the pending map would grow on every
+        // poll of every feed.
+        let run_id = Uuid::new_v4();
+        let (batches, events) =
+            drive(vec![result(run_id, "feed", 1, Ok(Fetched::not_modified()))]).await;
+
+        assert!(batches.is_empty(), "nothing new means nothing to pipeline");
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                rssa_core::bus::Event::RunFinished {
+                    status: RunStatus::Unchanged,
+                    ..
+                }
+            )),
+            "the run must be reported as unchanged: {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_downloader_returning_an_empty_feed_still_completes_the_run() {
+        let run_id = Uuid::new_v4();
+        let (_, events) = drive(vec![result(run_id, "feed", 1, Ok(Fetched::default()))]).await;
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, rssa_core::bus::Event::RunFinished { .. })));
+    }
+
+    #[tokio::test]
+    async fn a_failing_downloader_completes_the_run_as_failed() {
+        let run_id = Uuid::new_v4();
+        let (_, events) = drive(vec![result(
+            run_id,
+            "feed",
+            1,
+            Err(DownloadError {
+                message: "connection refused".into(),
+                transient: true,
+            }),
+        )])
+        .await;
+
+        assert!(
+            events.iter().any(|e| matches!(
+                e,
+                rssa_core::bus::Event::RunFinished {
+                    status: RunStatus::Failed,
+                    ..
+                }
+            )),
+            "{events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_run_waits_for_every_downloader_before_emitting() {
+        let run_id = Uuid::new_v4();
+
+        // Two downloaders expected; one reports nothing, the other reports an
+        // item. The batch must contain the item, and must be emitted once.
+        let with_item = Fetched::items(vec![RawItem {
+            url: Some("https://example.com/a".into()),
+            title: Some("A".into()),
+            ..Default::default()
+        }]);
+
+        let (batches, _) = drive(vec![
+            result(run_id, "feed", 2, Ok(Fetched::not_modified())),
+            result(run_id, "html", 2, Ok(with_item)),
+        ])
+        .await;
+
+        assert_eq!(batches.len(), 1, "exactly one batch for one run");
+        assert_eq!(batches[0].items.len(), 1);
+        assert_eq!(batches[0].items[0].provenance, vec!["html"]);
+    }
+
+    #[tokio::test]
+    async fn two_concurrent_runs_do_not_bleed_into_each_other() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+
+        let item = |url: &str| {
+            Fetched::items(vec![RawItem {
+                url: Some(url.into()),
+                title: Some("T".into()),
+                ..Default::default()
+            }])
+        };
+
+        let (batches, _) = drive(vec![
+            result(a, "feed", 1, Ok(item("https://example.com/a"))),
+            result(b, "feed", 1, Ok(item("https://example.com/b"))),
+        ])
+        .await;
+
+        assert_eq!(batches.len(), 2);
+        assert_ne!(batches[0].run_id, batches[1].run_id);
+    }
+
+    fn raw(url: Option<&str>, title: &str) -> RawItem {
+        RawItem {
+            url: url.map(str::to_owned),
+            title: Some(title.to_string()),
+            ..Default::default()
+        }
+    }
+
+    fn merged(contributions: Vec<(&str, Vec<RawItem>)>) -> Vec<Item> {
+        merge(
+            contributions
+                .into_iter()
+                .map(|(d, i)| (d.to_string(), i))
+                .collect(),
+            &SourceId::new("s1"),
+            &DomainId::new("d1"),
+        )
+    }
+
+    #[test]
+    fn one_story_seen_by_two_downloaders_becomes_one_item() {
+        // The MERGE node from the diagram, in its simplest form.
+        let items = merged(vec![
+            ("feed", vec![raw(Some("https://example.com/a"), "A story")]),
+            ("html", vec![raw(Some("https://example.com/a"), "A story")]),
+        ]);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].provenance,
+            vec!["feed", "html"],
+            "both contributors are recorded"
+        );
+    }
+
+    #[test]
+    fn the_merge_keeps_the_fuller_body_and_the_present_metadata() {
+        // The feed truncates the body but knows the author; the scraper has the
+        // whole article but no byline. The merged item has both.
+        let mut from_feed = raw(Some("https://example.com/a"), "A story");
+        from_feed.summary = Some("Short teaser".into());
+        from_feed.content = Some("Truncated…".into());
+        from_feed.author = Some("Ada Lovelace".into());
+
+        let mut from_html = raw(Some("https://example.com/a"), "A story");
+        from_html.content = Some("The full article body, considerably longer.".into());
+
+        let items = merged(vec![("feed", vec![from_feed]), ("html", vec![from_html])]);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(
+            items[0].content.as_deref(),
+            Some("The full article body, considerably longer.")
+        );
+        assert_eq!(items[0].author.as_deref(), Some("Ada Lovelace"));
+        assert_eq!(items[0].summary.as_deref(), Some("Short teaser"));
+    }
+
+    #[test]
+    fn the_order_of_contributors_does_not_change_the_result() {
+        let mut short = raw(Some("https://example.com/a"), "A");
+        short.content = Some("short".into());
+        let mut long = raw(Some("https://example.com/a"), "A");
+        long.content = Some("a much longer body".into());
+
+        let a = merged(vec![
+            ("feed", vec![short.clone()]),
+            ("html", vec![long.clone()]),
+        ]);
+        let b = merged(vec![("html", vec![long]), ("feed", vec![short])]);
+        assert_eq!(
+            a[0].content, b[0].content,
+            "the fuller body wins either way"
+        );
+    }
+
+    #[test]
+    fn urls_differing_only_by_fragment_or_trailing_slash_merge() {
+        let items = merged(vec![
+            ("feed", vec![raw(Some("https://example.com/a/"), "A")]),
+            (
+                "html",
+                vec![raw(Some("https://example.com/a#comments"), "A")],
+            ),
+        ]);
+        assert_eq!(items.len(), 1);
+    }
+
+    #[test]
+    fn different_stories_are_not_merged() {
+        let items = merged(vec![(
+            "feed",
+            vec![
+                raw(Some("https://example.com/a"), "A"),
+                raw(Some("https://example.com/b"), "B"),
+            ],
+        )]);
+        assert_eq!(items.len(), 2);
+    }
+
+    #[test]
+    fn items_without_urls_fall_back_to_guid_then_title() {
+        let mut with_guid = raw(None, "Same title");
+        with_guid.guid = Some("guid-1".into());
+        let mut same_guid = raw(None, "Different title");
+        same_guid.guid = Some("guid-1".into());
+
+        let items = merged(vec![("feed", vec![with_guid]), ("html", vec![same_guid])]);
+        assert_eq!(items.len(), 1, "a shared guid identifies one story");
+
+        let by_title = merged(vec![
+            ("feed", vec![raw(None, "Shared headline")]),
+            ("html", vec![raw(None, "shared headline")]),
+        ]);
+        assert_eq!(by_title.len(), 1, "title matching is case-insensitive");
+    }
+
+    #[test]
+    fn the_earliest_publication_date_wins() {
+        let early = Utc::now() - chrono::Duration::hours(6);
+        let late = Utc::now();
+
+        let mut a = raw(Some("https://example.com/a"), "A");
+        a.published = Some(late);
+        let mut b = raw(Some("https://example.com/a"), "A");
+        b.published = Some(early);
+
+        let items = merged(vec![("feed", vec![a]), ("html", vec![b])]);
+        assert_eq!(items[0].published_at, Some(early));
+    }
+
+    #[test]
+    fn categories_and_media_are_unioned_without_duplicates() {
+        use rssa_core::model::{Media, MediaKind};
+
+        let mut a = raw(Some("https://example.com/a"), "A");
+        a.categories = vec!["tech".into(), "news".into()];
+        a.media = vec![Media {
+            url: "https://example.com/i.png".into(),
+            mime: None,
+            length: None,
+            kind: MediaKind::Image,
+        }];
+
+        let mut b = raw(Some("https://example.com/a"), "A");
+        b.categories = vec!["news".into(), "science".into()];
+        b.media = a.media.clone();
+
+        let items = merged(vec![("feed", vec![a]), ("html", vec![b])]);
+        assert_eq!(items[0].categories, vec!["tech", "news", "science"]);
+        assert_eq!(
+            items[0].media.len(),
+            1,
+            "the same media URL is not added twice"
+        );
+    }
+
+    #[test]
+    fn output_order_is_stable_across_runs() {
+        let contributions = || {
+            vec![(
+                "feed",
+                vec![
+                    raw(Some("https://example.com/c"), "C"),
+                    raw(Some("https://example.com/a"), "A"),
+                    raw(Some("https://example.com/b"), "B"),
+                ],
+            )]
+        };
+        let first: Vec<String> = merged(contributions())
+            .iter()
+            .map(|i| i.url.clone())
+            .collect();
+        let second: Vec<String> = merged(contributions())
+            .iter()
+            .map(|i| i.url.clone())
+            .collect();
+        assert_eq!(first, second);
+        assert_eq!(
+            first[0], "https://example.com/c",
+            "input order is preserved"
+        );
+    }
+
+    #[test]
+    fn a_single_downloader_still_records_its_provenance() {
+        let items = merged(vec![(
+            "feed",
+            vec![raw(Some("https://example.com/a"), "A")],
+        )]);
+        assert_eq!(items[0].provenance, vec!["feed"]);
+    }
+}

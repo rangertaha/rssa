@@ -1,0 +1,67 @@
+# Internal messaging
+
+![The tokio channel topology](diagrams/messaging.svg)
+
+The lanes are tasks joined by tokio channels. That is a deliberate choice, not
+plumbing: it gives backpressure somewhere to live, lets the TUI watch every hop,
+and means a lane can be reasoned about — and tested — on its own.
+
+## The messages
+
+Defined in [`rssa-core/src/bus.rs`](../crates/rssa-core/src/bus.rs).
+
+| Message | Hop | Carries |
+|---|---|---|
+| `FetchJob` | scheduler → downloaders | The source, which schedule fired, why |
+| `DownloadResult` | downloaders → merge | One downloader's outcome, and **how many** to expect for this run |
+| `Batch` | merge → pipeline → exporters | The items, plus counters accumulated along the way |
+| `SchedulerCmd` | API → scheduler | Upsert, remove, fetch-now, reload |
+| `Event` | anywhere → everywhere | What just happened, for the bookkeeper and the TUI |
+
+`DownloadResult` carries the `expected` count and the source's domain rather
+than having the merge task look either up. A lookup would mean a snapshot, and a
+snapshot taken at startup is wrong for every source created afterwards.
+
+## Backpressure, chosen per hop
+
+This is the part worth understanding, because the three hops behave differently
+on purpose.
+
+**Scheduler → downloaders uses `try_send`.** A cron tick must never block. If it
+did, one saturated queue would delay every other source's fire time, and the
+schedule would quietly stop meaning what it says. So when the queue is full the
+run is dropped, a `JobDropped` event is emitted, and the TUI's queue meter turns
+red. Losing one run visibly is better than skewing every schedule invisibly.
+
+**Every hop after it awaits.** Real backpressure: a slow exporter throttles the
+pipeline, which throttles the merge, which throttles fetching. The alternative
+is an unbounded queue, which is a memory leak with extra steps.
+
+**Events are lossy.** The bus is a `broadcast`. A subscriber that cannot keep up
+is told it lagged and continues from the present. A TUI that misses a frame is a
+non-event; a TUI that stalls the engine is not.
+
+## Capacities
+
+```toml
+[engine]
+fetch_jobs       = 1024   # scheduler → downloaders
+download_results = 512    # downloaders → merge
+batches          = 256    # merge → pipeline → exporters
+events           = 1024   # the broadcast bus
+scheduler_cmds   = 64     # API → scheduler
+```
+
+If the TUI shows jobs being dropped, `fetch_jobs` is too small for the number of
+feeds firing at once — or `max_concurrent` is too small for them to drain.
+
+## Live changes
+
+Schedule changes take effect without a restart. The API writes to the database,
+then sends a `SchedulerCmd`. The scheduler's `select!` covers both its sleep and
+that channel, so it re-plans the moment the command arrives.
+
+## Next
+
+- [Engine](engine.md) — what each lane does
+- [API](api.md) — the SSE stream the events end up on

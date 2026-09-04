@@ -1,0 +1,103 @@
+# HTTP API
+
+![rssa system architecture](diagrams/architecture.svg)
+
+Every CLI verb and every TUI action is one call here. Loopback-only by default;
+set `[server].token` for a bearer token, which becomes mandatory the moment
+`listen` is not a loopback address.
+
+## Endpoints
+
+```
+GET    /healthz
+
+GET    /api/v1/plugins                     what this build has installed
+GET    /api/v1/stats                       live counters
+GET    /api/v1/events                      SSE event stream
+
+GET    /api/v1/domains                     POST /api/v1/domains
+GET|PATCH|DELETE /api/v1/domains/{id}
+POST   /api/v1/domains/{id}/scan           discovery
+
+GET    /api/v1/feeds?domain=&status=&q=    POST /api/v1/feeds
+GET|PATCH|DELETE /api/v1/feeds/{id}
+POST   /api/v1/feeds/{id}/fetch            run now
+GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
+
+GET    /api/v1/items?feed=&topic=&since=&unread=&starred=&limit=&offset=
+GET    /api/v1/items/{id}
+PATCH  /api/v1/items/{id}                  {read, starred}
+GET    /api/v1/search?q=&topic=&limit=
+POST   /api/v1/items/retag                 apply topic rules to stored items
+
+GET|POST /api/v1/topics
+GET|PATCH|DELETE /api/v1/topics/{id}
+POST   /api/v1/topics/{id}/rename
+```
+
+## Identifiers are forgiving
+
+`{id}` accepts what the caller has to hand:
+
+- a feed by **record id or URL** — `rssa feed remove http://example.com/feed`
+  works because of this;
+- a topic by **id, name, or slug**;
+- a domain by **id, host, or any URL on it**.
+
+Percent-encode the segment when it is a URL.
+
+## Errors
+
+A failing call returns `{"error": "…"}` with a status chosen to mean something:
+
+| Status | When |
+|---|---|
+| 400 | Bad input — an unparseable schedule, an unknown downloader, a URL already tracked |
+| 401 | Missing or wrong bearer token |
+| 404 | No such feed, item or topic |
+| 500 | Something went wrong on the server |
+
+The message is written for a person, and the CLI prints it verbatim rather than
+wrapping it in a status code.
+
+## The event stream
+
+`GET /api/v1/events` is Server-Sent Events. This is what makes the TUI's meters
+move without polling.
+
+```
+data: {"event":"run_started","run_id":"…","source":"…","url":"…","trigger":"schedule","at":"…"}
+data: {"event":"run_finished","run_id":"…","status":"ok","stats":{"found":30,"stored":4},…}
+data: {"event":"items_stored","run_id":"…","items":["…"],…}
+data: {"event":"metrics","fetches_active":12,"queue_depth":47,"items_per_min":340.0,…}
+data: {"event":"job_dropped","source":"…","at":"…"}
+data: {"event":"lagged","missed":18}
+```
+
+`lagged` is not an error condition to hide: the underlying channel is a
+broadcast, and a client that cannot keep up is told how many events it missed so
+it can refresh rather than drift quietly out of date. See
+[messaging](messaging.md) for why that is the right trade.
+
+A keep-alive comment every 15 seconds stops proxies closing an idle stream.
+
+## Examples
+
+```bash
+export RSSA_SERVER=http://127.0.0.1:8787
+
+curl -s "$RSSA_SERVER/api/v1/feeds" | jq '.[] | {url, status, item_count}'
+
+curl -s -X POST "$RSSA_SERVER/api/v1/feeds" \
+  -H 'content-type: application/json' \
+  -d '{"url":"https://lobste.rs/rss","schedules":["@every 15m"],"fetch_now":true}'
+
+curl -s "$RSSA_SERVER/api/v1/search?q=rust&topic=tech&limit=5" | jq '.[].title'
+
+curl -sN "$RSSA_SERVER/api/v1/events"
+```
+
+## Next
+
+- [TUI](tui.md) — the main consumer of the event stream
+- [Messaging](messaging.md) — where these events come from

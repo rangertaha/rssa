@@ -1,0 +1,36 @@
+//! `GET /api/v1/events` — the live event stream, as Server-Sent Events.
+//!
+//! This is what makes the TUI's meters move without polling. The underlying
+//! channel is a `broadcast`, so a client that cannot keep up is told it lagged
+//! and carries on from the present, rather than stalling the engine.
+
+use super::AppState;
+use axum::extract::State;
+use axum::response::sse::{Event as SseEvent, KeepAlive, Sse};
+use futures::stream::Stream;
+use std::convert::Infallible;
+use std::time::Duration;
+use tokio_stream::wrappers::BroadcastStream;
+use tokio_stream::StreamExt;
+
+pub async fn stream(
+    State(state): State<AppState>,
+) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+    let receiver = state.engine.events.subscribe();
+
+    let stream = BroadcastStream::new(receiver).filter_map(|result| match result {
+        Ok(event) => serde_json::to_string(&event)
+            .ok()
+            .map(|json| Ok(SseEvent::default().data(json))),
+
+        // The client fell behind. Say so rather than dropping silently, so the
+        // TUI can refresh its state instead of drifting out of date.
+        Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
+            let payload = serde_json::json!({ "event": "lagged", "missed": n });
+            Some(Ok(SseEvent::default().data(payload.to_string())))
+        }
+    });
+
+    // A comment every 15s keeps proxies from closing an idle stream.
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+}

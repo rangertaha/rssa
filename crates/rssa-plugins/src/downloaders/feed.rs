@@ -1,0 +1,257 @@
+//! The FEED downloader: RSS 2.0, Atom, RDF and JSON Feed.
+//!
+//! The `FEED` node of the Downloaders lane, and the `RSS` node of the parser
+//! sketch. It is the one downloader almost every source uses.
+
+use async_trait::async_trait;
+use rssa_core::model::{Media, MediaKind, RawItem};
+use rssa_core::plugin::*;
+use rssa_core::{Error, Result};
+use serde::Deserialize;
+use url::Url;
+
+pub const NAME: &str = "feed";
+
+static META: PluginMeta = PluginMeta {
+    name: NAME,
+    kind: PluginKind::Downloader,
+    version: env!("CARGO_PKG_VERSION"),
+    description: "Parses RSS 2.0, Atom, RDF and JSON Feed documents",
+};
+
+/// `[downloaders.feed]` options.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FeedOptions {
+    /// Ignore entries published before this many days ago. 0 disables the cut-off.
+    pub max_age_days: u32,
+    /// Cap on entries taken from one document, so a feed advertising its whole
+    /// archive cannot flood a single run.
+    pub max_items: usize,
+    /// Follow `<link rel="alternate" type="application/rss+xml">` on an HTML
+    /// page and report it as a discovered URI.
+    pub discover_from_html: bool,
+}
+
+impl Default for FeedOptions {
+    fn default() -> Self {
+        Self {
+            max_age_days: 0,
+            max_items: 500,
+            discover_from_html: true,
+        }
+    }
+}
+
+pub struct FeedDownloader {
+    options: FeedOptions,
+}
+
+#[async_trait]
+impl Downloader for FeedDownloader {
+    async fn fetch(&self, ctx: &FetchCtx, target: &Target<'_>) -> Result<Fetched> {
+        let request = HttpRequest {
+            etag: target.source.etag.clone(),
+            last_modified: target.source.last_modified.clone(),
+            accept: Some(
+                "application/rss+xml, application/atom+xml, application/feed+json, \
+                 application/xml;q=0.9, */*;q=0.8"
+                    .into(),
+            ),
+        };
+
+        let response = ctx.http.get(target.url, request).await?;
+        if response.is_not_modified() {
+            return Ok(Fetched::not_modified());
+        }
+
+        let cache = CacheHints {
+            etag: response.etag.clone(),
+            last_modified: response.last_modified.clone(),
+        };
+
+        // The base URI lets feed-rs resolve relative links and generate stable
+        // ids for feeds that supply none.
+        let parsed = feed_rs::parser::Builder::new()
+            .base_uri(Some(response.final_url.as_str()))
+            .build()
+            .parse(response.body.as_slice());
+
+        let feed = match parsed {
+            Ok(feed) => feed,
+            Err(e) => {
+                // A URL that turned out to be an HTML page is a common mistake
+                // (`rssa feed create https://example.com`). Rather than just
+                // failing, point at the feeds the page advertises.
+                if self.options.discover_from_html && looks_like_html(&response) {
+                    let discovered = discover_feed_links(&response.text(), &response.final_url);
+                    if !discovered.is_empty() {
+                        return Ok(Fetched {
+                            discovered,
+                            cache,
+                            ..Default::default()
+                        });
+                    }
+                }
+                return Err(Error::plugin(
+                    NAME,
+                    anyhow::anyhow!("{}: not a parseable feed: {e}", target.url),
+                ));
+            }
+        };
+
+        let cutoff = (self.options.max_age_days > 0)
+            .then(|| chrono::Utc::now() - chrono::Duration::days(self.options.max_age_days as i64));
+
+        let mut items = Vec::new();
+        for entry in feed.entries {
+            if items.len() >= self.options.max_items {
+                break;
+            }
+            let published = entry.published.or(entry.updated);
+            if let (Some(cutoff), Some(published)) = (cutoff, published) {
+                if published < cutoff {
+                    continue;
+                }
+            }
+            items.push(entry_to_raw_item(entry, &response.final_url));
+        }
+
+        Ok(Fetched {
+            items,
+            discovered: Vec::new(),
+            cache,
+            not_modified: false,
+            title: feed.title.map(|t| t.content),
+        })
+    }
+
+    fn accepts(&self, url: &Url, content_type: Option<&str>) -> bool {
+        if let Some(ct) = content_type {
+            let ct = ct.to_ascii_lowercase();
+            if ct.contains("rss") || ct.contains("atom") || ct.contains("feed+json") {
+                return true;
+            }
+        }
+        let path = url.path().to_ascii_lowercase();
+        path.ends_with(".xml")
+            || path.ends_with(".rss")
+            || path.ends_with(".atom")
+            || path.contains("/feed")
+            || path.contains("/rss")
+    }
+}
+
+fn looks_like_html(response: &HttpResponse) -> bool {
+    response
+        .content_type
+        .as_deref()
+        .is_some_and(|ct| ct.to_ascii_lowercase().contains("html"))
+}
+
+/// Pull `<link rel="alternate" type="application/rss+xml" href="...">` out of an
+/// HTML page. Also used by `rssa feed scan`.
+pub fn discover_feed_links(html: &str, base: &Url) -> Vec<Url> {
+    use scraper::{Html, Selector};
+
+    let Ok(selector) = Selector::parse("link[rel~=alternate][href]") else {
+        return Vec::new();
+    };
+    let document = Html::parse_document(html);
+    let mut out = Vec::new();
+
+    for element in document.select(&selector) {
+        let ty = element
+            .value()
+            .attr("type")
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_feed = ty.contains("rss") || ty.contains("atom") || ty.contains("feed+json");
+        if !is_feed {
+            continue;
+        }
+        if let Some(href) = element.value().attr("href") {
+            if let Ok(url) = base.join(href) {
+                if !out.contains(&url) {
+                    out.push(url);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn entry_to_raw_item(entry: feed_rs::model::Entry, base: &Url) -> RawItem {
+    // Prefer the alternate link, then any link, then the entry id if it is a URL.
+    let url = entry
+        .links
+        .iter()
+        .find(|l| l.rel.as_deref() == Some("alternate"))
+        .or_else(|| entry.links.first())
+        .map(|l| l.href.clone())
+        .or_else(|| entry.id.starts_with("http").then(|| entry.id.clone()))
+        .and_then(|href| base.join(&href).ok().map(|u| u.to_string()));
+
+    let content = entry
+        .content
+        .as_ref()
+        .and_then(|c| c.body.clone())
+        .filter(|b| !b.trim().is_empty());
+
+    let media = entry
+        .media
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|c| {
+            let url = c.url.as_ref()?.to_string();
+            let mime = c.content_type.as_ref().map(|m| m.to_string());
+            Some(Media {
+                kind: media_kind(mime.as_deref()),
+                url,
+                mime,
+                length: c.size,
+            })
+        })
+        .collect();
+
+    RawItem {
+        url,
+        guid: (!entry.id.is_empty()).then_some(entry.id),
+        title: entry.title.map(|t| t.content),
+        summary: entry.summary.map(|t| t.content),
+        content,
+        author: entry.authors.first().map(|p| p.name.clone()),
+        published: entry.published.or(entry.updated),
+        updated: entry.updated,
+        categories: entry
+            .categories
+            .into_iter()
+            .map(|c| c.label.unwrap_or(c.term))
+            .collect(),
+        media,
+        extra: Default::default(),
+    }
+}
+
+fn media_kind(mime: Option<&str>) -> MediaKind {
+    match mime.map(|m| m.to_ascii_lowercase()) {
+        Some(m) if m.starts_with("image/") => MediaKind::Image,
+        Some(m) if m.starts_with("audio/") => MediaKind::Audio,
+        Some(m) if m.starts_with("video/") => MediaKind::Video,
+        _ => MediaKind::Other,
+    }
+}
+
+pub struct FeedFactory;
+
+impl DownloaderFactory for FeedFactory {
+    fn meta(&self) -> &'static PluginMeta {
+        &META
+    }
+
+    fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Downloader>> {
+        Ok(std::sync::Arc::new(FeedDownloader {
+            options: cfg.get()?,
+        }))
+    }
+}

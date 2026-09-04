@@ -1,0 +1,1033 @@
+//! Rendering.
+//!
+//! The layout is htop's: meters at the top, a dense table in the middle, an
+//! F-key footer at the bottom.
+
+use super::app::{App, Confirm, LogLevel, Mode, View};
+use crate::cli::format::{ago, status_label, truncate, until};
+use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
+use ratatui::widgets::{
+    Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Table, TableState, Wrap,
+};
+use ratatui::Frame;
+use rssa_core::model::SourceStatus;
+
+pub fn render(frame: &mut Frame, app: &mut App) {
+    let area = frame.area();
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(6), // header meters
+            Constraint::Min(3),    // the table
+            Constraint::Length(1), // status line
+            Constraint::Length(1), // F-key footer
+        ])
+        .split(area);
+
+    header(frame, app, chunks[0]);
+    body(frame, app, chunks[1]);
+    status_line(frame, app, chunks[2]);
+    footer(frame, app, chunks[3]);
+
+    match &app.mode {
+        Mode::Help => help_overlay(frame, area),
+        Mode::Reading => read_overlay(frame, app, area),
+        Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
+        _ => {}
+    }
+}
+
+/// The htop-style meters.
+fn header(frame: &mut Frame, app: &App, area: Rect) {
+    let m = &app.metrics;
+
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .title(Span::styled(
+            format!(" rssa {} ", env!("CARGO_PKG_VERSION")),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .title_top(
+            Line::from(Span::styled(
+                format!(
+                    " {} {} — up {} ",
+                    if app.connected { "●" } else { "○" },
+                    app.client.server(),
+                    humanize(app.uptime())
+                ),
+                Style::default().fg(if app.connected {
+                    Color::Green
+                } else {
+                    Color::Red
+                }),
+            ))
+            .right_aligned(),
+        );
+
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .split(inner);
+
+    // Row 1: fetches in flight, and queue depth.
+    let cols = split_two(rows[0]);
+    meter(
+        frame,
+        cols[0],
+        "Fetch",
+        m.fetches_active as f64 / m.fetches_limit.max(1) as f64,
+        &format!("{}/{}", m.fetches_active, m.fetches_limit),
+        Color::Green,
+    );
+    // A filling queue is the signal that the engine is undersized, so it turns
+    // yellow then red well before it starts dropping jobs.
+    let queue_ratio = m.queue_depth as f64 / m.queue_capacity.max(1) as f64;
+    meter(
+        frame,
+        cols[1],
+        "Queue",
+        queue_ratio,
+        &format!("{}/{}", m.queue_depth, m.queue_capacity),
+        match queue_ratio {
+            r if r > 0.75 => Color::Red,
+            r if r > 0.4 => Color::Yellow,
+            _ => Color::Blue,
+        },
+    );
+
+    // Row 2: throughput and error rate.
+    let cols = split_two(rows[1]);
+    meter(
+        frame,
+        cols[0],
+        "Items/min",
+        (m.items_per_min / 100.0).min(1.0),
+        &format!("{:.0}", m.items_per_min),
+        Color::Magenta,
+    );
+    meter(
+        frame,
+        cols[1],
+        "Errors",
+        m.error_rate,
+        &format!("{:.1}%", m.error_rate * 100.0),
+        if m.error_rate > 0.1 {
+            Color::Red
+        } else {
+            Color::DarkGray
+        },
+    );
+
+    // Row 3: the counts.
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("Feeds ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                m.sources_total.to_string(),
+                Style::default().fg(Color::White),
+            ),
+            Span::styled(" · ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{} failing", m.sources_failing),
+                Style::default().fg(if m.sources_failing > 0 {
+                    Color::Red
+                } else {
+                    Color::DarkGray
+                }),
+            ),
+            Span::styled(" · ", Style::default().fg(Color::DarkGray)),
+            Span::styled(
+                format!("{} backoff", m.sources_backoff),
+                Style::default().fg(if m.sources_backoff > 0 {
+                    Color::Yellow
+                } else {
+                    Color::DarkGray
+                }),
+            ),
+            Span::styled("      Items ", Style::default().fg(Color::DarkGray)),
+            Span::styled(thousands(m.items_total), Style::default().fg(Color::White)),
+        ])),
+        rows[2],
+    );
+
+    // Row 4: the view tabs.
+    let mut spans = Vec::new();
+    for view in View::ALL {
+        let active = view == app.view;
+        spans.push(Span::styled(
+            format!(" {} ", view.title()),
+            if active {
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::DarkGray)
+            },
+        ));
+    }
+    if let Some(scope) = &app.scoped_feed {
+        spans.push(Span::styled(
+            format!("  scoped to {}  ", truncate(scope, 40)),
+            Style::default().fg(Color::Yellow),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), rows[3]);
+}
+
+fn split_two(area: Rect) -> std::rc::Rc<[Rect]> {
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+        .split(area)
+}
+
+fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: &str, color: Color) {
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([Constraint::Length(11), Constraint::Min(10)])
+        .split(area);
+
+    frame.render_widget(
+        Paragraph::new(Span::styled(label, Style::default().fg(Color::DarkGray))),
+        cols[0],
+    );
+    frame.render_widget(
+        Gauge::default()
+            .gauge_style(Style::default().fg(color))
+            .ratio(ratio.clamp(0.0, 1.0))
+            .label(Span::styled(value, Style::default().fg(Color::White))),
+        cols[1],
+    );
+}
+
+fn body(frame: &mut Frame, app: &mut App, area: Rect) {
+    match app.view {
+        View::Feeds => feeds_table(frame, app, area),
+        View::Items => items_table(frame, app, area),
+        View::Domains => domains_table(frame, app, area),
+        View::Plugins => plugins_table(frame, app, area),
+        View::Log => log_view(frame, app, area),
+    }
+}
+
+fn table_block(title: String) -> Block<'static> {
+    Block::default().borders(Borders::ALL).title(title)
+}
+
+fn selected_state(selected: usize) -> TableState {
+    let mut state = TableState::default();
+    state.select(Some(selected));
+    state
+}
+
+fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let feeds = app.visible_feeds();
+
+    if feeds.is_empty() {
+        let message = if app.filter.is_empty() {
+            "No feeds tracked.\n\nAdd one with:  rssa feed create <url> -s '@hourly'"
+        } else {
+            "No feeds match the filter.\n\nPress Esc to clear it."
+        };
+        frame.render_widget(
+            Paragraph::new(message)
+                .alignment(Alignment::Center)
+                .block(table_block(" Feeds ".into()))
+                .style(Style::default().fg(Color::DarkGray)),
+            area,
+        );
+        return;
+    }
+
+    let rows: Vec<Row> = feeds
+        .iter()
+        .map(|f| {
+            let (status_text, status_color) = status_style(f.status);
+            // In tree mode a discovered child is indented under its parent,
+            // which is the DOMAIN -> URI -> URI chain made visible.
+            let indent = if app.tree && f.parent.is_some() {
+                "  └ "
+            } else {
+                ""
+            };
+
+            Row::new(vec![
+                Cell::from(f.id.clone()).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(format!("{indent}{}", super::app::short_url(&f.url))),
+                Cell::from(f.schedules.join(",")).style(Style::default().fg(Color::Blue)),
+                Cell::from(ago(f.last_run)).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(until(f.next_run)).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(f.item_count.to_string()),
+                Cell::from(status_text).style(Style::default().fg(status_color)),
+            ])
+        })
+        .collect();
+
+    let title = format!(
+        " Feeds ({}{})  sort:{}{} ",
+        feeds.len(),
+        if app.filter.is_empty() {
+            String::new()
+        } else {
+            format!("/{}", app.feeds.len())
+        },
+        app.sort.label(),
+        if app.sort_reversed { "↑" } else { "↓" }
+    );
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(10),
+            Constraint::Min(30),
+            Constraint::Length(16),
+            Constraint::Length(6),
+            Constraint::Length(6),
+            Constraint::Length(7),
+            Constraint::Length(5),
+        ],
+    )
+    .header(header_row(&[
+        "ID", "FEED", "SCHEDULE", "LAST", "NEXT", "ITEMS", "ST",
+    ]))
+    .block(table_block(title))
+    .row_highlight_style(
+        Style::default()
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
+}
+
+fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let items = app.visible_items();
+
+    if items.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No items yet.")
+                .alignment(Alignment::Center)
+                .block(table_block(" Items ".into()))
+                .style(Style::default().fg(Color::DarkGray)),
+            area,
+        );
+        return;
+    }
+
+    let rows: Vec<Row> = items
+        .iter()
+        .map(|i| {
+            let style = if i.read {
+                Style::default().fg(Color::DarkGray)
+            } else {
+                Style::default().fg(Color::White)
+            };
+            Row::new(vec![
+                Cell::from(if i.starred { "★" } else { " " })
+                    .style(Style::default().fg(Color::Yellow)),
+                Cell::from(ago(i.published_at.or(Some(i.fetched_at))))
+                    .style(Style::default().fg(Color::DarkGray)),
+                Cell::from(i.title.clone()).style(style),
+                Cell::from(i.provenance.join(",")).style(Style::default().fg(Color::DarkGray)),
+            ])
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(1),
+            Constraint::Length(6),
+            Constraint::Min(30),
+            Constraint::Length(12),
+        ],
+    )
+    .header(header_row(&["", "WHEN", "TITLE", "VIA"]))
+    .block(table_block(format!(" Items ({}) ", items.len())))
+    .row_highlight_style(
+        Style::default()
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
+}
+
+fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    // Derived from the feed list rather than fetched separately: the counts the
+    // view wants are per-domain aggregates of exactly that.
+    let mut hosts: Vec<String> = app
+        .feeds
+        .iter()
+        .map(|f| {
+            url::Url::parse(&f.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_else(|| f.domain.clone())
+        })
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+
+    let rows: Vec<Row> = hosts
+        .iter()
+        .map(|host| {
+            let feeds: Vec<&rssa_client::Feed> = app
+                .feeds
+                .iter()
+                .filter(|f| f.url.contains(host.as_str()))
+                .collect();
+            let items: u64 = feeds.iter().map(|f| f.item_count).sum();
+            let failing = feeds
+                .iter()
+                .filter(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
+                .count();
+
+            Row::new(vec![
+                Cell::from(host.clone()),
+                Cell::from(feeds.len().to_string()),
+                Cell::from(items.to_string()),
+                Cell::from(if failing > 0 {
+                    failing.to_string()
+                } else {
+                    "-".into()
+                })
+                .style(Style::default().fg(if failing > 0 {
+                    Color::Red
+                } else {
+                    Color::DarkGray
+                })),
+            ])
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Min(30),
+            Constraint::Length(7),
+            Constraint::Length(9),
+            Constraint::Length(8),
+        ],
+    )
+    .header(header_row(&["DOMAIN", "FEEDS", "ITEMS", "FAILING"]))
+    .block(table_block(format!(" Domains ({}) ", hosts.len())))
+    .row_highlight_style(
+        Style::default()
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
+}
+
+fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let rows: Vec<Row> = app
+        .plugins
+        .iter()
+        .map(|p| {
+            Row::new(vec![
+                Cell::from(p.kind.as_str()).style(Style::default().fg(Color::Blue)),
+                Cell::from(p.name.clone()),
+                Cell::from(p.version.clone()).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(if p.enabled { "on" } else { "off" }).style(Style::default().fg(
+                    if p.enabled {
+                        Color::Green
+                    } else {
+                        Color::DarkGray
+                    },
+                )),
+                Cell::from(p.description.clone()).style(Style::default().fg(Color::Gray)),
+            ])
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(11),
+            Constraint::Length(14),
+            Constraint::Length(8),
+            Constraint::Length(4),
+            Constraint::Min(20),
+        ],
+    )
+    .header(header_row(&[
+        "KIND",
+        "NAME",
+        "VERSION",
+        "ON",
+        "DESCRIPTION",
+    ]))
+    .block(table_block(format!(" Plugins ({}) ", app.plugins.len())))
+    .row_highlight_style(
+        Style::default()
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
+}
+
+fn log_view(frame: &mut Frame, app: &mut App, area: Rect) {
+    let lines: Vec<Line> = app
+        .log
+        .iter()
+        .map(|line| {
+            let color = match line.level {
+                LogLevel::Info => Color::Gray,
+                LogLevel::Warn => Color::Yellow,
+                LogLevel::Error => Color::Red,
+            };
+            Line::from(vec![
+                Span::styled(
+                    line.at.format("%H:%M:%S ").to_string(),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::styled(line.text.clone(), Style::default().fg(color)),
+            ])
+        })
+        .collect();
+
+    // Show the tail: the newest lines are the interesting ones.
+    let height = area.height.saturating_sub(2) as usize;
+    let skip = lines.len().saturating_sub(height);
+
+    frame.render_widget(
+        Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>())
+            .block(table_block(format!(" Log ({}) ", app.log.len()))),
+        area,
+    );
+}
+
+fn header_row(labels: &[&str]) -> Row<'static> {
+    Row::new(
+        labels
+            .iter()
+            .map(|l| Cell::from(l.to_string()))
+            .collect::<Vec<_>>(),
+    )
+    .style(
+        Style::default()
+            .fg(Color::Black)
+            .bg(Color::Green)
+            .add_modifier(Modifier::BOLD),
+    )
+}
+
+fn status_style(status: SourceStatus) -> (&'static str, Color) {
+    match status {
+        SourceStatus::Ok => (status_label(status), Color::Green),
+        SourceStatus::Error => (status_label(status), Color::Red),
+        SourceStatus::Backoff => (status_label(status), Color::Yellow),
+        SourceStatus::New => (status_label(status), Color::Blue),
+        SourceStatus::Disabled => (status_label(status), Color::DarkGray),
+    }
+}
+
+fn status_line(frame: &mut Frame, app: &App, area: Rect) {
+    let line = match (&app.mode, &app.status) {
+        (Mode::Filtering, _) => Line::from(vec![
+            Span::styled("Filter: ", Style::default().fg(Color::Yellow)),
+            Span::styled(app.filter.clone(), Style::default().fg(Color::White)),
+            Span::styled("█", Style::default().fg(Color::Yellow)),
+        ]),
+        (Mode::Searching, _) => Line::from(vec![
+            Span::styled("Search: ", Style::default().fg(Color::Magenta)),
+            Span::styled(app.filter.clone(), Style::default().fg(Color::White)),
+            Span::styled("█", Style::default().fg(Color::Magenta)),
+        ]),
+        (_, Some((text, _))) => Line::from(Span::styled(
+            text.clone(),
+            Style::default().fg(Color::Yellow),
+        )),
+        _ if !app.filter.is_empty() => Line::from(vec![
+            Span::styled("filtered: ", Style::default().fg(Color::DarkGray)),
+            Span::styled(app.filter.clone(), Style::default().fg(Color::Yellow)),
+            Span::styled("  (Esc clears)", Style::default().fg(Color::DarkGray)),
+        ]),
+        _ => Line::from(""),
+    };
+
+    frame.render_widget(Paragraph::new(line), area);
+}
+
+fn footer(frame: &mut Frame, app: &App, area: Rect) {
+    let keys: &[(&str, &str)] = match app.view {
+        View::Items => &[
+            ("F1", "Help"),
+            ("F3", "Search"),
+            ("F4", "Filter"),
+            ("Enter", "Read"),
+            ("m", "Read/Unread"),
+            ("*", "Star"),
+            ("o", "Open"),
+            ("F10", "Quit"),
+        ],
+        _ => &[
+            ("F1", "Help"),
+            ("F3", "Search"),
+            ("F4", "Filter"),
+            ("F5", "Tree"),
+            ("F6", "Sort"),
+            ("F7", "Fetch"),
+            ("F8", "Toggle"),
+            ("F9", "Del"),
+            ("F10", "Quit"),
+        ],
+    };
+
+    let mut spans = Vec::new();
+    for (key, label) in keys {
+        spans.push(Span::styled(
+            *key,
+            Style::default().fg(Color::White).bg(Color::Black),
+        ));
+        spans.push(Span::styled(
+            format!("{label} "),
+            Style::default().fg(Color::Black).bg(Color::Cyan),
+        ));
+    }
+
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+}
+
+// ------------------------------------------------------------------ overlays
+
+fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
+    let vertical = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Percentage((100 - percent_y) / 2),
+            Constraint::Percentage(percent_y),
+            Constraint::Percentage((100 - percent_y) / 2),
+        ])
+        .split(area);
+
+    Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+            Constraint::Percentage((100 - percent_x) / 2),
+            Constraint::Percentage(percent_x),
+            Constraint::Percentage((100 - percent_x) / 2),
+        ])
+        .split(vertical[1])[1]
+}
+
+fn help_overlay(frame: &mut Frame, area: Rect) {
+    let area = centered(area, 70, 80);
+    frame.render_widget(Clear, area);
+
+    let text = vec![
+        Line::from(Span::styled(
+            "rssa — keys",
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(""),
+        Line::from("  Tab / Shift-Tab   next / previous view"),
+        Line::from("  ↑ ↓ / k j         move"),
+        Line::from("  PgUp PgDn         page"),
+        Line::from("  Home End / g G    first / last"),
+        Line::from("  Enter             drill in (feed → its items, item → read)"),
+        Line::from("  Esc               back, or clear the filter"),
+        Line::from(""),
+        Line::from(Span::styled("  Feeds", Style::default().fg(Color::Green))),
+        Line::from("  F5 / t            tree view (domain → uri → uri)"),
+        Line::from("  F6 / s            cycle sort column"),
+        Line::from("  r                 reverse the sort"),
+        Line::from("  F7 / f            fetch now"),
+        Line::from("  F8 / e            enable / disable"),
+        Line::from("  F9 / d            delete (asks first)"),
+        Line::from(""),
+        Line::from(Span::styled("  Items", Style::default().fg(Color::Green))),
+        Line::from("  m                 mark read / unread"),
+        Line::from("  *                 star"),
+        Line::from("  o                 open in $BROWSER"),
+        Line::from(""),
+        Line::from("  F3 / /            search"),
+        Line::from("  F4                filter"),
+        Line::from("  F1 / ?            this help"),
+        Line::from("  F10 / q           quit"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  Any key to close",
+            Style::default().fg(Color::DarkGray),
+        )),
+    ];
+
+    frame.render_widget(
+        Paragraph::new(text)
+            .block(Block::default().borders(Borders::ALL).title(" Help "))
+            .wrap(Wrap { trim: false }),
+        area,
+    );
+}
+
+fn read_overlay(frame: &mut Frame, app: &App, area: Rect) {
+    let Some(item) = app.selected_item() else {
+        return;
+    };
+    let area = centered(area, 80, 80);
+    frame.render_widget(Clear, area);
+
+    let mut text = vec![
+        Line::from(Span::styled(
+            item.title.clone(),
+            Style::default()
+                .fg(Color::White)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            item.url.clone(),
+            Style::default().fg(Color::Blue),
+        )),
+    ];
+
+    let mut meta = Vec::new();
+    if let Some(author) = &item.author {
+        meta.push(format!("by {author}"));
+    }
+    if let Some(published) = item.published_at {
+        meta.push(ago(Some(published)));
+    }
+    if !item.provenance.is_empty() {
+        meta.push(format!("via {}", item.provenance.join(", ")));
+    }
+    if let Some(lang) = &item.lang {
+        meta.push(lang.clone());
+    }
+    if !meta.is_empty() {
+        text.push(Line::from(Span::styled(
+            meta.join("  ·  "),
+            Style::default().fg(Color::DarkGray),
+        )));
+    }
+
+    text.push(Line::from(""));
+    let body = item
+        .content
+        .as_deref()
+        .or(item.summary.as_deref())
+        .unwrap_or("(no content stored — press o to open it in a browser)");
+    for line in body.lines() {
+        text.push(Line::from(line.to_string()));
+    }
+
+    frame.render_widget(
+        Paragraph::new(text)
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Item — Esc to close, o to open "),
+            )
+            .wrap(Wrap { trim: true }),
+        area,
+    );
+}
+
+fn confirm_overlay(frame: &mut Frame, confirm: &Confirm, area: Rect) {
+    let text = match confirm {
+        Confirm::DeleteFeed { url, .. } => vec![
+            Line::from(Span::styled(
+                "Delete this feed and every item it produced?",
+                Style::default().fg(Color::White),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                url.clone(),
+                Style::default().fg(Color::Yellow),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "y to confirm, any other key to cancel",
+                Style::default().fg(Color::DarkGray),
+            )),
+        ],
+    };
+
+    // Sized to its content, not to a percentage of the screen: a percentage
+    // clips the "y to confirm" line on a short terminal, which is the one line
+    // the user needs.
+    let area = centered_fixed(area, 62, text.len() as u16 + 2);
+    frame.render_widget(Clear, area);
+
+    frame.render_widget(
+        Paragraph::new(text).alignment(Alignment::Center).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Red))
+                .title(" Confirm "),
+        ),
+        area,
+    );
+}
+
+/// A centred box of a given size, shrunk to fit if the terminal is smaller.
+fn centered_fixed(area: Rect, width: u16, height: u16) -> Rect {
+    let width = width.min(area.width);
+    let height = height.min(area.height);
+    Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+// -------------------------------------------------------------------- helpers
+
+fn humanize(duration: std::time::Duration) -> String {
+    let s = duration.as_secs();
+    match s {
+        s if s < 60 => format!("{s}s"),
+        s if s < 3600 => format!("{}m", s / 60),
+        s if s < 86400 => format!("{}h {:02}m", s / 3600, (s % 3600) / 60),
+        s => format!("{}d {:02}h", s / 86400, (s % 86400) / 3600),
+    }
+}
+
+fn thousands(n: u64) -> String {
+    let s = n.to_string();
+    let mut out = String::with_capacity(s.len() + s.len() / 3);
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uptime_reads_naturally_at_every_scale() {
+        use std::time::Duration;
+        assert_eq!(humanize(Duration::from_secs(45)), "45s");
+        assert_eq!(humanize(Duration::from_secs(90)), "1m");
+        assert_eq!(humanize(Duration::from_secs(3 * 3600 + 4 * 60)), "3h 04m");
+        assert_eq!(
+            humanize(Duration::from_secs(3 * 86400 + 4 * 3600)),
+            "3d 04h"
+        );
+    }
+
+    #[test]
+    fn large_counts_are_grouped() {
+        assert_eq!(thousands(0), "0");
+        assert_eq!(thousands(999), "999");
+        assert_eq!(thousands(1000), "1,000");
+        assert_eq!(thousands(1234567), "1,234,567");
+    }
+}
+
+#[cfg(test)]
+mod render_tests {
+    use super::*;
+    use crate::tui::app::{App, LogLevel, View};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use rssa_client::{Client, Feed};
+    use rssa_core::bus::Metrics;
+
+    fn feed(id: &str, url: &str, items: u64, status: SourceStatus) -> Feed {
+        Feed {
+            id: id.into(),
+            url: url.into(),
+            domain: "d1".into(),
+            parent: None,
+            title: None,
+            downloaders: vec!["feed".into()],
+            schedules: vec!["@hourly".into()],
+            enabled: true,
+            status,
+            last_run: Some(chrono::Utc::now() - chrono::Duration::minutes(4)),
+            next_run: Some(chrono::Utc::now() + chrono::Duration::minutes(56)),
+            last_error: None,
+            failure_count: 0,
+            item_count: items,
+        }
+    }
+
+    fn app() -> App {
+        let mut app = App::new(Client::new("http://127.0.0.1:8787", None).unwrap());
+        app.feeds = vec![
+            feed(
+                "f1",
+                "https://news.ycombinator.com/rss",
+                30,
+                SourceStatus::Ok,
+            ),
+            feed("f2", "https://lobste.rs/rss", 25, SourceStatus::Ok),
+            feed(
+                "f3",
+                "https://example.com/blog/feed.xml",
+                0,
+                SourceStatus::Error,
+            ),
+        ];
+        app.metrics = Metrics {
+            fetches_active: 12,
+            fetches_limit: 16,
+            queue_depth: 47,
+            queue_capacity: 1024,
+            items_per_min: 340.0,
+            error_rate: 0.021,
+            sources_total: 128,
+            sources_failing: 3,
+            sources_backoff: 1,
+            items_total: 1_200_000,
+            uptime_secs: 3 * 86400 + 4 * 3600,
+        };
+        app
+    }
+
+    /// Render one frame and return it as text.
+    fn frame_text(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn the_header_shows_every_meter_and_the_footer_shows_the_f_keys() {
+        let mut app = app();
+        let text = frame_text(&mut app, 100, 24);
+
+        for expected in [
+            "rssa",
+            "Fetch",
+            "12/16",
+            "Queue",
+            "47/1024",
+            "Items/min",
+            "Errors",
+        ] {
+            assert!(text.contains(expected), "missing `{expected}` in:\n{text}");
+        }
+        // The counts row.
+        assert!(text.contains("128"), "feed count missing:\n{text}");
+        assert!(
+            text.contains("1,200,000"),
+            "item count must be grouped:\n{text}"
+        );
+        // The htop-style F-key footer.
+        for key in ["F1", "F6", "F7", "F10"] {
+            assert!(text.contains(key), "missing `{key}` in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn the_feed_table_shows_its_columns_and_rows() {
+        let mut app = app();
+        let text = frame_text(&mut app, 100, 24);
+
+        for header in ["FEED", "SCHEDULE", "LAST", "NEXT", "ITEMS", "ST"] {
+            assert!(
+                text.contains(header),
+                "missing column `{header}` in:\n{text}"
+            );
+        }
+        assert!(text.contains("news.ycombinator.com/rss"), "{text}");
+        assert!(text.contains("@hourly"), "{text}");
+        assert!(
+            text.contains("ERR"),
+            "a failing feed must be visible:\n{text}"
+        );
+    }
+
+    #[test]
+    fn every_view_renders_without_panicking() {
+        for view in View::ALL {
+            let mut app = app();
+            app.view = view;
+            app.log(LogLevel::Warn, "something happened".into());
+            let text = frame_text(&mut app, 100, 24);
+            assert!(!text.is_empty(), "{view:?} rendered nothing");
+        }
+    }
+
+    #[test]
+    fn an_empty_feed_list_explains_what_to_do_instead_of_showing_a_blank_table() {
+        let mut app = app();
+        app.feeds.clear();
+        let text = frame_text(&mut app, 100, 24);
+        assert!(
+            text.contains("rssa feed create"),
+            "must suggest the next step:\n{text}"
+        );
+    }
+
+    #[test]
+    fn a_filter_that_matches_nothing_says_so_and_says_how_to_clear_it() {
+        let mut app = app();
+        app.filter = "zzzz".into();
+        let text = frame_text(&mut app, 100, 24);
+        assert!(text.contains("No feeds match"), "{text}");
+        assert!(text.contains("Esc"), "{text}");
+    }
+
+    #[test]
+    fn the_overlays_render() {
+        let mut app = app();
+
+        app.mode = Mode::Help;
+        let help = frame_text(&mut app, 100, 30);
+        assert!(help.contains("Help"), "{help}");
+        assert!(help.contains("F10"), "{help}");
+
+        app.mode = Mode::Confirming(Confirm::DeleteFeed {
+            id: "f1".into(),
+            url: "https://example.com/feed".into(),
+        });
+        // The instruction line must survive at every height, including a
+        // terminal barely tall enough to hold the dialog.
+        for height in [30, 14, 10] {
+            let confirm = frame_text(&mut app, 100, height);
+            assert!(confirm.contains("Delete"), "at {height} rows:\n{confirm}");
+            assert!(
+                confirm.contains("y to confirm"),
+                "the instruction line was clipped at {height} rows:\n{confirm}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_narrow_terminal_still_renders() {
+        // Nothing may panic on a cramped window; ratatui will clip.
+        let mut app = app();
+        for (w, h) in [(40, 12), (20, 8), (200, 60)] {
+            let text = frame_text(&mut app, w, h);
+            assert!(!text.is_empty(), "{w}x{h} rendered nothing");
+        }
+    }
+}

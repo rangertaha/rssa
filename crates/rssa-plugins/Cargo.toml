@@ -1,0 +1,43 @@
+[package]
+name = "rssa-plugins"
+description = "Built-in downloader, pipeline and exporter plugins for rssa"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = ["nats"]
+nats = ["dep:async-nats"]
+
+[dependencies]
+rssa-core.workspace = true
+rssa-store.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tokio = { workspace = true, features = ["fs", "io-util"] }
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+chrono.workspace = true
+url.workspace = true
+form_urlencoded.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+blake3.workspace = true
+reqwest.workspace = true
+humantime-serde.workspace = true
+futures.workspace = true
+
+feed-rs = "2.4"
+scraper = "0.27"
+whatlang = "0.18"
+regex = "1.11"
+async-nats = { version = "0.50", optional = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }

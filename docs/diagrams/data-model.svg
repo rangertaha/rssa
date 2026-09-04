@@ -1,0 +1,112 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 440" role="img" aria-labelledby="t d">
+  <style><![CDATA[
+    /* Concrete colours, not CSS custom properties: var() is unsupported by
+       several SVG renderers (librsvg among them) and collapses to black.
+       Presentation attributes on the elements carry the same light values, so
+       a renderer that ignores stylesheets entirely still gets a correct
+       light-mode diagram; the dark rules below simply do not apply there. */
+    text  { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }
+    .lbl  { font-size: 13px; }
+    .sm   { font-size: 11px; fill: #656d76; }
+    .xs   { font-size: 10px; fill: #656d76; }
+    .lane { font-size: 12px; fill: #656d76; letter-spacing: .08em; }
+    .band   { fill: #f6f8fa; stroke: none; }
+    .node   { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .node-a { fill: #ffffff; stroke: #0969da; stroke-width: 2; }
+    .node-p { fill: #ffffff; stroke: #8250df; stroke-width: 2; }
+    .node-s { fill: #ffffff; stroke: #1a7f37; stroke-width: 2; }
+    .dash   { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .flow   { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    .flow-a { stroke: #0969da; stroke-width: 2;   fill: none; marker-end: url(#arrow-a); }
+    .ctrl   { stroke: #656d76; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow-m); }
+    .ah   { fill: #8c959f; }
+    .ah-a { fill: #0969da; }
+    .ah-m { fill: #656d76; }
+
+    @media (prefers-color-scheme: dark) {
+      text  { fill: #e6edf3; }
+      .sm, .xs, .lane { fill: #9198a1; }
+      .band   { fill: #161b22; }
+      .node   { fill: #0d1117; stroke: #6e7681; }
+      .node-a { fill: #0d1117; stroke: #4493f8; }
+      .node-p { fill: #0d1117; stroke: #ab7df8; }
+      .node-s { fill: #0d1117; stroke: #3fb950; }
+      .dash   { stroke: #6e7681; }
+      .flow   { stroke: #6e7681; }
+      .flow-a { stroke: #4493f8; }
+      .ctrl   { stroke: #9198a1; }
+      .ah   { fill: #6e7681; }
+      .ah-a { fill: #4493f8; }
+      .ah-m { fill: #9198a1; }
+    }
+  ]]></style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah" d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/>
+    </marker>
+    <marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah-a" d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah-m" d="M 0 0 L 10 5 L 0 10 z" fill="#656d76"/>
+    </marker>
+  </defs>
+  <title id="t">The rssa data model</title>
+  <desc id="d">A domain owns a tree of sources; each source produces items and records runs; items carry topics.</desc>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="40" y="60" width="180" height="96" rx="8"/>
+  <text class="lbl mono" x="130" y="84" text-anchor="middle">domain</text>
+  <text class="xs mono" x="130" y="106" text-anchor="middle">host  UNIQUE</text>
+  <text class="xs mono" x="130" y="122" text-anchor="middle">title</text>
+  <text class="xs mono" x="130" y="138" text-anchor="middle">enabled · tags</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="330" y="40" width="216" height="176" rx="8"/>
+  <text class="lbl mono" x="438" y="64" text-anchor="middle">source</text>
+  <text class="xs" x="438" y="80" text-anchor="middle">one URI, fetched on a schedule</text>
+  <text class="xs mono" x="438" y="102" text-anchor="middle">url  UNIQUE</text>
+  <text class="xs mono" x="438" y="118" text-anchor="middle">parent → source</text>
+  <text class="xs mono" x="438" y="134" text-anchor="middle">downloaders[]</text>
+  <text class="xs mono" x="438" y="150" text-anchor="middle">schedules[]</text>
+  <text class="xs mono" x="438" y="166" text-anchor="middle">etag · last_modified</text>
+  <text class="xs mono" x="438" y="182" text-anchor="middle">status · failure_count</text>
+  <text class="xs mono" x="438" y="198" text-anchor="middle">backoff_until · next_run</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 224 108 L 326 108"/>
+  <text class="xs" x="275" y="98" text-anchor="middle">1 : N</text>
+
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 546 70 C 590 60 590 130 550 130"/>
+  <text class="xs" x="604" y="96">parent — the</text>
+  <text class="xs" x="604" y="110">URI → URI chain</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="330" y="256" width="216" height="152" rx="8"/>
+  <text class="lbl mono" x="438" y="280" text-anchor="middle">item</text>
+  <text class="xs mono" x="438" y="302" text-anchor="middle">fingerprint  UNIQUE</text>
+  <text class="xs mono" x="438" y="318" text-anchor="middle">url · guid · title</text>
+  <text class="xs mono" x="438" y="334" text-anchor="middle">summary · content</text>
+  <text class="xs mono" x="438" y="350" text-anchor="middle">published_at · lang</text>
+  <text class="xs mono" x="438" y="366" text-anchor="middle">provenance[]</text>
+  <text class="xs mono" x="438" y="382" text-anchor="middle">topics[] → topic</text>
+  <text class="xs mono" x="438" y="398" text-anchor="middle">read · starred</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 438 220 L 438 252"/>
+  <text class="xs" x="458" y="240">1 : N</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="40" y="256" width="180" height="96" rx="8"/>
+  <text class="lbl mono" x="130" y="280" text-anchor="middle">run</text>
+  <text class="xs mono" x="130" y="302" text-anchor="middle">status · trigger</text>
+  <text class="xs mono" x="130" y="318" text-anchor="middle">items_found</text>
+  <text class="xs mono" x="130" y="334" text-anchor="middle">items_new · error</text>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 326 150 C 260 150 224 230 224 252"/>
+  <text class="xs" x="250" y="200" text-anchor="middle">1 : N</text>
+
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="656" y="256" width="184" height="96" rx="8"/>
+  <text class="lbl mono" x="748" y="280" text-anchor="middle">topic</text>
+  <text class="xs mono" x="748" y="302" text-anchor="middle">name · slug  UNIQUE</text>
+  <text class="xs mono" x="748" y="318" text-anchor="middle">rules[]</text>
+  <text class="xs" x="748" y="338" text-anchor="middle">contains · regex</text>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 652 320 L 550 320"/>
+  <text class="xs" x="601" y="310" text-anchor="middle">N : M</text>
+
+  <text class="xs" x="40" y="428">Two unique indexes carry the weight: source.url makes a feed addressable by URL, and item.fingerprint makes deduplication a database guarantee rather than a hope.</text>
+</svg>

@@ -1,0 +1,160 @@
+# rssa configuration
+#
+# Written automatically on first run. Feeds are NOT configured here - they live
+# in the database, managed with `rssa feed create|list|update|remove`. This file
+# configures the daemon itself.
+#
+# Every value can be overridden by an environment variable, using `__` to
+# descend into a table:
+#
+#     RSSA_SCHEDULER__MAX_CONCURRENT=32 rssa server
+#
+# and the file itself can be relocated with RSSA_CONFIG or `--config`.
+
+
+[server]
+# Address the HTTP API listens on. The CLI and TUI are both API clients, so
+# this is how they reach the daemon.
+listen = "127.0.0.1:8787"
+
+# Bearer token required on every API request. Optional while listening on
+# loopback; mandatory otherwise, since the API can create and delete feeds.
+# token = "change-me"
+
+
+[database]
+# Embedded storage engine and path:
+#
+#     surrealkv://db        pure Rust, the default; relative to the data directory
+#     rocksdb://db          requires the `rocksdb` cargo feature
+#     memory                ephemeral, for testing
+#     ws://host:8000        an external SurrealDB server
+#
+# A relative path resolves against /var/lib/rssa (or ~/.local/share/rssa when
+# running unprivileged).
+url = "surrealkv://db"
+namespace = "rssa"
+database = "rssa"
+# username = "root"
+# password = "root"
+
+
+[scheduler]
+# Fetches in flight across all sources.
+max_concurrent = 16
+
+# Simultaneous fetches against any one host. Politeness, not throughput.
+per_host_concurrent = 2
+
+# Each source's fire time is offset by up to this much, derived from its id.
+# Without it every `@hourly` feed would stampede on the stroke of the hour.
+# The offset is stable across restarts.
+jitter = "30s"
+
+# How long a single downloader gets before it is abandoned.
+timeout = "30s"
+
+# Applied to `rssa feed create <url>` when no -s flag is given.
+default_schedules = ["@hourly"]
+
+# Applied when no -d flag is given and no downloader claims the URL.
+default_downloaders = ["feed"]
+
+# On startup, immediately run sources whose schedule elapsed while the daemon
+# was stopped, instead of waiting for the next occurrence.
+catch_up_on_start = true
+
+# A source that keeps failing is retried ever less often, up to `max`:
+# base * factor^(failures-1), capped.
+[scheduler.backoff]
+base = "1m"
+max = "6h"
+factor = 2.0
+
+
+[http]
+user_agent = "rssa/0.1.0"
+timeout = "20s"
+connect_timeout = "10s"
+max_redirects = 5
+
+# Honour robots.txt. Turning this off is your responsibility.
+respect_robots = true
+
+# Refuse response bodies larger than this, so one enormous page cannot exhaust
+# memory.
+max_body_bytes = 16777216
+
+
+# Internal channel capacities. The lanes are connected by tokio channels, and
+# these are their queue depths. Raise fetch_jobs if the TUI shows jobs being
+# dropped; raise batches if exporters are the bottleneck.
+[engine]
+fetch_jobs = 1024
+download_results = 512
+batches = 256
+events = 1024
+scheduler_cmds = 64
+
+
+[pipeline]
+# Stage plugins, applied in this order. Reordering this list reorders the
+# pipeline. Every name must be a registered stage - see `rssa plugin list`.
+#
+#   normalize    canonicalize URLs, clean text, parse dates
+#   fingerprint  compute the stable content hash used for dedup and merge
+#   dedupe       drop items already in the database
+#   extract      fetch and extract full article text when a feed truncates it
+#   language     detect the item's language
+#   topics       apply topic rules
+stages = ["normalize", "fingerprint", "dedupe", "language", "topics"]
+
+
+# Downloaders produce items from a URI. A source names the ones it wants; when
+# it names more than one, their results are merged.
+[downloaders.feed]
+# RSS 2.0, Atom, RDF and JSON Feed.
+enabled = true
+
+[downloaders.html]
+# Scrapes a page for article links and content using CSS selectors. Also backs
+# `rssa feed scan <domain>` discovery.
+enabled = true
+
+[downloaders.jsonapi]
+# Generic JSON endpoint with a configurable field mapping.
+enabled = false
+# url = "https://example.com/v2/news"
+# items_path = "articles"
+# [downloaders.jsonapi.fields]
+# title = "headline"
+# url = "web_url"
+# published = "pub_date"
+
+
+# Exporters receive every merged batch. SurrealDB is the default one but has no
+# special status - it is a plugin like the others.
+[exporters.surrealdb]
+enabled = true
+
+[exporters.jsonl]
+# One JSON object per line. Useful for piping and for debugging the pipeline.
+enabled = false
+# path = "/var/log/rssa/items.jsonl"
+
+[exporters.nats]
+enabled = false
+# url = "nats://127.0.0.1:4222"
+# subject = "rssa.items"
+
+[exporters.webhook]
+enabled = false
+# url = "https://example.com/hook"
+# batch = true
+
+
+[log]
+# error | warn | info | debug | trace
+level = "info"
+# text | json
+format = "text"

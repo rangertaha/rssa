@@ -1,0 +1,396 @@
+//! The plugin contract.
+//!
+//! Every lane in the engine is pluggable. A plugin is a *factory* registered
+//! under a name, which builds configured instances:
+//!
+//! ```text
+//! Downloaders   DownloaderFactory -> dyn Downloader   fetch a URI, produce RawItems
+//! Pipelines     StageFactory      -> dyn Stage        transform/filter a Batch
+//! Exporters     ExporterFactory   -> dyn Exporter     send a Batch somewhere
+//! ```
+//!
+//! Factories are separate from instances because one plugin type backs many
+//! sources, each with its own options — the `html` downloader has different
+//! selectors per site.
+//!
+//! # Writing a plugin
+//!
+//! ```no_run
+//! use rssa_core::plugin::*;
+//! use rssa_core::Result;
+//!
+//! struct EchoExporter;
+//!
+//! #[async_trait::async_trait]
+//! impl Exporter for EchoExporter {
+//!     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
+//!         for item in &batch.items {
+//!             println!("{}", item.title);
+//!         }
+//!         Ok(ExportReport::exported(batch.items.len()))
+//!     }
+//! }
+//!
+//! pub struct EchoFactory;
+//!
+//! impl ExporterFactory for EchoFactory {
+//!     fn meta(&self) -> &'static PluginMeta {
+//!         &PluginMeta {
+//!             name: "echo",
+//!             kind: PluginKind::Exporter,
+//!             version: env!("CARGO_PKG_VERSION"),
+//!             description: "prints item titles to stdout",
+//!         }
+//!     }
+//!
+//!     fn build(&self, _cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Exporter>> {
+//!         Ok(std::sync::Arc::new(EchoExporter))
+//!     }
+//! }
+//! ```
+//!
+//! Register it with `Registry::builder().exporter(EchoFactory)` and select it
+//! from `config.toml` as `[exporters.echo] enabled = true`.
+
+use crate::error::{Error, Result};
+use crate::model::{Domain, Item, RawItem, Source, SourceId, Topic};
+use async_trait::async_trait;
+use serde::de::DeserializeOwned;
+use std::sync::Arc;
+use url::Url;
+use uuid::Uuid;
+
+/// Which lane a plugin belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginKind {
+    Downloader,
+    Stage,
+    Exporter,
+}
+
+impl PluginKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            PluginKind::Downloader => "downloader",
+            PluginKind::Stage => "stage",
+            PluginKind::Exporter => "exporter",
+        }
+    }
+}
+
+/// Identity of a plugin, surfaced by `GET /api/v1/plugins` and the TUI.
+///
+/// The fields are `&'static str` so a plugin can define its metadata as a
+/// `const` with no allocation. That means this type serializes but cannot
+/// deserialize; a client wanting to read it back defines its own owned mirror.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PluginMeta {
+    /// The name used in config and in `Source::downloaders`. Must be unique per kind.
+    pub name: &'static str,
+    pub kind: PluginKind,
+    pub version: &'static str,
+    pub description: &'static str,
+}
+
+/// Whether a plugin instance is presently working.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
+pub enum Health {
+    Ok,
+    Degraded { reason: String },
+    Down { reason: String },
+}
+
+/// A plugin's own configuration, still opaque to the framework.
+///
+/// The plugin deserializes it into whatever type it likes, so plugin options
+/// never have to be declared in `rssa-core`.
+#[derive(Debug, Clone)]
+pub struct PluginConfig {
+    value: toml::Value,
+}
+
+impl PluginConfig {
+    pub fn new(value: toml::Value) -> Self {
+        Self { value }
+    }
+
+    /// An empty table — used when a source names a plugin but configures nothing.
+    pub fn empty() -> Self {
+        Self {
+            value: toml::Value::Table(Default::default()),
+        }
+    }
+
+    pub fn raw(&self) -> &toml::Value {
+        &self.value
+    }
+
+    /// Deserialize into the plugin's own options type.
+    ///
+    /// Make that type `#[derive(Default, Deserialize)]` with `#[serde(default)]`
+    /// so an absent config section still yields working defaults.
+    pub fn get<T: DeserializeOwned>(&self) -> Result<T> {
+        self.value
+            .clone()
+            .try_into()
+            .map_err(|e| Error::config(format!("invalid plugin config: {e}")))
+    }
+
+    /// Layer a source's per-source options over the global defaults for this
+    /// plugin. Source options win key by key, one level deep.
+    pub fn merged_with(&self, overlay: &toml::Value) -> PluginConfig {
+        let mut base = self.value.clone();
+        if let (Some(base_tbl), Some(over_tbl)) = (base.as_table_mut(), overlay.as_table()) {
+            for (k, v) in over_tbl {
+                base_tbl.insert(k.clone(), v.clone());
+            }
+        }
+        PluginConfig::new(base)
+    }
+}
+
+impl Default for PluginConfig {
+    fn default() -> Self {
+        PluginConfig::empty()
+    }
+}
+
+/// The HTTP client plugins receive. An alias rather than a concrete type so a
+/// plugin crate never has to depend on `reqwest`, and so tests can substitute a
+/// fake without touching the network.
+pub type HttpClientRef = Arc<dyn HttpClient>;
+
+/// Shared services handed to every downloader call.
+pub struct FetchCtx {
+    /// A pooled HTTP client carrying the configured user agent and timeouts.
+    /// Plugins should use this rather than building their own.
+    pub http: HttpClientRef,
+    pub run_id: Uuid,
+    /// Cancelled when the engine is shutting down; long fetches should honour it.
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
+/// A minimal HTTP surface, so downloaders can be tested against a fake client
+/// and so the engine can centralise retries, robots.txt and rate limiting.
+#[async_trait]
+pub trait HttpClient: Send + Sync {
+    async fn get(&self, url: &Url, req: HttpRequest) -> Result<HttpResponse>;
+}
+
+/// Conditional-request headers and other per-call options.
+#[derive(Debug, Clone, Default)]
+pub struct HttpRequest {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub accept: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct HttpResponse {
+    pub status: u16,
+    pub body: Vec<u8>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    pub content_type: Option<String>,
+    /// The URL actually fetched, after redirects.
+    pub final_url: Url,
+}
+
+impl HttpResponse {
+    /// Server said nothing changed since our validators.
+    pub fn is_not_modified(&self) -> bool {
+        self.status == 304
+    }
+
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        String::from_utf8_lossy(&self.body)
+    }
+}
+
+/// What a downloader is pointed at.
+pub struct Target<'a> {
+    pub source: &'a Source,
+    pub domain: &'a Domain,
+    pub url: &'a Url,
+}
+
+/// Cache validators to store on the source for the next run.
+#[derive(Debug, Clone, Default)]
+pub struct CacheHints {
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+}
+
+/// A downloader's output.
+#[derive(Debug, Default)]
+pub struct Fetched {
+    pub items: Vec<RawItem>,
+    /// URIs found while fetching — sub-feeds, paginated pages, articles linked
+    /// from an index. These become child sources, extending the `URI -> URI`
+    /// chain, when discovery is enabled.
+    pub discovered: Vec<Url>,
+    pub cache: CacheHints,
+    /// Set when the server answered 304 and there is nothing to process.
+    pub not_modified: bool,
+    /// A better title for the source, when the feed supplies one.
+    pub title: Option<String>,
+}
+
+impl Fetched {
+    pub fn not_modified() -> Self {
+        Self {
+            not_modified: true,
+            ..Default::default()
+        }
+    }
+
+    pub fn items(items: Vec<RawItem>) -> Self {
+        Self {
+            items,
+            ..Default::default()
+        }
+    }
+}
+
+/// Fetches a URI and produces items — the `FEED`, `API News` and `Other` nodes
+/// in the Downloaders lane.
+#[async_trait]
+pub trait Downloader: Send + Sync {
+    async fn fetch(&self, ctx: &FetchCtx, target: &Target<'_>) -> Result<Fetched>;
+
+    /// Cheap check for `GET /api/v1/plugins` and the TUI's plugin view.
+    async fn health(&self) -> Health {
+        Health::Ok
+    }
+
+    /// Whether this downloader thinks it can handle a URL, used by
+    /// `rssa feed create` to pick sensible downloaders when none are given.
+    fn accepts(&self, _url: &Url, _content_type: Option<&str>) -> bool {
+        false
+    }
+}
+
+/// Builds configured [`Downloader`] instances.
+pub trait DownloaderFactory: Send + Sync + 'static {
+    fn meta(&self) -> &'static PluginMeta;
+    fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Downloader>>;
+}
+
+/// A unit of work moving through the pipeline: everything one source produced
+/// in one run, after its downloaders have been merged.
+#[derive(Debug, Clone)]
+pub struct Batch {
+    pub run_id: Uuid,
+    pub source: SourceId,
+    pub items: Vec<Item>,
+    pub stats: BatchStats,
+}
+
+impl Batch {
+    pub fn new(run_id: Uuid, source: SourceId, items: Vec<Item>) -> Self {
+        let found = items.len() as u64;
+        Self {
+            run_id,
+            source,
+            items,
+            stats: BatchStats {
+                found,
+                ..Default::default()
+            },
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+/// Counters accumulated as a batch crosses the pipeline; surfaced in the TUI.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BatchStats {
+    /// Items the downloaders produced, before merging.
+    pub found: u64,
+    /// Items dropped by the merge because two downloaders saw the same story.
+    pub merged: u64,
+    /// Items dropped because they were already stored.
+    pub duplicates: u64,
+    /// Items dropped by a filter stage.
+    pub filtered: u64,
+    /// Items that reached the exporters.
+    pub stored: u64,
+}
+
+/// Context available to a pipeline stage.
+pub struct PipeCtx {
+    pub http: HttpClientRef,
+    /// Topics with their rules, refreshed by the engine when they change, so the
+    /// `topics` stage needs no database access.
+    pub topics: Arc<Vec<Topic>>,
+    pub cancel: tokio_util::sync::CancellationToken,
+}
+
+/// One step of the Pipelines lane. Stages run in the order named by
+/// `[pipeline].stages` in the config.
+///
+/// A stage may enrich items, drop them (returning fewer is how filtering
+/// works), or reorder them. It must not panic; return an error instead, and the
+/// engine will record it against the run.
+#[async_trait]
+pub trait Stage: Send + Sync {
+    fn meta(&self) -> &'static PluginMeta;
+
+    async fn process(&self, ctx: &PipeCtx, batch: Batch) -> Result<Batch>;
+
+    async fn health(&self) -> Health {
+        Health::Ok
+    }
+}
+
+/// Builds configured [`Stage`] instances.
+pub trait StageFactory: Send + Sync + 'static {
+    fn meta(&self) -> &'static PluginMeta;
+    fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Stage>>;
+}
+
+/// What an exporter did with a batch.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExportReport {
+    /// Items accepted by the destination.
+    pub exported: u64,
+    /// Items the destination already had. Only the SurrealDB exporter, which
+    /// enforces the unique fingerprint index, reports these.
+    pub duplicates: u64,
+}
+
+impl ExportReport {
+    pub fn exported(n: usize) -> Self {
+        Self {
+            exported: n as u64,
+            duplicates: 0,
+        }
+    }
+}
+
+/// Sends items somewhere — the `SurrealDB`, `NATS` and `Other` nodes in the
+/// Exporters lane. SurrealDB is just the default one; it has no special status.
+#[async_trait]
+pub trait Exporter: Send + Sync {
+    async fn export(&self, batch: &Batch) -> Result<ExportReport>;
+
+    /// Called on graceful shutdown. Buffering exporters must flush here.
+    async fn flush(&self) -> Result<()> {
+        Ok(())
+    }
+
+    async fn health(&self) -> Health {
+        Health::Ok
+    }
+}
+
+/// Builds configured [`Exporter`] instances.
+pub trait ExporterFactory: Send + Sync + 'static {
+    fn meta(&self) -> &'static PluginMeta;
+    fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Exporter>>;
+}

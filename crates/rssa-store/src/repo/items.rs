@@ -1,0 +1,357 @@
+//! Item records, deduplication, and full-text search.
+
+use crate::dto::{json_to_value, table, ItemRow};
+use crate::repo::{db_err, is_unique_violation};
+use crate::Store;
+use rssa_core::model::{Item, ItemId, SourceId, TopicId};
+use rssa_core::{Error, Result};
+use surrealdb::types::{Datetime, Object, RecordId, SurrealValue, Value};
+
+/// Filters for `GET /api/v1/items` and the TUI's item view.
+#[derive(Debug, Default, Clone)]
+pub struct ItemFilter {
+    pub source: Option<SourceId>,
+    pub topic: Option<TopicId>,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    pub unread_only: bool,
+    pub starred_only: bool,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+impl ItemFilter {
+    pub fn limit(mut self, n: usize) -> Self {
+        self.limit = n;
+        self
+    }
+}
+
+/// A search result, carrying the BM25 score so the CLI can order and explain.
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub item: Item,
+    pub score: f64,
+}
+
+#[derive(Debug, SurrealValue)]
+struct CountRow {
+    n: i64,
+}
+
+pub struct Items<'a> {
+    store: &'a Store,
+}
+
+impl<'a> Items<'a> {
+    pub(crate) fn new(store: &'a Store) -> Self {
+        Self { store }
+    }
+
+    /// Insert one item, reporting whether it was new.
+    ///
+    /// A duplicate fingerprint is the *expected* outcome on every poll of an
+    /// unchanged feed, so it returns `Ok(None)` rather than an error.
+    pub async fn insert(&self, item: &Item) -> Result<Option<ItemId>> {
+        let topics: Vec<RecordId> = item
+            .topics
+            .iter()
+            .map(|t| RecordId::new(table::TOPIC, t.0.as_str()))
+            .collect();
+        let media = json_to_value(&serde_json::to_value(&item.media).unwrap_or_default());
+        let extra = json_to_value(&serde_json::to_value(&item.extra).unwrap_or_default());
+
+        let mut q = self
+            .store
+            .db()
+            .query(
+                "CREATE item SET
+                     source = type::record($stb, $sid),
+                     domain = type::record($dtb, $did),
+                     url = $url, guid = $guid, fingerprint = $fp,
+                     title = $title, summary = $summary, content = $content,
+                     author = $author, lang = $lang,
+                     published_at = $published, fetched_at = $fetched,
+                     categories = $categories, topics = $topics, media = $media,
+                     provenance = $provenance, read = false, starred = false, extra = $extra",
+            )
+            .bind(("stb", table::SOURCE))
+            .bind(("sid", item.source.0.clone()))
+            .bind(("dtb", table::DOMAIN))
+            .bind(("did", item.domain.0.clone()))
+            .bind(("url", item.url.clone()))
+            .bind(("guid", item.guid.clone()))
+            .bind(("fp", item.fingerprint.clone()))
+            .bind(("title", item.title.clone()))
+            .bind(("summary", item.summary.clone()))
+            .bind(("content", item.content.clone()))
+            .bind(("author", item.author.clone()))
+            .bind(("lang", item.lang.clone()))
+            .bind(("published", item.published_at.map(Datetime::from)))
+            .bind(("fetched", Datetime::from(item.fetched_at)))
+            .bind(("categories", item.categories.clone()))
+            .bind(("topics", topics))
+            .bind(("media", media))
+            .bind(("provenance", item.provenance.clone()))
+            .bind(("extra", extra))
+            .await
+            .map_err(|e| db_err("storing an item", e))?;
+
+        let errs = q.take_errors();
+        if let Some((_, e)) = errs.into_iter().next() {
+            let msg = e.to_string();
+            if is_unique_violation(&msg) {
+                return Ok(None);
+            }
+            return Err(db_err("storing an item", msg));
+        }
+
+        let row: Option<ItemRow> = q.take(0).map_err(|e| db_err("storing an item", e))?;
+        Ok(row.map(|r| ItemId::new(crate::dto::key_of(&r.id))))
+    }
+
+    /// Which of these fingerprints are already stored.
+    ///
+    /// The `dedupe` stage asks this once per batch rather than once per item,
+    /// so a 200-item feed costs one query instead of two hundred.
+    pub async fn existing_fingerprints(&self, fingerprints: &[String]) -> Result<Vec<String>> {
+        if fingerprints.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT VALUE fingerprint FROM item WHERE fingerprint IN $fps")
+            .bind(("fps", fingerprints.to_vec()))
+            .await
+            .map_err(|e| db_err("checking for duplicate items", e))?;
+        res.take(0)
+            .map_err(|e| db_err("checking for duplicate items", e))
+    }
+
+    pub async fn list(&self, filter: &ItemFilter) -> Result<Vec<Item>> {
+        let limit = if filter.limit == 0 {
+            50
+        } else {
+            filter.limit.min(1000)
+        };
+
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "SELECT * FROM item
+                 WHERE ($src   = NONE OR source = type::record('source', $src))
+                   AND ($topic = NONE OR type::record('topic', $topic) IN topics)
+                   AND ($since = NONE OR fetched_at >= $since)
+                   AND ($unread = false OR read = false)
+                   AND ($starred = false OR starred = true)
+                 ORDER BY published_at DESC, fetched_at DESC
+                 LIMIT $limit START $offset",
+            )
+            .bind(("src", filter.source.as_ref().map(|s| s.0.clone())))
+            .bind(("topic", filter.topic.as_ref().map(|t| t.0.clone())))
+            .bind(("since", filter.since.map(Datetime::from)))
+            .bind(("unread", filter.unread_only))
+            .bind(("starred", filter.starred_only))
+            .bind(("limit", limit as i64))
+            .bind(("offset", filter.offset as i64))
+            .await
+            .map_err(|e| db_err("listing items", e))?;
+
+        let rows: Vec<ItemRow> = res.take(0).map_err(|e| db_err("listing items", e))?;
+        Ok(rows.into_iter().map(Item::from).collect())
+    }
+
+    /// Page through every item in a stable order.
+    ///
+    /// Ordered by `id`, which is unique, so offset paging cannot skip or repeat
+    /// a row — unlike [`list`](Self::list), whose ordering has ties. For
+    /// maintenance jobs that must visit each item exactly once.
+    pub async fn scan(&self, offset: usize, limit: usize) -> Result<Vec<Item>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM item ORDER BY id LIMIT $limit START $offset")
+            .bind(("limit", limit.clamp(1, 1000) as i64))
+            .bind(("offset", offset as i64))
+            .await
+            .map_err(|e| db_err("scanning items", e))?;
+        let rows: Vec<ItemRow> = res.take(0).map_err(|e| db_err("scanning items", e))?;
+        Ok(rows.into_iter().map(Item::from).collect())
+    }
+
+    pub async fn get(&self, id: &ItemId) -> Result<Option<Item>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM type::record($tb, $id)")
+            .bind(("tb", table::ITEM))
+            .bind(("id", id.0.clone()))
+            .await
+            .map_err(|e| db_err("fetching an item", e))?;
+        let row: Option<ItemRow> = res.take(0).map_err(|e| db_err("fetching an item", e))?;
+        Ok(row.map(Item::from))
+    }
+
+    /// Full-text search, backing `rssa search`.
+    ///
+    /// `topics` narrows to items carrying any of the given topics, which is
+    /// what `--topic 'sports politics'` means.
+    pub async fn search(
+        &self,
+        query: &str,
+        topics: &[TopicId],
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        let topic_records: Vec<RecordId> = topics
+            .iter()
+            .map(|t| RecordId::new(table::TOPIC, t.0.as_str()))
+            .collect();
+
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "SELECT *, search::score(1) + search::score(2) AS score FROM item
+                 WHERE (title @1@ $q OR summary @2@ $q)
+                   AND ($topics = [] OR topics ANYINSIDE $topics)
+                 ORDER BY score DESC
+                 LIMIT $limit",
+            )
+            .bind(("q", query.to_string()))
+            .bind(("topics", topic_records))
+            .bind(("limit", limit.clamp(1, 1000) as i64))
+            .await
+            .map_err(|e| db_err("searching items", e))?;
+
+        // The derive has no `flatten`, so the projected `score` is split off the
+        // row by hand and the remainder is decoded as an ordinary item.
+        let rows: Vec<Value> = res.take(0).map_err(|e| db_err("searching items", e))?;
+        let mut hits = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Value::Object(obj) = row else {
+                return Err(Error::store("search returned a non-object row"));
+            };
+            let mut fields = obj.into_inner();
+            let score = fields
+                .remove("score")
+                .and_then(|v| f64::from_value(v).ok())
+                .unwrap_or(0.0);
+
+            let mut rebuilt = Object::new();
+            for (k, v) in fields {
+                rebuilt.insert(k, v);
+            }
+            let item_row = ItemRow::from_value(Value::Object(rebuilt))
+                .map_err(|e| db_err("decoding a search result", e))?;
+            hits.push(SearchHit {
+                item: Item::from(item_row),
+                score,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// Mark an item read or starred.
+    pub async fn set_flags(
+        &self,
+        id: &ItemId,
+        read: Option<bool>,
+        starred: Option<bool>,
+    ) -> Result<Option<Item>> {
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) MERGE {
+                     read:    IF $read    = NONE THEN read    ELSE $read    END,
+                     starred: IF $starred = NONE THEN starred ELSE $starred END
+                 }",
+            )
+            .bind(("tb", table::ITEM))
+            .bind(("id", id.0.clone()))
+            .bind(("read", read))
+            .bind(("starred", starred))
+            .await
+            .map_err(|e| db_err("updating an item", e))?;
+        let row: Option<ItemRow> = res.take(0).map_err(|e| db_err("updating an item", e))?;
+        Ok(row.map(Item::from))
+    }
+
+    /// Attach topics to an item, replacing whatever it had.
+    pub async fn set_topics(&self, id: &ItemId, topics: &[TopicId]) -> Result<()> {
+        let records: Vec<RecordId> = topics
+            .iter()
+            .map(|t| RecordId::new(table::TOPIC, t.0.as_str()))
+            .collect();
+        self.store
+            .db()
+            .query("UPDATE type::record($tb, $id) MERGE { topics: $topics }")
+            .bind(("tb", table::ITEM))
+            .bind(("id", id.0.clone()))
+            .bind(("topics", records))
+            .await
+            .map_err(|e| db_err("tagging an item", e))?
+            .check()
+            .map_err(|e| db_err("tagging an item", e))?;
+        Ok(())
+    }
+
+    pub async fn count(&self) -> Result<u64> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT count() AS n FROM item GROUP ALL")
+            .await
+            .map_err(|e| db_err("counting items", e))?;
+        let row: Option<CountRow> = res.take(0).map_err(|e| db_err("counting items", e))?;
+        Ok(row.map(|r| r.n.max(0) as u64).unwrap_or(0))
+    }
+
+    /// Items stored since a moment — the numerator of the TUI's items/min meter.
+    pub async fn count_since(&self, since: chrono::DateTime<chrono::Utc>) -> Result<u64> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT count() AS n FROM item WHERE fetched_at >= $since GROUP ALL")
+            .bind(("since", Datetime::from(since)))
+            .await
+            .map_err(|e| db_err("counting recent items", e))?;
+        let row: Option<CountRow> = res
+            .take(0)
+            .map_err(|e| db_err("counting recent items", e))?;
+        Ok(row.map(|r| r.n.max(0) as u64).unwrap_or(0))
+    }
+
+    /// Remove items older than a cutoff, for retention policies.
+    pub async fn prune_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<u64> {
+        let before = self.count().await?;
+        self.store
+            .db()
+            .query("DELETE item WHERE fetched_at < $cutoff AND starred = false")
+            .bind(("cutoff", Datetime::from(cutoff)))
+            .await
+            .map_err(|e| db_err("pruning items", e))?
+            .check()
+            .map_err(|e| db_err("pruning items", e))?;
+        let after = self.count().await?;
+        Ok(before.saturating_sub(after))
+    }
+}
+
+impl Store {
+    /// Look up an item id by fingerprint. Used by the merge path when an item
+    /// already exists and new provenance must be recorded against it.
+    pub async fn item_id_by_fingerprint(&self, fingerprint: &str) -> Result<Option<ItemId>> {
+        let mut res = self
+            .db()
+            .query("SELECT VALUE id FROM item WHERE fingerprint = $fp LIMIT 1")
+            .bind(("fp", fingerprint.to_string()))
+            .await
+            .map_err(|e| db_err("looking up an item by fingerprint", e))?;
+        let ids: Vec<RecordId> = res
+            .take(0)
+            .map_err(|e| db_err("looking up an item by fingerprint", e))?;
+        Ok(ids.first().map(|r| ItemId::new(crate::dto::key_of(r))))
+    }
+}

@@ -1,0 +1,184 @@
+//! The HTTP API.
+//!
+//! Every `rssa` CLI verb and every TUI action is one call here — the clients
+//! hold no logic and never touch the database. `GET /api/v1/events` is the live
+//! stream the TUI's meters run on.
+
+mod domains;
+mod events;
+mod feeds;
+mod items;
+mod plugins;
+mod topics;
+
+use crate::engine::Engine;
+use axum::extract::State;
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, patch, post};
+use axum::{Json, Router};
+use serde::Serialize;
+use std::sync::Arc;
+
+/// Everything a handler needs.
+#[derive(Clone)]
+pub struct AppState {
+    pub engine: Engine,
+}
+
+/// Build the router.
+pub fn router(engine: Engine) -> Router {
+    let token = engine.config.server.token.clone();
+    let state = AppState { engine };
+
+    let api = Router::new()
+        .route("/plugins", get(plugins::list))
+        .route("/stats", get(stats))
+        .route("/events", get(events::stream))
+        .route("/domains", get(domains::list).post(domains::create))
+        .route(
+            "/domains/{id}",
+            get(domains::get)
+                .patch(domains::update)
+                .delete(domains::delete),
+        )
+        .route("/domains/{id}/scan", post(domains::scan))
+        .route("/feeds", get(feeds::list).post(feeds::create))
+        .route(
+            "/feeds/{id}",
+            get(feeds::get).patch(feeds::update).delete(feeds::delete),
+        )
+        .route("/feeds/{id}/fetch", post(feeds::fetch_now))
+        .route("/feeds/{id}/runs", get(feeds::runs))
+        .route("/items", get(items::list))
+        .route("/items/retag", post(items::retag))
+        .route("/items/{id}", get(items::get))
+        .route("/items/{id}", patch(items::update))
+        .route("/search", get(items::search))
+        .route("/topics", get(topics::list).post(topics::create))
+        .route("/topics/{id}", get(topics::get).patch(topics::update))
+        .route("/topics/{id}", delete(topics::delete))
+        .route("/topics/{id}/rename", post(topics::rename))
+        .with_state(state.clone());
+
+    let api = match token {
+        Some(token) => api.layer(axum::middleware::from_fn_with_state(
+            Arc::new(token),
+            require_bearer,
+        )),
+        None => api,
+    };
+
+    Router::new()
+        .route("/healthz", get(health))
+        .nest("/api/v1", api)
+        .layer(tower_http::trace::TraceLayer::new_for_http())
+        .layer(tower_http::cors::CorsLayer::permissive())
+        .with_state(state)
+}
+
+async fn health() -> impl IntoResponse {
+    Json(serde_json::json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+async fn stats(State(state): State<AppState>) -> impl IntoResponse {
+    Json(state.engine.metrics().await)
+}
+
+/// Reject requests without the configured bearer token.
+async fn require_bearer(
+    State(token): State<Arc<String>>,
+    headers: HeaderMap,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let presented = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "));
+
+    match presented {
+        Some(p) if constant_time_eq(p.as_bytes(), token.as_bytes()) => next.run(request).await,
+        _ => ApiError::unauthorized().into_response(),
+    }
+}
+
+/// Compare without leaking the token's length or contents through timing.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// The error body every failing endpoint returns.
+#[derive(Debug, Serialize)]
+pub struct ApiError {
+    pub error: String,
+    #[serde(skip)]
+    pub status: StatusCode,
+}
+
+impl ApiError {
+    pub fn unauthorized() -> Self {
+        Self {
+            error: "missing or invalid bearer token".into(),
+            status: StatusCode::UNAUTHORIZED,
+        }
+    }
+
+    pub fn not_found(what: impl std::fmt::Display) -> Self {
+        Self {
+            error: format!("{what} not found"),
+            status: StatusCode::NOT_FOUND,
+        }
+    }
+
+    pub fn bad_request(msg: impl std::fmt::Display) -> Self {
+        Self {
+            error: msg.to_string(),
+            status: StatusCode::BAD_REQUEST,
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let status = self.status;
+        (status, Json(serde_json::json!({ "error": self.error }))).into_response()
+    }
+}
+
+/// Map framework errors onto sensible HTTP statuses, so the CLI can report
+/// "already tracked" as a user mistake rather than a server fault.
+impl From<rssa_core::Error> for ApiError {
+    fn from(e: rssa_core::Error) -> Self {
+        use rssa_core::Error as E;
+        let status = match &e {
+            E::NotFound(_) => StatusCode::NOT_FOUND,
+            E::Invalid(_) | E::Schedule { .. } | E::UnknownPlugin { .. } => StatusCode::BAD_REQUEST,
+            E::Config(_) => StatusCode::BAD_REQUEST,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self {
+            error: e.to_string(),
+            status,
+        }
+    }
+}
+
+pub type ApiResult<T> = std::result::Result<T, ApiError>;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn constant_time_comparison_is_still_correct() {
+        assert!(constant_time_eq(b"secret", b"secret"));
+        assert!(!constant_time_eq(b"secret", b"secreT"));
+        assert!(!constant_time_eq(b"secret", b"secret-longer"));
+        assert!(!constant_time_eq(b"", b"x"));
+        assert!(constant_time_eq(b"", b""));
+    }
+}

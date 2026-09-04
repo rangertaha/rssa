@@ -1,0 +1,105 @@
+# Downloaders
+
+![Fan-out, merge, and the stage chain](diagrams/pipeline.svg)
+
+A downloader turns a URI into items. A source names one or more; when it names
+more than one they run concurrently and their results are
+[merged](pipeline.md).
+
+## `feed`
+
+RSS 2.0, Atom, RDF and JSON Feed, via `feed-rs`.
+
+```toml
+[downloaders.feed]
+enabled = true
+max_age_days = 0        # 0 = no cut-off
+max_items = 500         # cap per document
+discover_from_html = true
+```
+
+`discover_from_html` handles the commonest mistake: `rssa feed create
+https://example.com` points at a *page*, not a feed. Rather than just failing,
+the downloader notices it received HTML and reports the feeds that page
+advertises, which then become child sources.
+
+The downloader sends `If-None-Match` and `If-Modified-Since` from the source's
+stored validators, so an unchanged feed costs a 304 with no body. That is the
+normal outcome of most polls.
+
+## `html`
+
+Scrapes a page with CSS selectors, and discovers URIs beneath it.
+
+```toml
+[downloaders.html]
+enabled = true
+item_selector    = "article"
+title_selector   = "h1, h2, h3, .title"
+link_selector    = "a[href]"
+summary_selector = "p"
+discover_feeds   = true    # <link rel="alternate">
+discover_links   = false   # same-host <a href>; off by default
+max_discovered   = 100
+```
+
+`discover_links` is off deliberately. On a large site it surfaces thousands of
+pages, and turning one scan into a full crawl is not what anyone means by
+"scan".
+
+Selectors are usually set **per source**, since every site is different:
+
+```bash
+curl -X PATCH "$RSSA_SERVER/api/v1/feeds/$(printf %s "https://example.com/blog" | jq -sRr @uri)" \
+  -H 'content-type: application/json' \
+  -d '{"config":{"html":{"item_selector":"article.post","title_selector":"h1.headline"}}}'
+```
+
+## `jsonapi`
+
+A generic JSON endpoint with a field mapping, so a NewsAPI-shaped source needs
+TOML rather than code.
+
+```toml
+[downloaders.jsonapi]
+enabled = true
+items_path = "articles"      # dotted path to the array; empty = the body is the array
+
+[downloaders.jsonapi.fields]
+title     = "headline.main"  # dotted paths descend into nested objects
+url       = "web_url"
+published = "pub_date"
+```
+
+Dates are parsed from RFC 3339, RFC 2822, and the usual `%Y-%m-%d[ T]%H:%M:%S`
+shapes, because APIs emit all of them.
+
+## Discovery, and the URI chain
+
+A downloader returns discovered URIs alongside its items. The merge task turns
+them into **child sources** of the one they were found on, inheriting its
+schedules, capped at 50 per run. That is what grows the `DOMAIN → URI → URI`
+chain, and what makes `rssa feed scan` do anything:
+
+```bash
+rssa feed scan http://example.com -s '@hourly'
+```
+
+registers the page itself with the `html` downloader, and each feed it
+advertises appears in `rssa feed list` shortly afterwards. Press `F5` in the TUI
+to see them indented under their parent.
+
+An already-tracked URL is skipped rather than reported as an error —
+rediscovering the same feed on every scan is the normal case.
+
+## Choosing them automatically
+
+`rssa feed create` with no `-d` asks each registered downloader whether it
+recognises the URL (`Downloader::accepts`), and falls back to
+`scheduler.default_downloaders`. A URL ending `.xml`, `.rss`, `.atom`, or
+containing `/feed` or `/rss`, gets the feed parser.
+
+## Next
+
+- [Pipeline](pipeline.md) — what happens to the items
+- [Plugins](plugins.md) — writing a downloader of your own

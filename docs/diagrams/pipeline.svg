@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 460" role="img" aria-labelledby="t d">
+  <style><![CDATA[
+    /* Concrete colours, not CSS custom properties: var() is unsupported by
+       several SVG renderers (librsvg among them) and collapses to black.
+       Presentation attributes on the elements carry the same light values, so
+       a renderer that ignores stylesheets entirely still gets a correct
+       light-mode diagram; the dark rules below simply do not apply there. */
+    text  { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }
+    .lbl  { font-size: 13px; }
+    .sm   { font-size: 11px; fill: #656d76; }
+    .xs   { font-size: 10px; fill: #656d76; }
+    .lane { font-size: 12px; fill: #656d76; letter-spacing: .08em; }
+    .band   { fill: #f6f8fa; stroke: none; }
+    .node   { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .node-a { fill: #ffffff; stroke: #0969da; stroke-width: 2; }
+    .node-p { fill: #ffffff; stroke: #8250df; stroke-width: 2; }
+    .node-s { fill: #ffffff; stroke: #1a7f37; stroke-width: 2; }
+    .dash   { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .flow   { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    .flow-a { stroke: #0969da; stroke-width: 2;   fill: none; marker-end: url(#arrow-a); }
+    .ctrl   { stroke: #656d76; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow-m); }
+    .ah   { fill: #8c959f; }
+    .ah-a { fill: #0969da; }
+    .ah-m { fill: #656d76; }
+
+    @media (prefers-color-scheme: dark) {
+      text  { fill: #e6edf3; }
+      .sm, .xs, .lane { fill: #9198a1; }
+      .band   { fill: #161b22; }
+      .node   { fill: #0d1117; stroke: #6e7681; }
+      .node-a { fill: #0d1117; stroke: #4493f8; }
+      .node-p { fill: #0d1117; stroke: #ab7df8; }
+      .node-s { fill: #0d1117; stroke: #3fb950; }
+      .dash   { stroke: #6e7681; }
+      .flow   { stroke: #6e7681; }
+      .flow-a { stroke: #4493f8; }
+      .ctrl   { stroke: #9198a1; }
+      .ah   { fill: #6e7681; }
+      .ah-a { fill: #4493f8; }
+      .ah-m { fill: #9198a1; }
+    }
+  ]]></style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah" d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/>
+    </marker>
+    <marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah-a" d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah-m" d="M 0 0 L 10 5 L 0 10 z" fill="#656d76"/>
+    </marker>
+  </defs>
+  <title id="t">Fan-out, merge, and the stage chain</title>
+  <desc id="d">One URI is fetched by several downloaders; their items converge on a merge step that folds them into one set, which then crosses the pipeline stages.</desc>
+
+  <text class="lane" x="24" y="34">ONE URI, SEVERAL DOWNLOADERS</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="24" y="150" width="120" height="52" rx="8"/>
+  <text class="lbl" x="84" y="172" text-anchor="middle">URI</text>
+  <text class="xs mono" x="84" y="189" text-anchor="middle">example.com/x</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="196" y="78" width="130" height="46" rx="8"/>
+  <text class="lbl mono" x="261" y="100" text-anchor="middle">feed</text>
+  <text class="xs" x="261" y="115" text-anchor="middle">clean metadata</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="196" y="228" width="130" height="46" rx="8"/>
+  <text class="lbl mono" x="261" y="250" text-anchor="middle">html</text>
+  <text class="xs" x="261" y="265" text-anchor="middle">full article body</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 148 166 C 172 166 172 101 192 101"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 148 186 C 172 186 172 251 192 251"/>
+
+  <circle class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" cx="392" cy="88" r="15"/>
+  <circle class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" cx="392" cy="122" r="15"/>
+  <text class="xs" x="392" y="92" text-anchor="middle">item</text>
+  <text class="xs" x="392" y="126" text-anchor="middle">item</text>
+  <circle class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" cx="392" cy="238" r="15"/>
+  <circle class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" cx="392" cy="272" r="15"/>
+  <text class="xs" x="392" y="242" text-anchor="middle">item</text>
+  <text class="xs" x="392" y="276" text-anchor="middle">item</text>
+
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 330 96 L 373 89"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 330 108 L 373 120"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 330 246 L 373 239"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 330 258 L 373 271"/>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="470" y="150" width="120" height="52" rx="8"/>
+  <text class="lbl" x="530" y="172" text-anchor="middle">MERGE</text>
+  <text class="xs" x="530" y="189" text-anchor="middle">by identity</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 410 94 C 448 94 448 166 466 166"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 410 126 C 448 126 448 172 466 172"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 410 244 C 448 244 448 186 466 186"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 410 268 C 448 268 448 192 466 192"/>
+
+  <circle class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" cx="672" cy="158" r="17"/>
+  <circle class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" cx="672" cy="200" r="17"/>
+  <text class="xs" x="672" y="162" text-anchor="middle">item</text>
+  <text class="xs" x="672" y="204" text-anchor="middle">item</text>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 594 168 L 651 160"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 594 186 L 651 198"/>
+
+  <text class="xs" x="712" y="152">one item per story,</text>
+  <text class="xs" x="712" y="166">longest body kept,</text>
+  <text class="xs" x="712" y="180">metadata unioned,</text>
+  <text class="xs mono" x="712" y="196">provenance = [feed, html]</text>
+
+  <line class="dash" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4" x1="24" y1="320" x2="876" y2="320"/>
+  <text class="lane" x="24" y="350">THEN THE STAGE CHAIN</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="24"  y="368" width="118" height="34" rx="6"/>
+  <text class="lbl mono" x="83"  y="390" text-anchor="middle">normalize</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="176" y="368" width="118" height="34" rx="6"/>
+  <text class="lbl mono" x="235" y="390" text-anchor="middle">fingerprint</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="328" y="368" width="118" height="34" rx="6"/>
+  <text class="lbl mono" x="387" y="390" text-anchor="middle">dedupe</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="480" y="368" width="118" height="34" rx="6"/>
+  <text class="lbl mono" x="539" y="390" text-anchor="middle">language</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="632" y="368" width="118" height="34" rx="6"/>
+  <text class="lbl mono" x="691" y="390" text-anchor="middle">topics</text>
+  <rect class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" x="784" y="368" width="92" height="34" rx="6"/>
+  <text class="lbl" x="830" y="390" text-anchor="middle">stored</text>
+
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 146 385 L 172 385"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 298 385 L 324 385"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 450 385 L 476 385"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 602 385 L 628 385"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 754 385 L 780 385"/>
+
+  <text class="xs" x="24" y="426">Order matters: fingerprint must follow normalize, or one story reached by two URLs would hash twice; dedupe must follow</text>
+  <text class="xs" x="24" y="440">fingerprint, since that is what it compares. Language and topics come last so their cost is only paid on genuinely new items.</text>
+</svg>

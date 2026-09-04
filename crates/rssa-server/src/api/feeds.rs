@@ -1,0 +1,371 @@
+//! Feed (source) endpoints — what `rssa feed` calls.
+
+use super::{ApiError, ApiResult, AppState};
+use axum::extract::{Path, Query, State};
+use axum::Json;
+use rssa_core::bus::SchedulerCmd;
+use rssa_core::model::{Source, SourceId, SourceStatus};
+use rssa_core::schedule::Schedule;
+use rssa_store::repo::SourceUpdate;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use url::Url;
+
+/// A source as the API presents it.
+#[derive(Debug, Serialize)]
+pub struct FeedView {
+    pub id: String,
+    pub url: String,
+    pub domain: String,
+    pub parent: Option<String>,
+    pub title: Option<String>,
+    pub downloaders: Vec<String>,
+    pub schedules: Vec<String>,
+    pub enabled: bool,
+    pub status: SourceStatus,
+    pub last_run: Option<chrono::DateTime<chrono::Utc>>,
+    pub next_run: Option<chrono::DateTime<chrono::Utc>>,
+    pub last_error: Option<String>,
+    pub failure_count: u32,
+    pub item_count: u64,
+}
+
+impl From<Source> for FeedView {
+    fn from(s: Source) -> Self {
+        FeedView {
+            id: s.id.0,
+            url: s.url.to_string(),
+            domain: s.domain.0,
+            parent: s.parent.map(|p| p.0),
+            title: s.title,
+            downloaders: s.downloaders,
+            schedules: s.schedules,
+            enabled: s.enabled,
+            status: s.status,
+            last_run: s.last_run,
+            next_run: s.next_run,
+            last_error: s.last_error,
+            failure_count: s.failure_count,
+            item_count: s.item_count,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct ListQuery {
+    pub domain: Option<String>,
+    pub status: Option<String>,
+    /// Substring match on the URL or title, for the TUI's filter.
+    pub q: Option<String>,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> ApiResult<Json<Vec<FeedView>>> {
+    let sources = match &query.domain {
+        Some(d) => {
+            state
+                .engine
+                .store
+                .sources()
+                .list_by_domain(&d.as_str().into())
+                .await?
+        }
+        None => state.engine.store.sources().list().await?,
+    };
+
+    let needle = query.q.as_deref().map(str::to_lowercase);
+
+    let views = sources
+        .into_iter()
+        .filter(|s| {
+            query
+                .status
+                .as_deref()
+                .is_none_or(|want| status_name(s.status).eq_ignore_ascii_case(want))
+        })
+        .filter(|s| {
+            needle.as_deref().is_none_or(|n| {
+                s.url.as_str().to_lowercase().contains(n)
+                    || s.title
+                        .as_deref()
+                        .is_some_and(|t| t.to_lowercase().contains(n))
+            })
+        })
+        .map(FeedView::from)
+        .collect();
+
+    Ok(Json(views))
+}
+
+fn status_name(s: SourceStatus) -> &'static str {
+    match s {
+        SourceStatus::New => "new",
+        SourceStatus::Ok => "ok",
+        SourceStatus::Error => "error",
+        SourceStatus::Backoff => "backoff",
+        SourceStatus::Disabled => "disabled",
+    }
+}
+
+pub async fn get(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<FeedView>> {
+    let source = resolve(&state, &id).await?;
+    Ok(Json(source.into()))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateRequest {
+    pub url: String,
+    #[serde(default)]
+    pub schedules: Vec<String>,
+    #[serde(default)]
+    pub downloaders: Vec<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub config: BTreeMap<String, toml::Value>,
+    /// Fetch immediately rather than waiting for the first scheduled run.
+    #[serde(default)]
+    pub fetch_now: bool,
+}
+
+pub async fn create(
+    State(state): State<AppState>,
+    Json(request): Json<CreateRequest>,
+) -> ApiResult<Json<FeedView>> {
+    let url = Url::parse(request.url.trim())
+        .map_err(|e| ApiError::bad_request(format!("`{}` is not a URL: {e}", request.url)))?;
+
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(ApiError::bad_request(format!(
+            "`{url}` is not an http(s) URL"
+        )));
+    }
+
+    // Reject bad cron expressions here, where the user can see the message,
+    // rather than letting the scheduler skip them silently later.
+    let schedules = if request.schedules.is_empty() {
+        state.engine.config.scheduler.default_schedules.clone()
+    } else {
+        request.schedules
+    };
+    for expr in &schedules {
+        Schedule::parse(expr).map_err(ApiError::from)?;
+    }
+
+    let downloaders = if request.downloaders.is_empty() {
+        infer_downloaders(&state, &url)
+    } else {
+        request.downloaders
+    };
+    for name in &downloaders {
+        if !state.engine.registry.has_downloader(name) {
+            return Err(ApiError::bad_request(format!(
+                "`{name}` is not a registered downloader. Available: {}",
+                state
+                    .engine
+                    .registry
+                    .names(rssa_core::plugin::PluginKind::Downloader)
+                    .join(", ")
+            )));
+        }
+    }
+
+    let host = url
+        .host_str()
+        .ok_or_else(|| ApiError::bad_request(format!("`{url}` has no host")))?
+        .to_string();
+
+    let domain = state.engine.store.domains().ensure(&host).await?;
+    let parent = request.parent.map(SourceId::new);
+
+    let source = state
+        .engine
+        .store
+        .sources()
+        .create(
+            &domain,
+            &url,
+            downloaders,
+            schedules,
+            parent.as_ref(),
+            request.config,
+        )
+        .await?;
+
+    state
+        .engine
+        .register_domain(source.id.clone(), domain)
+        .await;
+    state
+        .engine
+        .notify(SchedulerCmd::Upsert(source.id.clone()))
+        .await;
+    if request.fetch_now {
+        state
+            .engine
+            .notify(SchedulerCmd::FetchNow(source.id.clone()))
+            .await;
+    }
+
+    Ok(Json(source.into()))
+}
+
+/// Pick downloaders for a URL when the user named none, by asking each
+/// registered downloader whether it recognises the URL.
+fn infer_downloaders(state: &AppState, url: &Url) -> Vec<String> {
+    let mut out = Vec::new();
+    for name in state
+        .engine
+        .registry
+        .names(rssa_core::plugin::PluginKind::Downloader)
+    {
+        let cfg = state.engine.config.downloader_config(name);
+        if let Ok(downloader) = state.engine.registry.downloader(name, &cfg) {
+            if downloader.accepts(url, None) {
+                out.push(name.to_string());
+            }
+        }
+    }
+    if out.is_empty() {
+        out = state.engine.config.scheduler.default_downloaders.clone();
+    }
+    out
+}
+
+#[derive(Debug, Deserialize, Default)]
+pub struct UpdateRequest {
+    /// Replaces the whole set, matching `feed update <url> -s '@hourly'`.
+    pub schedules: Option<Vec<String>>,
+    pub downloaders: Option<Vec<String>>,
+    pub enabled: Option<bool>,
+    pub title: Option<String>,
+    pub config: Option<BTreeMap<String, toml::Value>>,
+}
+
+pub async fn update(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(request): Json<UpdateRequest>,
+) -> ApiResult<Json<FeedView>> {
+    let existing = resolve(&state, &id).await?;
+
+    if let Some(schedules) = &request.schedules {
+        for expr in schedules {
+            Schedule::parse(expr).map_err(ApiError::from)?;
+        }
+    }
+    if let Some(downloaders) = &request.downloaders {
+        for name in downloaders {
+            if !state.engine.registry.has_downloader(name) {
+                return Err(ApiError::bad_request(format!(
+                    "`{name}` is not a registered downloader"
+                )));
+            }
+        }
+    }
+
+    let updated = state
+        .engine
+        .store
+        .sources()
+        .update(
+            &existing.id,
+            SourceUpdate {
+                schedules: request.schedules,
+                downloaders: request.downloaders,
+                enabled: request.enabled,
+                title: request.title,
+                config: request.config,
+            },
+        )
+        .await?;
+
+    state
+        .engine
+        .notify(SchedulerCmd::Upsert(updated.id.clone()))
+        .await;
+    Ok(Json(updated.into()))
+}
+
+pub async fn delete(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let existing = resolve(&state, &id).await?;
+    state.engine.store.sources().delete(&existing.id).await?;
+    state
+        .engine
+        .notify(SchedulerCmd::Remove(existing.id.clone()))
+        .await;
+    state
+        .engine
+        .events
+        .publish(rssa_core::bus::Event::SourceRemoved {
+            source: existing.id,
+            at: chrono::Utc::now(),
+        });
+    Ok(Json(serde_json::json!({ "deleted": true })))
+}
+
+pub async fn fetch_now(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let existing = resolve(&state, &id).await?;
+    state
+        .engine
+        .notify(SchedulerCmd::FetchNow(existing.id.clone()))
+        .await;
+    Ok(Json(
+        serde_json::json!({ "queued": true, "id": existing.id.0 }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RunsQuery {
+    #[serde(default = "default_run_limit")]
+    pub limit: usize,
+}
+
+fn default_run_limit() -> usize {
+    20
+}
+
+pub async fn runs(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<RunsQuery>,
+) -> ApiResult<Json<Vec<rssa_core::model::Run>>> {
+    let existing = resolve(&state, &id).await?;
+    let runs = state
+        .engine
+        .store
+        .runs()
+        .recent(Some(&existing.id), query.limit)
+        .await?;
+    Ok(Json(runs))
+}
+
+/// Resolve a path segment that may be a record id *or* a URL.
+///
+/// The CLI addresses feeds by URL (`rssa feed remove http://example.com/feed`),
+/// while the TUI has ids to hand. Accepting both keeps the clients simple.
+pub async fn resolve(state: &AppState, id: &str) -> ApiResult<Source> {
+    if let Ok(url) = Url::parse(id) {
+        if let Some(source) = state.engine.store.sources().by_url(&url).await? {
+            return Ok(source);
+        }
+    }
+    state
+        .engine
+        .store
+        .sources()
+        .get(&SourceId::new(id))
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("feed `{id}`")))
+}

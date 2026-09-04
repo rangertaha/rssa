@@ -1,0 +1,36 @@
+/* The palette every rssa diagram uses.
+ *
+ * This file is the reference copy: an SVG referenced from Markdown with <img>
+ * cannot load an external stylesheet, so each diagram inlines these same
+ * declarations in its own <style> block. Change them here, then propagate.
+ *
+ * Colours are defined once for light and redefined under
+ * prefers-color-scheme: dark, so the diagrams stay legible in both themes
+ * without a second set of files.
+ */
+
+:root {
+  --fg:       #1f2328;  /* primary text                     */
+  --muted:    #656d76;  /* labels, annotations              */
+  --line:     #8c959f;  /* strokes, arrows                  */
+  --surface:  #ffffff;  /* node fill                        */
+  --band:     #f6f8fa;  /* lane background                  */
+  --accent:   #0969da;  /* the happy path                   */
+  --accent2:  #8250df;  /* plugins                          */
+  --ok:       #1a7f37;  /* stores, terminal nodes           */
+  --warn:     #9a6700;  /* backpressure, failure paths      */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --fg:      #e6edf3;
+    --muted:   #9198a1;
+    --line:    #6e7681;
+    --surface: #161b22;
+    --band:    #0d1117;
+    --accent:  #4493f8;
+    --accent2: #ab7df8;
+    --ok:      #3fb950;
+    --warn:    #d29922;
+  }
+}

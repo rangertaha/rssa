@@ -1,0 +1,366 @@
+//! The tokio message bus connecting the lanes.
+//!
+//! Lanes are separate tasks joined by channels; no lane calls the next one
+//! directly. That is what makes the engine restartable lane by lane, lets the
+//! TUI watch every hop, and gives backpressure a place to live.
+//!
+//! ```text
+//!                    watch<ConfigSnapshot>              CancellationToken
+//!                          | (all tasks)                    | (all tasks)
+//!  +-----------+ mpsc<FetchJob>  +--------------+ mpsc<DownloadResult> +---------+
+//!  | Scheduler |---- cap 1024 -->| Downloader   |------- cap 512 ----->|  Merge  |
+//!  +-----------+                 | pool         |                      |  task   |
+//!        ^                       +--------------+                      +----+----+
+//!        | mpsc<SchedulerCmd>                                               |
+//!        | (API mutations)                                      mpsc<Batch> | cap 256
+//!  +-----+-----+                                                           v
+//!  |   axum    |                                                   +---------------+
+//!  |    API    |                                                   |   Pipeline    |
+//!  +-----------+                                                   +-------+-------+
+//!        ^                                                    mpsc<Batch>  | cap 256
+//!        | broadcast<Event>                                                v
+//!  +-----+------+  SSE   +-----+                                  +-----------------+
+//!  | /v1/events |<-------| TUI |                                  | Exporter fanout |
+//!  +------------+        +-----+                                  +-----------------+
+//! ```
+//!
+//! Backpressure differs per hop, deliberately:
+//!
+//! * **Scheduler -> Downloaders** uses `try_send`. A cron tick must never block
+//!   on a full queue, so an overloaded engine drops the job, records it as
+//!   [`RunStatus::Skipped`] and emits an event, rather than skewing every
+//!   subsequent fire time.
+//! * **Downloaders -> Merge -> Pipeline -> Exporters** use `send().await`, so a
+//!   slow exporter genuinely throttles fetching instead of growing the heap.
+//! * **Events** are a `broadcast` and are lossy by design: a lagging TUI misses
+//!   frames, it never stalls the engine.
+
+use crate::model::{DomainId, ItemId, RunStatus, Source, SourceId, Trigger};
+use crate::plugin::{Batch, BatchStats, Fetched, Health, PluginKind};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use tokio::sync::{broadcast, mpsc};
+use url::Url;
+use uuid::Uuid;
+
+/// Default channel capacities. Overridable through `[engine]` in the config.
+pub mod capacity {
+    pub const FETCH_JOBS: usize = 1024;
+    pub const DOWNLOAD_RESULTS: usize = 512;
+    pub const BATCHES: usize = 256;
+    pub const EVENTS: usize = 1024;
+    pub const SCHEDULER_CMDS: usize = 64;
+}
+
+/// Scheduler -> downloader pool. One job is one source due for one run, to be
+/// fetched by every downloader it names.
+#[derive(Debug, Clone)]
+pub struct FetchJob {
+    pub run_id: Uuid,
+    pub source: Arc<Source>,
+    /// Which schedule expression fired, for the run record. `None` for manual runs.
+    pub schedule: Option<String>,
+    pub trigger: Trigger,
+    pub queued_at: DateTime<Utc>,
+}
+
+impl FetchJob {
+    pub fn new(source: Arc<Source>, trigger: Trigger, schedule: Option<String>) -> Self {
+        Self {
+            run_id: Uuid::new_v4(),
+            source,
+            schedule,
+            trigger,
+            queued_at: Utc::now(),
+        }
+    }
+
+    pub fn url(&self) -> &Url {
+        &self.source.url
+    }
+}
+
+/// Downloader pool -> merge task. One result per (job, downloader) pair, so the
+/// merge task knows how many to expect.
+#[derive(Debug)]
+pub struct DownloadResult {
+    pub run_id: Uuid,
+    pub source: SourceId,
+    /// Carried on the result rather than looked up, so the merge task cannot
+    /// work from a stale snapshot of which source belongs to which domain.
+    pub domain: DomainId,
+    /// Name of the downloader plugin that produced this.
+    pub downloader: String,
+    /// How many results the merge task should wait for on this run.
+    pub expected: usize,
+    pub outcome: Result<Fetched, DownloadError>,
+    pub elapsed: std::time::Duration,
+}
+
+/// A downloader failure, flattened for transport across the channel.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadError {
+    pub message: String,
+    /// Whether the engine should retry with backoff rather than give up.
+    pub transient: bool,
+}
+
+impl From<&crate::Error> for DownloadError {
+    fn from(e: &crate::Error) -> Self {
+        Self {
+            message: e.to_string(),
+            transient: e.is_transient(),
+        }
+    }
+}
+
+/// API -> scheduler. Lets schedule changes take effect without a restart: the
+/// API writes to the database, then sends one of these, and the scheduler
+/// re-plans immediately instead of waiting for its next tick.
+#[derive(Debug, Clone)]
+pub enum SchedulerCmd {
+    /// A source was created or its schedules changed.
+    Upsert(SourceId),
+    /// A source was deleted or disabled.
+    Remove(SourceId),
+    /// Run this source now, ignoring its schedule and any active backoff.
+    FetchNow(SourceId),
+    /// Re-read every source from the database.
+    Reload,
+}
+
+/// Everything the engine broadcasts, consumed by `GET /api/v1/events` (SSE) and
+/// through it by the TUI's live meters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum Event {
+    RunStarted {
+        run_id: Uuid,
+        source: SourceId,
+        url: String,
+        trigger: Trigger,
+        at: DateTime<Utc>,
+    },
+    RunFinished {
+        run_id: Uuid,
+        source: SourceId,
+        status: RunStatus,
+        stats: BatchStats,
+        elapsed_ms: u64,
+        error: Option<String>,
+        at: DateTime<Utc>,
+    },
+    /// A batch reached the exporters. Carries item ids so the TUI can prepend
+    /// them to its list without refetching.
+    ItemsStored {
+        run_id: Uuid,
+        source: SourceId,
+        items: Vec<ItemId>,
+        at: DateTime<Utc>,
+    },
+    /// A source's record changed — status, schedules, backoff.
+    SourceUpdated { source: SourceId, at: DateTime<Utc> },
+    /// A source was removed.
+    SourceRemoved { source: SourceId, at: DateTime<Utc> },
+    /// A URI was discovered beneath a domain during a scan.
+    SourceDiscovered {
+        source: SourceId,
+        parent: Option<SourceId>,
+        url: String,
+        at: DateTime<Utc>,
+    },
+    /// The fetch queue was full and a scheduled run was dropped. Surfaced
+    /// prominently in the TUI, since it means the engine is undersized.
+    JobDropped { source: SourceId, at: DateTime<Utc> },
+    PluginHealth {
+        kind: PluginKind,
+        name: String,
+        health: Health,
+        at: DateTime<Utc>,
+    },
+    /// Periodic counters driving the htop-style header meters.
+    Metrics(Metrics),
+}
+
+/// The engine's live counters, published on a timer.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Metrics {
+    /// Fetches in flight, against the configured concurrency limit.
+    pub fetches_active: u32,
+    pub fetches_limit: u32,
+    /// Jobs waiting in the fetch queue, against its capacity.
+    pub queue_depth: u32,
+    pub queue_capacity: u32,
+    pub items_per_min: f64,
+    pub error_rate: f64,
+    pub sources_total: u64,
+    pub sources_failing: u64,
+    pub sources_backoff: u64,
+    pub items_total: u64,
+    pub uptime_secs: u64,
+}
+
+/// The event bus. Cloneable; every lane holds one and publishes through it.
+#[derive(Clone)]
+pub struct EventBus {
+    tx: broadcast::Sender<Event>,
+}
+
+impl EventBus {
+    pub fn new(capacity: usize) -> Self {
+        let (tx, _) = broadcast::channel(capacity);
+        Self { tx }
+    }
+
+    /// Publish an event. Deliberately infallible: with no subscribers, or with a
+    /// subscriber too slow to keep up, the event is dropped and the engine
+    /// carries on.
+    pub fn publish(&self, event: Event) {
+        let _ = self.tx.send(event);
+    }
+
+    pub fn subscribe(&self) -> broadcast::Receiver<Event> {
+        self.tx.subscribe()
+    }
+
+    pub fn subscriber_count(&self) -> usize {
+        self.tx.receiver_count()
+    }
+}
+
+impl Default for EventBus {
+    fn default() -> Self {
+        Self::new(capacity::EVENTS)
+    }
+}
+
+/// The sending halves of the engine's channels, handed to the lanes that feed them.
+#[derive(Clone)]
+pub struct Channels {
+    pub jobs: mpsc::Sender<FetchJob>,
+    pub results: mpsc::Sender<DownloadResult>,
+    pub merged: mpsc::Sender<Batch>,
+    pub exported: mpsc::Sender<Batch>,
+    pub commands: mpsc::Sender<SchedulerCmd>,
+    pub events: EventBus,
+}
+
+/// The receiving halves, each consumed by exactly one lane task.
+pub struct ChannelReceivers {
+    pub jobs: mpsc::Receiver<FetchJob>,
+    pub results: mpsc::Receiver<DownloadResult>,
+    pub merged: mpsc::Receiver<Batch>,
+    pub exported: mpsc::Receiver<Batch>,
+    pub commands: mpsc::Receiver<SchedulerCmd>,
+}
+
+/// Build every channel the engine needs, with the given capacities.
+pub fn channels(caps: Capacities) -> (Channels, ChannelReceivers) {
+    let (jobs_tx, jobs_rx) = mpsc::channel(caps.fetch_jobs);
+    let (results_tx, results_rx) = mpsc::channel(caps.download_results);
+    let (merged_tx, merged_rx) = mpsc::channel(caps.batches);
+    let (exported_tx, exported_rx) = mpsc::channel(caps.batches);
+    let (cmd_tx, cmd_rx) = mpsc::channel(caps.scheduler_cmds);
+
+    (
+        Channels {
+            jobs: jobs_tx,
+            results: results_tx,
+            merged: merged_tx,
+            exported: exported_tx,
+            commands: cmd_tx,
+            events: EventBus::new(caps.events),
+        },
+        ChannelReceivers {
+            jobs: jobs_rx,
+            results: results_rx,
+            merged: merged_rx,
+            exported: exported_rx,
+            commands: cmd_rx,
+        },
+    )
+}
+
+/// Channel capacities, from `[engine]` in the config.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Capacities {
+    pub fetch_jobs: usize,
+    pub download_results: usize,
+    pub batches: usize,
+    pub events: usize,
+    pub scheduler_cmds: usize,
+}
+
+impl Default for Capacities {
+    fn default() -> Self {
+        Self {
+            fetch_jobs: capacity::FETCH_JOBS,
+            download_results: capacity::DOWNLOAD_RESULTS,
+            batches: capacity::BATCHES,
+            events: capacity::EVENTS,
+            scheduler_cmds: capacity::SCHEDULER_CMDS,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn events_reach_every_subscriber() {
+        let bus = EventBus::new(8);
+        let mut a = bus.subscribe();
+        let mut b = bus.subscribe();
+        bus.publish(Event::SourceRemoved {
+            source: SourceId::new("s:1"),
+            at: Utc::now(),
+        });
+
+        for rx in [&mut a, &mut b] {
+            match rx.recv().await.unwrap() {
+                Event::SourceRemoved { source, .. } => assert_eq!(source.as_str(), "s:1"),
+                other => panic!("unexpected {other:?}"),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn publishing_with_no_subscribers_is_not_an_error() {
+        let bus = EventBus::new(4);
+        bus.publish(Event::JobDropped {
+            source: SourceId::new("s:1"),
+            at: Utc::now(),
+        });
+        assert_eq!(bus.subscriber_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_slow_subscriber_lags_rather_than_blocking_the_engine() {
+        let bus = EventBus::new(2);
+        let mut slow = bus.subscribe();
+        for _ in 0..10 {
+            bus.publish(Event::JobDropped {
+                source: SourceId::new("s:1"),
+                at: Utc::now(),
+            });
+        }
+        // The engine published all ten without blocking; the subscriber is told
+        // it fell behind instead of the engine stalling.
+        assert!(matches!(
+            slow.recv().await,
+            Err(broadcast::error::RecvError::Lagged(_))
+        ));
+    }
+
+    #[test]
+    fn default_capacities_match_the_documented_topology() {
+        let c = Capacities::default();
+        assert_eq!(
+            (c.fetch_jobs, c.download_results, c.batches),
+            (1024, 512, 256)
+        );
+    }
+}

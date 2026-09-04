@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 400" role="img" aria-labelledby="t d">
+  <style><![CDATA[
+    /* Concrete colours, not CSS custom properties: var() is unsupported by
+       several SVG renderers (librsvg among them) and collapses to black.
+       Presentation attributes on the elements carry the same light values, so
+       a renderer that ignores stylesheets entirely still gets a correct
+       light-mode diagram; the dark rules below simply do not apply there. */
+    text  { font-family: ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif; fill: #1f2328; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace; }
+    .lbl  { font-size: 13px; }
+    .sm   { font-size: 11px; fill: #656d76; }
+    .xs   { font-size: 10px; fill: #656d76; }
+    .lane { font-size: 12px; fill: #656d76; letter-spacing: .08em; }
+    .band   { fill: #f6f8fa; stroke: none; }
+    .node   { fill: #ffffff; stroke: #8c959f; stroke-width: 1.5; }
+    .node-a { fill: #ffffff; stroke: #0969da; stroke-width: 2; }
+    .node-p { fill: #ffffff; stroke: #8250df; stroke-width: 2; }
+    .node-s { fill: #ffffff; stroke: #1a7f37; stroke-width: 2; }
+    .dash   { fill: none; stroke: #8c959f; stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .flow   { stroke: #8c959f; stroke-width: 1.6; fill: none; marker-end: url(#arrow); }
+    .flow-a { stroke: #0969da; stroke-width: 2;   fill: none; marker-end: url(#arrow-a); }
+    .ctrl   { stroke: #656d76; stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; marker-end: url(#arrow-m); }
+    .ah   { fill: #8c959f; }
+    .ah-a { fill: #0969da; }
+    .ah-m { fill: #656d76; }
+
+    @media (prefers-color-scheme: dark) {
+      text  { fill: #e6edf3; }
+      .sm, .xs, .lane { fill: #9198a1; }
+      .band   { fill: #161b22; }
+      .node   { fill: #0d1117; stroke: #6e7681; }
+      .node-a { fill: #0d1117; stroke: #4493f8; }
+      .node-p { fill: #0d1117; stroke: #ab7df8; }
+      .node-s { fill: #0d1117; stroke: #3fb950; }
+      .dash   { stroke: #6e7681; }
+      .flow   { stroke: #6e7681; }
+      .flow-a { stroke: #4493f8; }
+      .ctrl   { stroke: #9198a1; }
+      .ah   { fill: #6e7681; }
+      .ah-a { fill: #4493f8; }
+      .ah-m { fill: #9198a1; }
+    }
+  ]]></style>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah" d="M 0 0 L 10 5 L 0 10 z" fill="#8c959f"/>
+    </marker>
+    <marker id="arrow-a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="ah-a" d="M 0 0 L 10 5 L 0 10 z" fill="#0969da"/>
+    </marker>
+    <marker id="arrow-m" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="ah-m" d="M 0 0 L 10 5 L 0 10 z" fill="#656d76"/>
+    </marker>
+  </defs>
+  <title id="t">The rssa engine lanes</title>
+  <desc id="d">The scheduler feeds downloaders, whose results converge on a merge step, then a pipeline of stages, then every enabled exporter.</desc>
+
+  <rect class="band" fill="#f6f8fa" x="16"  y="56" width="150" height="300" rx="8"/>
+  <rect class="band" fill="#f6f8fa" x="182" y="56" width="180" height="300" rx="8"/>
+  <rect class="band" fill="#f6f8fa" x="378" y="56" width="150" height="300" rx="8"/>
+  <rect class="band" fill="#f6f8fa" x="544" y="56" width="160" height="300" rx="8"/>
+  <rect class="band" fill="#f6f8fa" x="720" y="56" width="164" height="300" rx="8"/>
+
+  <text class="lane" x="91"  y="44" text-anchor="middle">SCHEDULER</text>
+  <text class="lane" x="272" y="44" text-anchor="middle">DOWNLOADERS</text>
+  <text class="lane" x="453" y="44" text-anchor="middle">MERGE</text>
+  <text class="lane" x="624" y="44" text-anchor="middle">PIPELINE</text>
+  <text class="lane" x="802" y="44" text-anchor="middle">EXPORTERS</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="30" y="176" width="122" height="64" rx="8"/>
+  <text class="lbl" x="91" y="200" text-anchor="middle">cron heap</text>
+  <text class="xs" x="91" y="220" text-anchor="middle">one timer per</text>
+  <text class="xs" x="91" y="233" text-anchor="middle">(source, schedule)</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="200" y="96"  width="144" height="48" rx="8"/>
+  <text class="lbl mono" x="272" y="118" text-anchor="middle">feed</text>
+  <text class="xs" x="272" y="134" text-anchor="middle">RSS · Atom · JSON Feed</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="200" y="184" width="144" height="48" rx="8"/>
+  <text class="lbl mono" x="272" y="206" text-anchor="middle">html</text>
+  <text class="xs" x="272" y="222" text-anchor="middle">scrape · discover</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="200" y="272" width="144" height="48" rx="8"/>
+  <text class="lbl mono" x="272" y="294" text-anchor="middle">jsonapi</text>
+  <text class="xs" x="272" y="310" text-anchor="middle">mapped JSON</text>
+
+  <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="392" y="176" width="122" height="64" rx="8"/>
+  <text class="lbl" x="453" y="200" text-anchor="middle">merge</text>
+  <text class="xs" x="453" y="220" text-anchor="middle">waits for every</text>
+  <text class="xs" x="453" y="233" text-anchor="middle">downloader</text>
+
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="106" width="136" height="34" rx="6"/>
+  <text class="lbl mono" x="624" y="128" text-anchor="middle">normalize</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="150" width="136" height="34" rx="6"/>
+  <text class="lbl mono" x="624" y="172" text-anchor="middle">fingerprint</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="194" width="136" height="34" rx="6"/>
+  <text class="lbl mono" x="624" y="216" text-anchor="middle">dedupe</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="238" width="136" height="34" rx="6"/>
+  <text class="lbl mono" x="624" y="260" text-anchor="middle">language</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="282" width="136" height="34" rx="6"/>
+  <text class="lbl mono" x="624" y="304" text-anchor="middle">topics</text>
+
+  <rect class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" x="732" y="112" width="140" height="40" rx="8"/>
+  <text class="lbl mono" x="802" y="137" text-anchor="middle">surrealdb</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="732" y="164" width="140" height="40" rx="8"/>
+  <text class="lbl mono" x="802" y="189" text-anchor="middle">nats</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="732" y="216" width="140" height="40" rx="8"/>
+  <text class="lbl mono" x="802" y="241" text-anchor="middle">jsonl</text>
+  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="732" y="268" width="140" height="40" rx="8"/>
+  <text class="lbl mono" x="802" y="293" text-anchor="middle">webhook</text>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 156 196 C 178 196 178 120 196 120"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 156 208 L 196 208"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 156 220 C 178 220 178 296 196 296"/>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 348 120 C 370 120 370 196 388 196"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 348 208 L 388 208"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 348 296 C 370 296 370 220 388 220"/>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 518 200 C 538 200 538 123 552 123"/>
+
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 624 140 L 624 146"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 624 184 L 624 190"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 624 228 L 624 234"/>
+  <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 624 272 L 624 278"/>
+
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 696 299 C 714 299 714 132 728 132"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 696 299 C 714 299 714 184 728 184"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 696 299 C 714 299 714 236 728 236"/>
+  <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 696 299 L 728 290"/>
+
+  <text class="xs" x="16" y="378">Every box is a plugin, chosen by name in config.toml. Nothing is privileged — surrealdb is an exporter like the others.</text>
+  <text class="xs" x="16" y="392">Solid arrows are items flowing; the pipeline runs its stages in the order the config lists them.</text>
+</svg>

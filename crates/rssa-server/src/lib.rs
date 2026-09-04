@@ -1,0 +1,163 @@
+//! The rssa server: the engine plus its HTTP API.
+//!
+//! One process owns everything — the embedded database, the four engine lanes,
+//! and the API the CLI and TUI talk to. That is the deployment picture in
+//! `rssa.png`: `CLI` and `TUI` on one side, and a single box holding `API`,
+//! `Engine` and `SurrealDB` on the other.
+
+pub mod api;
+pub mod engine;
+
+pub use engine::Engine;
+
+/// The downloader given to a URI found by discovery.
+///
+/// Discovery reports `<link rel="alternate">` feeds, so the feed parser is the
+/// right default; a user can change it with `rssa feed update -d`.
+pub const DISCOVERED_DOWNLOADER: &str = "feed";
+
+use rssa_core::config::Config;
+use rssa_core::registry::Registry;
+use rssa_core::{Error, Result};
+use rssa_store::Store;
+use std::path::Path;
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
+
+/// A running server, held until shutdown.
+pub struct Server {
+    pub engine: Engine,
+    tasks: tokio::task::JoinSet<()>,
+    listener: tokio::net::TcpListener,
+    cancel: CancellationToken,
+}
+
+impl Server {
+    /// Open the database, build the registry, start the engine, and bind the
+    /// API socket — but do not serve yet.
+    ///
+    /// Binding here rather than in [`serve`] means a port clash is reported
+    /// before the engine starts fetching.
+    pub async fn bind(config: Config, data_dir: &Path) -> Result<Self> {
+        let config = Arc::new(config);
+
+        let url = config.database_url(data_dir);
+        ensure_data_dir(&url)?;
+        tracing::info!(database = %url, "opening the database");
+        let store = Store::connect(&url, &config.database).await?;
+
+        let registry = Arc::new(rssa_plugins::registry(store.clone())?);
+        let cancel = CancellationToken::new();
+
+        let (engine, tasks) =
+            Engine::start(store, config.clone(), registry, cancel.clone()).await?;
+
+        let listener = tokio::net::TcpListener::bind(&config.server.listen)
+            .await
+            .map_err(|e| {
+                Error::Config(format!("cannot listen on {}: {e}", config.server.listen))
+            })?;
+
+        let addr = listener
+            .local_addr()
+            .map_err(|e| Error::Config(format!("resolving the listen address: {e}")))?;
+        tracing::info!(%addr, "API listening");
+
+        Ok(Server {
+            engine,
+            tasks,
+            listener,
+            cancel,
+        })
+    }
+
+    /// The address actually bound. Differs from the configured one when port 0
+    /// was requested, which is how tests get a free port.
+    pub fn local_addr(&self) -> Result<std::net::SocketAddr> {
+        self.listener
+            .local_addr()
+            .map_err(|e| Error::Config(format!("resolving the listen address: {e}")))
+    }
+
+    /// Serve until `shutdown` resolves, then stop the engine and drain.
+    pub async fn serve<F>(mut self, shutdown: F) -> Result<()>
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let router = api::router(self.engine.clone());
+        let cancel = self.cancel.clone();
+
+        axum::serve(self.listener, router)
+            .with_graceful_shutdown(async move {
+                shutdown.await;
+                tracing::info!("shutting down");
+                // Cancelling closes the scheduler first; the other lanes then
+                // drain in channel order as their inputs close.
+                cancel.cancel();
+            })
+            .await
+            .map_err(|e| Error::Http(format!("serving: {e}")))?;
+
+        self.cancel.cancel();
+
+        // Give the lanes a moment to finish in-flight work rather than killing
+        // them mid-batch; an exporter still flushing deserves the chance.
+        let drain = async { while self.tasks.join_next().await.is_some() {} };
+        if tokio::time::timeout(std::time::Duration::from_secs(10), drain)
+            .await
+            .is_err()
+        {
+            tracing::warn!("engine did not drain within 10s; stopping anyway");
+        }
+
+        tracing::info!("stopped");
+        Ok(())
+    }
+}
+
+/// Create the directory an embedded database will live in.
+fn ensure_data_dir(url: &str) -> Result<()> {
+    for scheme in ["surrealkv://", "rocksdb://", "file://"] {
+        if let Some(path) = url.strip_prefix(scheme) {
+            let path = Path::new(path);
+            let dir = path.parent().unwrap_or(path);
+            std::fs::create_dir_all(dir).map_err(|e| {
+                Error::Config(format!(
+                    "cannot create the data directory {}: {e}",
+                    dir.display()
+                ))
+            })?;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+/// A registry with the built-ins, for embedders adding their own plugins.
+pub fn builtin_registry(store: Store) -> Result<Registry> {
+    rssa_plugins::registry(store)
+}
+
+/// Resolve when the process is asked to stop.
+pub async fn shutdown_signal() {
+    let ctrl_c = async {
+        tokio::signal::ctrl_c().await.ok();
+    };
+
+    #[cfg(unix)]
+    let terminate = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        }
+    };
+
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}
