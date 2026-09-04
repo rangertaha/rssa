@@ -67,6 +67,8 @@ intervals all work.
   backoff so a broken feed is not hammered.
 - **Conditional fetching** — ETag and Last-Modified are stored and sent, so an
   unchanged feed costs a 304 with no body.
+- **robots.txt is enforced**, not merely recorded, with one cached fetch per
+  host. A permanently disallowed URL backs off far harder than a network blip.
 - **Pluggable downloaders** — RSS/Atom/JSON Feed, HTML scraping, and mapped JSON
   APIs, with more than one allowed per URI.
 - **Discovery** — `rssa feed scan` finds the feeds a site advertises and tracks
@@ -76,6 +78,10 @@ intervals all work.
 - **Pluggable exporters** — SurrealDB, NATS, JSONL and webhooks, all at once if
   you like.
 - **Full-text search** with BM25 ranking and topic scoping.
+- **Full-article extraction** — an optional stage that fetches each article and
+  recovers the body its feed truncated.
+- **Retention** — configurable pruning of items and run history, so the database
+  does not grow without bound. Starred items are never deleted.
 - **A live TUI** driven by a server-sent event stream, not by polling.
 
 ## Documentation

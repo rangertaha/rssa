@@ -1,0 +1,281 @@
+//! The `extract` stage: fetch the article and recover the body a feed truncated.
+//!
+//! Most feeds ship a teaser. This stage visits the article itself and pulls the
+//! readable text out of it, so search has something to match and the TUI's
+//! reader pane has something to show.
+//!
+//! It is the only stage that makes network requests, which shapes its design:
+//!
+//! * It runs **after** `dedupe`, so it never fetches an article already stored.
+//!   On a feed polled hourly that is the difference between a handful of
+//!   requests a day and one per item per poll.
+//! * It fetches items **concurrently** but under a bounded limit, so a batch of
+//!   two hundred does not open two hundred connections.
+//! * It **skips** items that already have a real body, and never treats a
+//!   failed fetch as a failed batch — a missing body is a worse item, not a
+//!   broken run.
+//!
+//! It is off by default for that reason: it turns one fetch per feed into one
+//! fetch per new item, which is a decision to make deliberately.
+
+use async_trait::async_trait;
+use futures::stream::{FuturesUnordered, StreamExt};
+use rssa_core::model::Item;
+use rssa_core::plugin::*;
+use rssa_core::Result;
+use scraper::{Html, Selector};
+use serde::Deserialize;
+
+pub const NAME: &str = "extract";
+
+static META: PluginMeta = PluginMeta {
+    name: NAME,
+    kind: PluginKind::Stage,
+    version: env!("CARGO_PKG_VERSION"),
+    description: "Fetches each article and recovers the body its feed truncated",
+};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ExtractOptions {
+    /// Only fetch when the stored body is shorter than this. A feed that
+    /// already ships full text should not be re-fetched.
+    pub min_content_chars: usize,
+    /// Articles fetched at once.
+    pub concurrency: usize,
+    /// Selectors tried in order; the first that matches wins. The defaults
+    /// cover the common semantic containers.
+    pub selectors: Vec<String>,
+    /// Elements removed before the text is taken.
+    pub strip_selectors: Vec<String>,
+    /// Cap on the extracted text.
+    pub max_chars: usize,
+    /// Give up on one batch after this many consecutive failures, rather than
+    /// walking a whole feed's worth of dead links.
+    pub max_consecutive_failures: usize,
+}
+
+impl Default for ExtractOptions {
+    fn default() -> Self {
+        Self {
+            min_content_chars: 600,
+            concurrency: 4,
+            selectors: [
+                "article",
+                "main",
+                "[role=main]",
+                ".post-content",
+                ".entry-content",
+                ".article-body",
+                "#content",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            strip_selectors: [
+                "script",
+                "style",
+                "nav",
+                "header",
+                "footer",
+                "aside",
+                "form",
+                "noscript",
+                ".comments",
+                ".related",
+                ".advertisement",
+            ]
+            .iter()
+            .map(|s| s.to_string())
+            .collect(),
+            max_chars: 200_000,
+            max_consecutive_failures: 10,
+        }
+    }
+}
+
+pub struct Extract {
+    options: ExtractOptions,
+}
+
+impl Extract {
+    pub fn new(options: ExtractOptions) -> Self {
+        Self { options }
+    }
+
+    /// Whether this item is worth a request.
+    fn needs_body(&self, item: &Item) -> bool {
+        if item.url.trim().is_empty() {
+            return false;
+        }
+        let have = item
+            .content
+            .as_deref()
+            .map(|c| c.chars().count())
+            .unwrap_or(0);
+        have < self.options.min_content_chars
+    }
+
+    /// Pull the readable text out of a page. Separated from the fetch so it can
+    /// be tested against fixtures.
+    pub fn extract(&self, html: &str) -> Option<String> {
+        let document = Html::parse_document(html);
+
+        let strip: Vec<Selector> = self
+            .options
+            .strip_selectors
+            .iter()
+            .filter_map(|s| Selector::parse(s).ok())
+            .collect();
+
+        for candidate in &self.options.selectors {
+            let Ok(selector) = Selector::parse(candidate) else {
+                continue;
+            };
+            let Some(element) = document.select(&selector).next() else {
+                continue;
+            };
+
+            // Collect the ids of the nodes to omit, then walk the subtree
+            // skipping them. scraper's trees are immutable, so removal is done
+            // by exclusion rather than by mutation.
+            let mut excluded = std::collections::HashSet::new();
+            for sel in &strip {
+                for node in document.select(sel) {
+                    excluded.insert(node.id());
+                }
+            }
+
+            let text = text_of(element, &excluded);
+            let cleaned = crate::downloaders::html::collapse_whitespace(&text);
+
+            // A container that yields almost nothing is the wrong container;
+            // try the next selector rather than storing a nav bar.
+            if cleaned.chars().count() >= self.options.min_content_chars.min(200) {
+                return Some(truncate(&cleaned, self.options.max_chars));
+            }
+        }
+
+        None
+    }
+}
+
+/// Text of a subtree, skipping excluded nodes and everything under them.
+fn text_of(
+    element: scraper::ElementRef<'_>,
+    excluded: &std::collections::HashSet<ego_tree::NodeId>,
+) -> String {
+    let mut out = String::new();
+
+    // Depth-first, pruning whole excluded subtrees rather than filtering text
+    // afterwards — scraper's trees are immutable, so removal is by exclusion.
+    let mut queue: Vec<ego_tree::NodeRef<'_, scraper::Node>> = vec![*element];
+
+    while let Some(node) = queue.pop() {
+        if excluded.contains(&node.id()) {
+            continue;
+        }
+        if let scraper::Node::Text(text) = node.value() {
+            out.push_str(text);
+            out.push(' ');
+        }
+        // Reversed so the output keeps document order.
+        for child in node.children().collect::<Vec<_>>().into_iter().rev() {
+            queue.push(child);
+        }
+    }
+
+    out
+}
+
+fn truncate(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    s.chars().take(max).collect()
+}
+
+#[async_trait]
+impl Stage for Extract {
+    fn meta(&self) -> &'static PluginMeta {
+        &META
+    }
+
+    async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
+        let wanted: Vec<usize> = batch
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| self.needs_body(item))
+            .map(|(i, _)| i)
+            .collect();
+
+        if wanted.is_empty() {
+            return Ok(batch);
+        }
+
+        let concurrency = self.options.concurrency.max(1);
+        let mut consecutive_failures = 0usize;
+        let mut pending = wanted.into_iter();
+        let mut inflight = FuturesUnordered::new();
+
+        loop {
+            while inflight.len() < concurrency {
+                if consecutive_failures >= self.options.max_consecutive_failures {
+                    tracing::debug!(
+                        "extract: {consecutive_failures} consecutive failures; \
+                         stopping for this batch"
+                    );
+                    pending = Vec::new().into_iter();
+                }
+                let Some(index) = pending.next() else { break };
+
+                let url = batch.items[index].url.clone();
+                let http = ctx.http.clone();
+                inflight.push(async move {
+                    let parsed = url::Url::parse(&url).ok();
+                    let result = match parsed {
+                        Some(u) => http.get(&u, HttpRequest::default()).await.ok(),
+                        None => None,
+                    };
+                    (index, result)
+                });
+            }
+
+            if inflight.is_empty() {
+                break;
+            }
+
+            if ctx.cancel.is_cancelled() {
+                break;
+            }
+
+            let Some((index, response)) = inflight.next().await else {
+                break;
+            };
+
+            match response.and_then(|r| self.extract(&r.text())) {
+                Some(body) => {
+                    consecutive_failures = 0;
+                    batch.items[index].content = Some(body);
+                }
+                // A body we could not get is a poorer item, not a failed run.
+                None => consecutive_failures += 1,
+            }
+        }
+
+        Ok(batch)
+    }
+}
+
+pub struct ExtractFactory;
+
+impl StageFactory for ExtractFactory {
+    fn meta(&self) -> &'static PluginMeta {
+        &META
+    }
+
+    fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Stage>> {
+        Ok(std::sync::Arc::new(Extract::new(cfg.get()?)))
+    }
+}

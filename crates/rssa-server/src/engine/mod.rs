@@ -13,6 +13,7 @@ pub mod download;
 pub mod export;
 pub mod merge;
 pub mod pipeline;
+pub mod retention;
 pub mod scheduler;
 
 use rssa_core::bus::{self, Channels, EventBus, Metrics, SchedulerCmd};
@@ -58,7 +59,19 @@ impl Engine {
         validate_plugin_names(&config, &registry)?;
 
         let (channels, receivers) = bus::channels(config.engine);
-        let http: HttpClientRef = Arc::new(ReqwestClient::new(&config.http)?);
+
+        // `[http].respect_robots` is enforced by wrapping the client, so every
+        // downloader is covered rather than each having to opt in.
+        let transport: HttpClientRef = Arc::new(ReqwestClient::new(&config.http)?);
+        let http: HttpClientRef = if config.http.respect_robots {
+            Arc::new(rssa_plugins::http::RobotsAwareClient::new(
+                transport,
+                config.http.user_agent.clone(),
+            ))
+        } else {
+            tracing::warn!("http.respect_robots is off; rssa will fetch disallowed paths");
+            transport
+        };
 
         // Downloader options from the config, layered under each source's own.
         let downloader_configs: HashMap<String, rssa_core::plugin::PluginConfig> = config

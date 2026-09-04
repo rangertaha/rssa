@@ -61,6 +61,9 @@ pub struct Feed {
     pub next_run: Option<chrono::DateTime<chrono::Utc>>,
     pub last_error: Option<String>,
     pub failure_count: u32,
+    /// When a failing feed will next be tried. `None` unless it is in backoff.
+    #[serde(default)]
+    pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
     pub item_count: u64,
 }
 

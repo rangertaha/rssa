@@ -107,6 +107,7 @@ pub async fn run(
                         stats: processed.stats,
                         elapsed_ms: 0,
                         error: None,
+                        transient: true,
                         at: chrono::Utc::now(),
                     });
                     continue;
@@ -123,6 +124,9 @@ pub async fn run(
                     stats,
                     elapsed_ms: 0,
                     error: Some(e.to_string()),
+                    // A stage failing is a bug or a blip on our side, not a
+                    // reason to stop asking the publisher.
+                    transient: true,
                     at: chrono::Utc::now(),
                 });
             }

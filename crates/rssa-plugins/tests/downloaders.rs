@@ -419,3 +419,69 @@ async fn a_url_with_no_canned_response_is_a_plugin_error() {
     // not a network blip.
     assert!(!err.is_transient(), "{err}");
 }
+
+// --------------------------------------------------------------- robots.txt
+
+/// Fetch through the robots-aware wrapper, as the engine does.
+async fn try_fetch_polite(
+    name: &str,
+    http: FakeHttpClient,
+    url: &str,
+) -> rssa_core::Result<Fetched> {
+    let downloader = registry().downloader(name, &PluginConfig::empty())?;
+    let polite = rssa_plugins::http::RobotsAwareClient::new(Arc::new(http), "rssa/0.1");
+    let ctx = FetchCtx {
+        http: Arc::new(polite),
+        run_id: uuid::Uuid::new_v4(),
+        cancel: Default::default(),
+    };
+    let src = source(url);
+    let dom = domain();
+    let target = Target {
+        source: &src,
+        domain: &dom,
+        url: &src.url,
+    };
+    downloader.fetch(&ctx, &target).await
+}
+
+#[tokio::test]
+async fn a_disallowed_feed_is_not_fetched() {
+    let url = "https://example.com/private/feed.xml";
+    let http = FakeHttpClient::new()
+        .with(
+            "https://example.com/robots.txt",
+            "User-agent: *\nDisallow: /private\n",
+            "text/plain",
+        )
+        .with(url, RSS, "application/rss+xml");
+
+    let err = try_fetch_polite("feed", http, url).await.unwrap_err();
+    assert!(err.to_string().contains("robots.txt"), "{err}");
+    // The message should say how to override it.
+    assert!(err.to_string().contains("respect_robots"), "{err}");
+}
+
+#[tokio::test]
+async fn an_allowed_feed_is_fetched_normally_through_the_wrapper() {
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new()
+        .with(
+            "https://example.com/robots.txt",
+            "User-agent: *\nDisallow: /private\n",
+            "text/plain",
+        )
+        .with(url, RSS, "application/rss+xml");
+
+    let fetched = try_fetch_polite("feed", http, url).await.unwrap();
+    assert_eq!(fetched.items.len(), 2);
+}
+
+#[tokio::test]
+async fn a_host_with_no_robots_txt_is_fetched() {
+    // The overwhelmingly common case: no file means no rules.
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with(url, RSS, "application/rss+xml");
+    let fetched = try_fetch_polite("feed", http, url).await.unwrap();
+    assert_eq!(fetched.items.len(), 2);
+}

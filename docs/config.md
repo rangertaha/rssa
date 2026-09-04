@@ -71,7 +71,7 @@ user_agent      = "rssa/0.1.0"
 timeout         = "20s"
 connect_timeout = "10s"
 max_redirects   = 5
-respect_robots  = true
+respect_robots  = true    # enforced, not merely recorded — see docs/downloaders.md
 max_body_bytes  = 16777216
 
 [engine]                     # tokio channel capacities — see docs/messaging.md
@@ -83,6 +83,12 @@ scheduler_cmds   = 64
 
 [pipeline]
 stages = ["normalize", "fingerprint", "dedupe", "language", "topics"]
+# `extract` is available but not in the default chain — see docs/pipeline.md
+
+[retention]              # how long history is kept
+items    = "0s"          # 0 disables; starred items are never deleted
+runs     = "30d"
+interval = "6h"
 
 [downloaders.feed]      { enabled = true }
 [downloaders.html]      { enabled = true }

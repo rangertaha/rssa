@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use rssa_core::config::HttpConfig;
 use rssa_core::plugin::{HttpClient, HttpRequest, HttpResponse};
 use rssa_core::{Error, Result};
+use std::sync::Arc;
 use std::time::Duration;
 use url::Url;
 
@@ -141,6 +142,41 @@ async fn read_capped(mut response: reqwest::Response, cap: usize, url: &Url) -> 
         body.extend_from_slice(&chunk);
     }
     Ok(body)
+}
+
+/// Wraps another client and refuses anything the host's robots.txt disallows.
+///
+/// This sits in front of every downloader rather than inside each one, so a
+/// third-party plugin honours robots.txt without having to remember to — and
+/// so `[http].respect_robots` is a property of the system, not a convention.
+pub struct RobotsAwareClient {
+    inner: Arc<dyn HttpClient>,
+    robots: crate::robots::Robots,
+}
+
+impl RobotsAwareClient {
+    pub fn new(inner: Arc<dyn HttpClient>, user_agent: impl Into<String>) -> Self {
+        let robots = crate::robots::Robots::new(inner.clone(), user_agent);
+        Self { inner, robots }
+    }
+}
+
+#[async_trait]
+impl HttpClient for RobotsAwareClient {
+    async fn get(&self, url: &Url, req: HttpRequest) -> Result<HttpResponse> {
+        // robots.txt itself is always fetchable; asking permission to ask
+        // permission does not terminate.
+        if url.path() != "/robots.txt" && !self.robots.allows(url).await {
+            return Err(Error::plugin(
+                "robots",
+                anyhow::anyhow!(
+                    "{url} is disallowed by that host's robots.txt \
+                     (set http.respect_robots = false to override)"
+                ),
+            ));
+        }
+        self.inner.get(url, req).await
+    }
 }
 
 /// An [`HttpClient`] that serves canned responses. For tests, so downloader

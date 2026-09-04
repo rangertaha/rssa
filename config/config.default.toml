@@ -78,7 +78,10 @@ timeout = "20s"
 connect_timeout = "10s"
 max_redirects = 5
 
-# Honour robots.txt. Turning this off is your responsibility.
+# Honour robots.txt. One file is fetched per host and cached for six hours, so
+# this costs one extra request per host, not one per fetch. A host with no
+# robots.txt, or one that cannot be read, is treated as allowing everything.
+# Turning this off is your responsibility.
 respect_robots = true
 
 # Refuse response bodies larger than this, so one enormous page cannot exhaust
@@ -104,7 +107,10 @@ scheduler_cmds = 64
 #   normalize    canonicalize URLs, clean text, parse dates
 #   fingerprint  compute the stable content hash used for dedup and merge
 #   dedupe       drop items already in the database
-#   extract      fetch and extract full article text when a feed truncates it
+#   extract      fetch each article and recover the body its feed truncated
+#                (not in the default chain: it turns one request per feed into
+#                one per new item. Put it after dedupe so it never fetches an
+#                article that is already stored.)
 #   language     detect the item's language
 #   topics       apply topic rules
 stages = ["normalize", "fingerprint", "dedupe", "language", "topics"]
@@ -151,6 +157,21 @@ enabled = false
 enabled = false
 # url = "https://example.com/hook"
 # batch = true
+
+
+# How long history is kept. Without this the database grows without bound: a
+# hundred feeds polled hourly is millions of rows a year.
+[retention]
+# Delete items older than this. "0s" disables it, which is the default —
+# silently deleting an archive nobody asked to be pruned would be the wrong
+# surprise. Starred items are never deleted, whatever this says.
+items = "0s"
+
+# Run history is pure bookkeeping, so it is pruned by default.
+runs = "30d"
+
+# How often to sweep.
+interval = "6h"
 
 
 [log]

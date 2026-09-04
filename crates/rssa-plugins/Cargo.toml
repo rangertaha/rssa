@@ -35,7 +35,9 @@ futures.workspace = true
 
 feed-rs = "2.4"
 scraper = "0.27"
+ego-tree = "0.11"   # must match the version scraper uses, or the node types differ
 whatlang = "0.18"
+texting_robots = { workspace = true }
 regex = "1.11"
 async-nats = { version = "0.50", optional = true }
 

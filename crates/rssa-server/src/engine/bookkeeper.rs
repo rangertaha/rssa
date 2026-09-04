@@ -21,6 +21,13 @@ use tokio::sync::broadcast::error::RecvError;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+/// How many backoff steps a permanent failure skips.
+///
+/// With the default 1m base and factor 2, this starts a permanently broken feed
+/// at roughly half an hour rather than one minute — still retried, since
+/// robots.txt and 404s do get fixed, but not hammered meanwhile.
+const PERMANENT_HEAD_START: u32 = 5;
+
 /// Consume events and persist their consequences until cancelled.
 pub async fn run(
     store: Store,
@@ -68,6 +75,7 @@ pub async fn run(
                 status,
                 stats,
                 error,
+                transient,
                 ..
             } => {
                 if let Some(record) = open.remove(&run_id) {
@@ -80,8 +88,16 @@ pub async fn run(
                     }
                 }
 
-                if let Err(e) =
-                    record_outcome(&store, &backoff, &source, status, stats.stored, error).await
+                if let Err(e) = record_outcome(
+                    &store,
+                    &backoff,
+                    &source,
+                    status,
+                    stats.stored,
+                    error,
+                    transient,
+                )
+                .await
                 {
                     tracing::warn!(%source, "could not record the run outcome: {e}");
                 }
@@ -93,6 +109,7 @@ pub async fn run(
 }
 
 /// Update a source's status, counters and backoff from one run's outcome.
+#[allow(clippy::too_many_arguments)]
 async fn record_outcome(
     store: &Store,
     backoff: &BackoffConfig,
@@ -100,6 +117,7 @@ async fn record_outcome(
     status: RunStatus,
     new_items: u64,
     error: Option<String>,
+    transient: bool,
 ) -> rssa_core::Result<()> {
     match status {
         // A 304 is a success: the feed is healthy, it simply had nothing new.
@@ -115,7 +133,16 @@ async fn record_outcome(
 
             // The delay depends on how many times it has failed, which is only
             // known after the write, so the backoff is applied as a second step.
-            let delay = backoff.delay(failures);
+            //
+            // A permanent failure — a URL robots.txt disallows, a document that
+            // is not a feed — will not fix itself in a minute, so it starts
+            // further up the curve instead of walking the whole ramp first.
+            let effective = if transient {
+                failures
+            } else {
+                failures + PERMANENT_HEAD_START
+            };
+            let delay = backoff.delay(effective);
             if !delay.is_zero() {
                 let until = Utc::now() + chrono::Duration::from_std(delay).unwrap_or_default();
                 store
@@ -137,4 +164,42 @@ async fn record_outcome(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn backoff() -> BackoffConfig {
+        BackoffConfig {
+            base: Duration::from_secs(60),
+            max: Duration::from_secs(6 * 3600),
+            factor: 2.0,
+        }
+    }
+
+    #[test]
+    fn a_permanent_failure_starts_further_up_the_backoff_curve() {
+        let b = backoff();
+
+        // A transient first failure is retried in a minute.
+        assert_eq!(b.delay(1), Duration::from_secs(60));
+
+        // A permanent one skips ahead, so an unparseable document or a
+        // robots-disallowed URL is not re-requested a minute later.
+        let permanent = b.delay(1 + PERMANENT_HEAD_START);
+        assert!(
+            permanent >= Duration::from_secs(30 * 60),
+            "a permanent failure should wait at least half an hour, got {permanent:?}"
+        );
+        assert!(permanent > b.delay(1));
+    }
+
+    #[test]
+    fn both_kinds_still_saturate_at_the_configured_maximum() {
+        let b = backoff();
+        assert_eq!(b.delay(50), b.max);
+        assert_eq!(b.delay(50 + PERMANENT_HEAD_START), b.max);
+    }
 }

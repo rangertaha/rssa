@@ -43,6 +43,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "gzip", "brotli", "json", "stream", "charset", "query"] }
 blake3 = "1.8"
 croner = "4.0"
+texting_robots = "0.2"
 humantime = "2.2"
 humantime-serde = "1.1"
 directories = "6.0"

@@ -48,6 +48,7 @@ pub struct Config {
     pub http: HttpConfig,
     pub engine: Capacities,
     pub pipeline: PipelineConfig,
+    pub retention: RetentionConfig,
     /// Per-downloader options, keyed by plugin name: `[downloaders.feed]`.
     pub downloaders: BTreeMap<String, PluginSection>,
     /// Per-exporter options, keyed by plugin name: `[exporters.nats]`.
@@ -68,6 +69,7 @@ impl Default for Config {
             http: HttpConfig::default(),
             engine: Capacities::default(),
             pipeline: PipelineConfig::default(),
+            retention: RetentionConfig::default(),
             downloaders: default_downloaders(),
             exporters: default_exporters(),
             log: LogConfig::default(),
@@ -192,6 +194,45 @@ impl BackoffConfig {
         } else {
             self.max
         }
+    }
+}
+
+/// How long history is kept.
+///
+/// Without this an aggregator grows without bound: a hundred feeds polled
+/// hourly is millions of rows a year, and almost none of it is ever read again.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// Delete items older than this. Zero disables item pruning.
+    ///
+    /// Starred items are never deleted, whatever this says — the user marked
+    /// them precisely so they would not go.
+    #[serde(with = "humantime_serde")]
+    pub items: Duration,
+    /// Delete run records older than this. Zero disables run pruning.
+    #[serde(with = "humantime_serde")]
+    pub runs: Duration,
+    /// How often to sweep.
+    #[serde(with = "humantime_serde")]
+    pub interval: Duration,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            // Off by default: silently deleting a user's archive because they
+            // never read the config would be the wrong surprise.
+            items: Duration::ZERO,
+            runs: Duration::from_secs(30 * 86400),
+            interval: Duration::from_secs(6 * 3600),
+        }
+    }
+}
+
+impl RetentionConfig {
+    pub fn prunes_anything(&self) -> bool {
+        !self.items.is_zero() || !self.runs.is_zero()
     }
 }
 
@@ -388,6 +429,11 @@ impl Config {
         if self.pipeline.stages.is_empty() {
             return Err(Error::config(
                 "pipeline.stages must name at least one stage",
+            ));
+        }
+        if self.retention.prunes_anything() && self.retention.interval.is_zero() {
+            return Err(Error::config(
+                "retention.interval must be greater than zero",
             ));
         }
         if self.scheduler.backoff.factor < 1.0 {
@@ -648,6 +694,28 @@ mod tests {
             std::env::remove_var(var);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn retention_is_off_for_items_by_default() {
+        // Deleting a user's archive because they never read the config would be
+        // the wrong surprise; run history is different, it is pure bookkeeping.
+        let cfg = Config::default();
+        assert!(cfg.retention.items.is_zero());
+        assert!(!cfg.retention.runs.is_zero());
+        assert!(cfg.retention.prunes_anything());
+    }
+
+    #[test]
+    fn a_zero_sweep_interval_is_refused_when_something_would_be_pruned() {
+        let mut cfg = Config::default();
+        cfg.retention.interval = Duration::ZERO;
+        assert!(cfg.validate().is_err());
+
+        // With nothing to prune it does not matter.
+        cfg.retention.items = Duration::ZERO;
+        cfg.retention.runs = Duration::ZERO;
+        cfg.validate().unwrap();
     }
 
     #[test]

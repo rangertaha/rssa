@@ -18,6 +18,7 @@
 pub mod downloaders;
 pub mod exporters;
 pub mod http;
+pub mod robots;
 pub mod stages;
 
 use rssa_core::registry::{Registry, RegistryBuilder};

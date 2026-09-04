@@ -117,6 +117,8 @@ async fn export_batch(
         stats,
         elapsed_ms: started.elapsed().as_millis() as u64,
         error: primary_error,
+        // A store failure is ours, not the publisher's: worth retrying soon.
+        transient: true,
         at: Utc::now(),
     });
 }

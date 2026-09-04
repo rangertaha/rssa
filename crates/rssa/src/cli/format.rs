@@ -153,10 +153,15 @@ pub fn print_feeds(feeds: &[Feed]) {
     if !failing.is_empty() {
         println!();
         for feed in failing {
+            let when = match feed.backoff_until {
+                Some(at) => format!(", retrying in {}", until(Some(at))),
+                None => String::new(),
+            };
             println!(
-                "  {} ({} failure(s)): {}",
+                "  {} ({} failure(s){}): {}",
                 feed.url,
                 feed.failure_count,
+                when,
                 feed.last_error.as_deref().unwrap_or("")
             );
         }

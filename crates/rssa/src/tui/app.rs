@@ -500,6 +500,7 @@ mod tests {
             next_run: None,
             last_error: None,
             failure_count: 0,
+            backoff_until: None,
             item_count: items,
         }
     }

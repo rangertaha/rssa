@@ -149,6 +149,13 @@ pub enum Event {
         stats: BatchStats,
         elapsed_ms: u64,
         error: Option<String>,
+        /// Whether a failure is worth retrying soon.
+        ///
+        /// A timeout or a 5xx is transient and deserves a gentle ramp. A URL
+        /// disallowed by robots.txt, or a document that is not a feed, is not
+        /// going to fix itself in a minute — that starts further up the curve.
+        #[serde(default)]
+        transient: bool,
         at: DateTime<Utc>,
     },
     /// A batch reached the exporters. Carries item ids so the TUI can prepend

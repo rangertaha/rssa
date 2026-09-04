@@ -270,7 +270,15 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(format!("{indent}{}", super::app::short_url(&f.url))),
                 Cell::from(f.schedules.join(",")).style(Style::default().fg(Color::Blue)),
                 Cell::from(ago(f.last_run)).style(Style::default().fg(Color::DarkGray)),
-                Cell::from(until(f.next_run)).style(Style::default().fg(Color::DarkGray)),
+                // For a backed-off feed the useful number is when it returns,
+                // not when its schedule would otherwise have fired.
+                Cell::from(until(f.backoff_until.or(f.next_run))).style(Style::default().fg(
+                    if f.backoff_until.is_some() {
+                        Color::Yellow
+                    } else {
+                        Color::DarkGray
+                    },
+                )),
                 Cell::from(f.item_count.to_string()),
                 Cell::from(status_text).style(Style::default().fg(status_color)),
             ])
@@ -863,6 +871,7 @@ mod render_tests {
             next_run: Some(chrono::Utc::now() + chrono::Duration::minutes(56)),
             last_error: None,
             failure_count: 0,
+            backoff_until: None,
             item_count: items,
         }
     }

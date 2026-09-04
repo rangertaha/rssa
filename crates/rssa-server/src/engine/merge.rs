@@ -39,6 +39,9 @@ struct Pending {
     /// `(downloader name, items)` for each downloader that produced items.
     contributions: Vec<(String, Vec<RawItem>)>,
     errors: Vec<String>,
+    /// Whether every failure so far was transient. A run is only treated as
+    /// permanently broken when nothing that failed might succeed next time.
+    all_transient: bool,
     /// Set when at least one downloader answered 304.
     any_not_modified: bool,
     started: std::time::Instant,
@@ -79,6 +82,7 @@ pub async fn run(
             reported: 0,
             contributions: Vec::new(),
             errors: Vec::new(),
+            all_transient: true,
             any_not_modified: false,
             started: std::time::Instant::now(),
         });
@@ -123,9 +127,14 @@ pub async fn run(
                     entry.contributions.push((result.downloader, fetched.items));
                 }
             }
-            Err(e) => entry
-                .errors
-                .push(format!("{}: {}", result.downloader, e.message)),
+            Err(e) => {
+                // A run counts as permanently broken only when nothing that
+                // failed might succeed next time.
+                entry.all_transient &= e.transient;
+                entry
+                    .errors
+                    .push(format!("{}: {}", result.downloader, e.message));
+            }
         }
 
         if entry.reported < entry.expected {
@@ -137,6 +146,7 @@ pub async fn run(
             domain,
             contributions,
             errors,
+            all_transient,
             any_not_modified,
             started,
             ..
@@ -170,6 +180,7 @@ pub async fn run(
                 },
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 error: (!errors.is_empty()).then(|| errors.join("; ")),
+                transient: all_transient,
                 at: Utc::now(),
             });
             continue;

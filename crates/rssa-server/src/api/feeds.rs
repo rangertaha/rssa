@@ -27,6 +27,8 @@ pub struct FeedView {
     pub next_run: Option<chrono::DateTime<chrono::Utc>>,
     pub last_error: Option<String>,
     pub failure_count: u32,
+    /// When a failing feed will next be tried. `None` unless it is in backoff.
+    pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
     pub item_count: u64,
 }
 
@@ -46,6 +48,7 @@ impl From<Source> for FeedView {
             next_run: s.next_run,
             last_error: s.last_error,
             failure_count: s.failure_count,
+            backoff_until: s.backoff_until,
             item_count: s.item_count,
         }
     }

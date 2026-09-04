@@ -92,6 +92,28 @@ to see them indented under their parent.
 An already-tracked URL is skipped rather than reported as an error —
 rediscovering the same feed on every scan is the normal case.
 
+## robots.txt
+
+`[http].respect_robots` is on by default and is **enforced**, not merely
+recorded. The HTTP client every downloader receives is wrapped in a check, so a
+third-party plugin honours robots.txt without having to remember to.
+
+One `robots.txt` is fetched per host and cached for six hours, so politeness
+costs one extra request per host rather than one per fetch. Rules aimed at
+`rssa` specifically take precedence over `User-agent: *`.
+
+Failure is deliberately permissive. A host with no robots.txt, or one that
+cannot be reached or parsed, is treated as allowing everything — that is what
+the standard says a missing file means, and refusing to fetch anything because
+a side-channel request failed would take the aggregator down with it.
+
+A disallowed URL fails its run with a message that names the override:
+
+```
+https://example.com/private/feed.xml is disallowed by that host's robots.txt
+(set http.respect_robots = false to override)
+```
+
 ## Choosing them automatically
 
 `rssa feed create` with no `-d` asks each registered downloader whether it

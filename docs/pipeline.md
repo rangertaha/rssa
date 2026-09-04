@@ -71,6 +71,32 @@ per_source = false   # true: the same story in two feeds is stored twice
 prefer_guid = false  # true: trust the publisher's guid over the URL
 ```
 
+## `extract`: recovering a truncated body
+
+Most feeds ship a teaser. The `extract` stage visits the article itself and
+pulls the readable text out of it, so search has something to match and the
+reader pane has something to show.
+
+It is **not in the default chain**, because it turns one request per feed into
+one per new item — a decision to make deliberately rather than inherit:
+
+```toml
+[pipeline]
+stages = ["normalize", "fingerprint", "dedupe", "extract", "language", "topics"]
+
+[pipeline.options.extract]
+min_content_chars = 600   # only fetch when the stored body is shorter than this
+concurrency       = 4
+```
+
+Its position matters: **after `dedupe`**, so it never fetches an article already
+stored. On a feed polled hourly that is the difference between a handful of
+requests a day and one per item per poll.
+
+It fails softly by design. A body that cannot be fetched or found leaves the
+item as it was — a poorer item, not a broken run — and a run of consecutive
+failures stops the stage early rather than walking a whole feed of dead links.
+
 ## Topic rules apply at ingest, and can be applied afterwards
 
 The `topics` stage tags items as they pass through it, so a rule created today

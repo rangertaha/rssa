@@ -570,3 +570,46 @@ async fn stats_reflect_what_the_engine_has_done() {
         "the configured concurrency is reported"
     );
 }
+
+#[tokio::test]
+async fn a_permanently_broken_feed_backs_off_further_than_a_transient_one() {
+    let h = Harness::start().await;
+
+    // Not a feed and never will be: a permanent failure.
+    let permanent = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["jsonapi".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    eventually("the permanent failure to be recorded", || async {
+        h.client
+            .feed(&permanent.id)
+            .await
+            .is_ok_and(|f| f.failure_count >= 1)
+    })
+    .await;
+
+    let feed = h.client.feed(&permanent.id).await.unwrap();
+    assert_eq!(feed.status, SourceStatus::Backoff);
+
+    assert_eq!(feed.failure_count, 1);
+
+    // One failure, but the wait is already long: retrying an unparseable
+    // document a minute later would achieve nothing. A transient failure at the
+    // same count would be back in about a minute.
+    let until = feed
+        .backoff_until
+        .expect("a backed-off feed says when it returns");
+    let wait = until - chrono::Utc::now();
+    assert!(
+        wait > chrono::Duration::minutes(20),
+        "a permanent failure should not be retried within minutes, got {wait}"
+    );
+}
