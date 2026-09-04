@@ -122,12 +122,44 @@ enabled = true
 `rssa-core` is the only crate a plugin needs — no database, no HTTP server, no
 terminal. See [docs/plugins.md](docs/plugins.md) for the whole story.
 
+## Run it in a container
+
+```bash
+docker run -d --name rssa -p 8787:8787 \
+  -e RSSA_SERVER__TOKEN=$(openssl rand -hex 24) \
+  -v rssa-data:/var/lib/rssa \
+  ghcr.io/rangertaha/rssa
+```
+
+The token is not optional: rssa refuses a non-loopback listener without one,
+because the API can create and delete feeds. Point the CLI at it with
+`--server` and `--token`, or `$RSSA_SERVER` and `$RSSA_TOKEN`.
+
 ## Development
 
 ```bash
-cargo test --workspace          # unit + integration, against an in-memory database
+cargo test --workspace          # 207 tests: unit, integration and end-to-end
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+```
+
+The end-to-end suite in
+[`crates/rssa-server/tests/e2e.rs`](crates/rssa-server/tests/e2e.rs) boots a
+real server against an in-memory database, serves real documents from a local
+origin, and drives the whole thing through the real HTTP client — the same path
+`rssa feed create` takes. It covers fetching, deduplication, merging across two
+downloaders, discovery, backoff, search, topics and the API's error messages,
+and runs in under a second.
+
+## Releases
+
+Pushing a `v*` tag builds binaries for Linux, macOS and Windows, attaches them
+to a GitHub Release, publishes a multi-architecture image to
+`ghcr.io/rangertaha/rssa`, and — when a `CARGO_REGISTRY_TOKEN` secret is
+present — publishes the crates to crates.io.
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
 ```
 
 ## Layout

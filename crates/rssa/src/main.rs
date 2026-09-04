@@ -70,6 +70,17 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
             Ok(())
         }
 
+        Command::Health => {
+            if client.healthy().await {
+                println!("ok  {}", client.server());
+                Ok(())
+            } else {
+                // Non-zero exit is the point: this is meant for healthchecks
+                // and shell conditionals, not just for reading.
+                anyhow::bail!("cannot reach the rssa server at {}", client.server())
+            }
+        }
+
         Command::Plugin {
             command: PluginCommand::List,
         } => {

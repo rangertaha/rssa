@@ -1,0 +1,421 @@
+//! Downloader tests against fixture documents, with no network.
+//!
+//! These exercise the real parsers through the real `Downloader` trait, using
+//! the fake HTTP client, so a change to feed parsing is caught here rather than
+//! at the first live fetch.
+
+use rssa_core::model::{Domain, DomainId, MediaKind, Source, SourceId, SourceStatus};
+use rssa_core::plugin::*;
+use rssa_core::registry::Registry;
+use rssa_plugins::http::FakeHttpClient;
+use std::sync::Arc;
+use url::Url;
+
+const RSS: &str = include_str!("fixtures/rss2.xml");
+const ATOM: &str = include_str!("fixtures/atom.xml");
+const JSON_FEED: &str = include_str!("fixtures/jsonfeed.json");
+const INDEX: &str = include_str!("fixtures/index.html");
+
+fn source(url: &str) -> Source {
+    Source {
+        id: SourceId::new("s1"),
+        domain: DomainId::new("d1"),
+        parent: None,
+        url: Url::parse(url).unwrap(),
+        title: None,
+        downloaders: vec![],
+        schedules: vec![],
+        config: Default::default(),
+        enabled: true,
+        status: SourceStatus::Ok,
+        etag: None,
+        last_modified: None,
+        last_run: None,
+        next_run: None,
+        last_error: None,
+        failure_count: 0,
+        backoff_until: None,
+        item_count: 0,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+    }
+}
+
+fn domain() -> Domain {
+    Domain {
+        id: DomainId::new("d1"),
+        host: "example.com".into(),
+        title: None,
+        enabled: true,
+        tags: vec![],
+        created_at: chrono::Utc::now(),
+    }
+}
+
+fn registry() -> Registry {
+    Registry::builder()
+        .downloaders(rssa_plugins::downloaders::builtin())
+        .build()
+        .unwrap()
+}
+
+/// Run a downloader against a canned response.
+async fn fetch(name: &str, http: FakeHttpClient, url: &str, cfg: toml::Value) -> Fetched {
+    try_fetch(name, http, url, cfg)
+        .await
+        .expect("the fetch should succeed")
+}
+
+async fn try_fetch(
+    name: &str,
+    http: FakeHttpClient,
+    url: &str,
+    cfg: toml::Value,
+) -> rssa_core::Result<Fetched> {
+    let downloader = registry().downloader(name, &PluginConfig::new(cfg))?;
+    let ctx = FetchCtx {
+        http: Arc::new(http),
+        run_id: uuid::Uuid::new_v4(),
+        cancel: Default::default(),
+    };
+    let src = source(url);
+    let dom = domain();
+    let target = Target {
+        source: &src,
+        domain: &dom,
+        url: &src.url,
+    };
+    downloader.fetch(&ctx, &target).await
+}
+
+fn empty() -> toml::Value {
+    toml::Value::Table(Default::default())
+}
+
+// ------------------------------------------------------------------ feed
+
+#[tokio::test]
+async fn rss_two_parses_into_items() {
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with(url, RSS, "application/rss+xml");
+    let fetched = fetch("feed", http, url, empty()).await;
+
+    assert_eq!(fetched.items.len(), 2);
+    assert_eq!(fetched.title.as_deref(), Some("Example News"));
+
+    let first = &fetched.items[0];
+    // Entities are decoded by the parser, not left raw.
+    assert_eq!(first.title.as_deref(), Some("Bitcoin & friends surge"));
+    assert_eq!(first.guid.as_deref(), Some("post-1"));
+    assert!(first.url.as_deref().unwrap().contains("/posts/btc"));
+    assert!(first.published.is_some());
+    assert!(first.summary.is_some());
+    assert_eq!(first.categories, vec!["finance", "markets"]);
+
+    // An enclosure becomes typed media.
+    assert_eq!(first.media.len(), 1);
+    assert_eq!(first.media[0].kind, MediaKind::Image);
+    assert_eq!(first.media[0].length, Some(1024));
+}
+
+#[tokio::test]
+async fn a_relative_link_is_resolved_against_the_feed_url() {
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with(url, RSS, "application/rss+xml");
+    let fetched = fetch("feed", http, url, empty()).await;
+
+    let second = &fetched.items[1];
+    assert_eq!(
+        second.url.as_deref(),
+        Some("https://example.com/posts/second")
+    );
+}
+
+#[tokio::test]
+async fn atom_parses_including_its_full_content() {
+    let url = "https://example.com/atom.xml";
+    let http = FakeHttpClient::new().with(url, ATOM, "application/atom+xml");
+    let fetched = fetch("feed", http, url, empty()).await;
+
+    assert_eq!(fetched.items.len(), 1);
+    let entry = &fetched.items[0];
+    assert_eq!(entry.title.as_deref(), Some("Atom entry one"));
+    assert_eq!(entry.author.as_deref(), Some("Grace Hopper"));
+    assert_eq!(entry.summary.as_deref(), Some("A short summary."));
+    assert!(entry.content.as_deref().unwrap().contains("The full body"));
+    assert_eq!(entry.url.as_deref(), Some("https://example.com/atom/1"));
+}
+
+#[tokio::test]
+async fn json_feed_parses() {
+    let url = "https://example.com/feed.json";
+    let http = FakeHttpClient::new().with(url, JSON_FEED, "application/feed+json");
+    let fetched = fetch("feed", http, url, empty()).await;
+
+    assert_eq!(fetched.items.len(), 1);
+    assert_eq!(fetched.items[0].title.as_deref(), Some("JSON Feed entry"));
+    assert_eq!(fetched.items[0].author.as_deref(), Some("Alan Turing"));
+}
+
+#[tokio::test]
+async fn a_not_modified_response_yields_no_items_and_says_so() {
+    // The steady state of a polled feed.
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with_not_modified(url);
+    let fetched = fetch("feed", http, url, empty()).await;
+
+    assert!(fetched.not_modified);
+    assert!(fetched.items.is_empty());
+}
+
+#[tokio::test]
+async fn pointing_the_feed_parser_at_a_page_reports_the_feeds_it_advertises() {
+    // `rssa feed create https://example.com` is the commonest mistake. Rather
+    // than only failing, the downloader points at what the page offers.
+    let url = "https://example.com/";
+    let http = FakeHttpClient::new().with(url, INDEX, "text/html; charset=utf-8");
+    let fetched = fetch("feed", http, url, empty()).await;
+
+    assert!(fetched.items.is_empty());
+    let found: Vec<String> = fetched.discovered.iter().map(|u| u.to_string()).collect();
+    assert!(
+        found.contains(&"https://example.com/feed.xml".to_string()),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&"https://example.com/atom.xml".to_string()),
+        "{found:?}"
+    );
+    // A rel=alternate that is not a feed must not be picked up.
+    assert!(
+        !found.iter().any(|u| u.contains("other-language")),
+        "{found:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_document_that_is_neither_a_feed_nor_html_is_an_error() {
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with(url, "not a feed at all", "text/plain");
+    let err = try_fetch("feed", http, url, empty()).await.unwrap_err();
+    assert!(err.to_string().contains("not a parseable feed"), "{err}");
+}
+
+#[tokio::test]
+async fn max_items_caps_what_one_document_can_contribute() {
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with(url, RSS, "application/rss+xml");
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([(
+        "max_items".to_string(),
+        toml::Value::Integer(1),
+    )]));
+    let fetched = fetch("feed", http, url, cfg).await;
+    assert_eq!(fetched.items.len(), 1);
+}
+
+#[tokio::test]
+async fn max_age_days_drops_entries_older_than_the_cut_off() {
+    // Dated relative to now, so the test does not depend on when it is run.
+    let old = (chrono::Utc::now() - chrono::Duration::days(30)).to_rfc2822();
+    let fresh = chrono::Utc::now().to_rfc2822();
+    let body = format!(
+        r#"<?xml version="1.0"?><rss version="2.0"><channel>
+             <title>Ages</title><link>https://example.com/</link><description>d</description>
+             <item><title>Ancient</title><link>https://example.com/old</link>
+                   <guid>old</guid><pubDate>{old}</pubDate></item>
+             <item><title>Recent</title><link>https://example.com/new</link>
+                   <guid>new</guid><pubDate>{fresh}</pubDate></item>
+           </channel></rss>"#
+    );
+
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with(url, body, "application/rss+xml");
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([(
+        "max_age_days".to_string(),
+        toml::Value::Integer(7),
+    )]));
+
+    let fetched = fetch("feed", http, url, cfg).await;
+    assert_eq!(fetched.items.len(), 1, "only the recent entry survives");
+    assert_eq!(fetched.items[0].title.as_deref(), Some("Recent"));
+}
+
+#[tokio::test]
+async fn max_age_days_of_zero_keeps_everything() {
+    let url = "https://example.com/feed.xml";
+    let http = FakeHttpClient::new().with(url, RSS, "application/rss+xml");
+    let fetched = fetch("feed", http, url, empty()).await;
+    assert_eq!(fetched.items.len(), 2, "0 disables the cut-off");
+}
+
+#[tokio::test]
+async fn the_feed_downloader_recognises_feed_shaped_urls() {
+    let d = registry()
+        .downloader("feed", &PluginConfig::empty())
+        .unwrap();
+    for good in [
+        "https://example.com/feed.xml",
+        "https://example.com/index.rss",
+        "https://example.com/blog/feed",
+        "https://example.com/rss/all.atom",
+    ] {
+        assert!(d.accepts(&Url::parse(good).unwrap(), None), "{good}");
+    }
+    assert!(!d.accepts(&Url::parse("https://example.com/about").unwrap(), None));
+    // Content type alone is enough.
+    assert!(d.accepts(
+        &Url::parse("https://example.com/x").unwrap(),
+        Some("application/rss+xml")
+    ));
+}
+
+// ------------------------------------------------------------------ html
+
+#[tokio::test]
+async fn html_scrapes_articles_and_resolves_their_links() {
+    let url = "https://example.com/";
+    let http = FakeHttpClient::new().with(url, INDEX, "text/html");
+    let fetched = fetch("html", http, url, empty()).await;
+
+    assert_eq!(fetched.items.len(), 2, "the sidebar div is not an article");
+    assert_eq!(
+        fetched.items[0].title.as_deref(),
+        Some("First scraped headline")
+    );
+    assert_eq!(
+        fetched.items[0].url.as_deref(),
+        Some("https://example.com/posts/one")
+    );
+    assert_eq!(
+        fetched.items[1].url.as_deref(),
+        Some("https://example.com/posts/two")
+    );
+    assert!(fetched.items[0]
+        .summary
+        .as_deref()
+        .unwrap()
+        .starts_with("The opening paragraph"));
+    assert_eq!(fetched.title.as_deref(), Some("Example News — home"));
+}
+
+#[tokio::test]
+async fn html_discovers_advertised_feeds_by_default() {
+    let url = "https://example.com/";
+    let http = FakeHttpClient::new().with(url, INDEX, "text/html");
+    let fetched = fetch("html", http, url, empty()).await;
+
+    let found: Vec<String> = fetched.discovered.iter().map(|u| u.to_string()).collect();
+    assert!(
+        found.contains(&"https://example.com/feed.xml".to_string()),
+        "{found:?}"
+    );
+    // Link discovery is off by default: on a real site it is a crawl.
+    assert!(!found.iter().any(|u| u.ends_with("/about")), "{found:?}");
+}
+
+#[tokio::test]
+async fn html_link_discovery_stays_on_the_same_host_when_enabled() {
+    let url = "https://example.com/";
+    let http = FakeHttpClient::new().with(url, INDEX, "text/html");
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([(
+        "discover_links".to_string(),
+        toml::Value::Boolean(true),
+    )]));
+    let fetched = fetch("html", http, url, cfg).await;
+
+    let found: Vec<String> = fetched.discovered.iter().map(|u| u.to_string()).collect();
+    assert!(found.iter().any(|u| u.ends_with("/about")), "{found:?}");
+    assert!(
+        !found.iter().any(|u| u.contains("elsewhere.example.org")),
+        "an off-site link must not be followed: {found:?}"
+    );
+}
+
+#[tokio::test]
+async fn html_selectors_are_configurable_per_source() {
+    let url = "https://example.com/";
+    let http = FakeHttpClient::new().with(url, INDEX, "text/html");
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([(
+        "item_selector".to_string(),
+        toml::Value::String("div.sidebar".into()),
+    )]));
+    let fetched = fetch("html", http, url, cfg).await;
+
+    assert_eq!(
+        fetched.items.len(),
+        1,
+        "the selector chooses what counts as an item"
+    );
+    assert_eq!(fetched.items[0].title.as_deref(), Some("Sidebar heading"));
+    assert!(fetched.items[0]
+        .content
+        .as_deref()
+        .unwrap()
+        .contains("Sidebar junk"));
+}
+
+#[tokio::test]
+async fn a_block_with_neither_a_title_nor_a_link_is_not_an_article() {
+    // Otherwise every wrapper div on the page becomes an empty item.
+    let url = "https://example.com/";
+    let http = FakeHttpClient::new().with(url, INDEX, "text/html");
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([(
+        "item_selector".to_string(),
+        toml::Value::String("div.empty-block".into()),
+    )]));
+    let fetched = fetch("html", http, url, cfg).await;
+    assert!(fetched.items.is_empty());
+}
+
+#[tokio::test]
+async fn an_unparseable_selector_yields_no_items_rather_than_panicking() {
+    let url = "https://example.com/";
+    let http = FakeHttpClient::new().with(url, INDEX, "text/html");
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([(
+        "item_selector".to_string(),
+        toml::Value::String(">>> not a selector".into()),
+    )]));
+    let fetched = fetch("html", http, url, cfg).await;
+    assert!(fetched.items.is_empty());
+}
+
+// --------------------------------------------------------------- jsonapi
+
+#[tokio::test]
+async fn jsonapi_reads_a_mapped_payload_over_http() {
+    let url = "https://api.example.com/news";
+    let body = r#"{"articles":[
+        {"id":"1","title":"Mapped","url":"https://example.com/1","publishedAt":"2026-09-04T09:00:00Z"}
+    ]}"#;
+    let http = FakeHttpClient::new().with(url, body, "application/json");
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([(
+        "items_path".to_string(),
+        toml::Value::String("articles".into()),
+    )]));
+    let fetched = fetch("jsonapi", http, url, cfg).await;
+
+    assert_eq!(fetched.items.len(), 1);
+    assert_eq!(fetched.items[0].title.as_deref(), Some("Mapped"));
+    assert!(fetched.items[0].published.is_some());
+}
+
+#[tokio::test]
+async fn jsonapi_reports_invalid_json_clearly() {
+    let url = "https://api.example.com/news";
+    let http = FakeHttpClient::new().with(url, "{ not json", "application/json");
+    let err = try_fetch("jsonapi", http, url, empty()).await.unwrap_err();
+    assert!(err.to_string().contains("invalid JSON"), "{err}");
+}
+
+// ------------------------------------------------------------- transport
+
+#[tokio::test]
+async fn a_url_with_no_canned_response_is_a_plugin_error() {
+    let http = FakeHttpClient::new();
+    let err = try_fetch("feed", http, "https://example.com/missing.xml", empty())
+        .await
+        .unwrap_err();
+    // Not transient: a fake client failing to find a route is a test mistake,
+    // not a network blip.
+    assert!(!err.is_transient(), "{err}");
+}

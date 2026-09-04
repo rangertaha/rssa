@@ -1,0 +1,159 @@
+//! End-to-end harness: a real server, a real origin to fetch from, and the
+//! real client — all on ephemeral ports, all in one process.
+
+use axum::routing::get;
+use axum::Router;
+use rssa_client::Client;
+use rssa_core::config::Config;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+/// A local origin serving fixture documents, standing in for a publisher.
+pub struct Origin {
+    pub addr: SocketAddr,
+    hits: Arc<AtomicUsize>,
+    _shutdown: tokio::sync::oneshot::Sender<()>,
+}
+
+impl Origin {
+    pub async fn start() -> Origin {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let counter = hits.clone();
+
+        let feed = include_str!("../fixtures/feed.xml");
+        let index = include_str!("../fixtures/index.html");
+
+        let app =
+            Router::new()
+                .route(
+                    "/feed.xml",
+                    get(move || {
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        async move {
+                            (
+                                [(axum::http::header::CONTENT_TYPE, "application/rss+xml")],
+                                feed,
+                            )
+                        }
+                    }),
+                )
+                .route(
+                    "/",
+                    get(move || async move {
+                        ([(axum::http::header::CONTENT_TYPE, "text/html")], index)
+                    }),
+                )
+                // A URL that always fails, for exercising the failure path.
+                .route(
+                    "/broken",
+                    get(|| async { (axum::http::StatusCode::INTERNAL_SERVER_ERROR, "boom") }),
+                );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+
+        tokio::spawn(async move {
+            axum::serve(listener, app)
+                .with_graceful_shutdown(async {
+                    let _ = rx.await;
+                })
+                .await
+                .ok();
+        });
+
+        Origin {
+            addr,
+            hits,
+            _shutdown: tx,
+        }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+
+    /// How many times the feed has actually been fetched.
+    pub fn feed_hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+}
+
+/// A running rssa server on an ephemeral port, backed by an in-memory database.
+pub struct Harness {
+    pub client: Client,
+    pub origin: Origin,
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+impl Harness {
+    pub async fn start() -> Harness {
+        let origin = Origin::start().await;
+
+        let mut config = Config::default();
+        config.server.listen = "127.0.0.1:0".into();
+        config.database.url = "memory".into();
+        // Deterministic: no jitter, and nothing fires on its own during a test —
+        // every fetch here is triggered explicitly.
+        config.scheduler.jitter = Duration::ZERO;
+        config.scheduler.max_concurrent = 4;
+        config.scheduler.catch_up_on_start = false;
+        config.validate().expect("the test config must be valid");
+
+        let data_dir = std::env::temp_dir();
+        let server = rssa_server::Server::bind(config, &data_dir)
+            .await
+            .expect("the test server must bind");
+        let addr = server.local_addr().unwrap();
+        let cancel = server.engine.cancel_token();
+
+        tokio::spawn(async move {
+            server.serve(std::future::pending::<()>()).await.ok();
+        });
+
+        let client = Client::new(&format!("http://{addr}"), None).unwrap();
+
+        // Wait for the socket to answer rather than sleeping a fixed amount.
+        for _ in 0..100 {
+            if client.healthy().await {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(client.healthy().await, "the server did not come up");
+
+        Harness {
+            client,
+            origin,
+            cancel,
+        }
+    }
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// Poll until `check` passes, or fail naming what was expected.
+///
+/// The engine is asynchronous, so a test cannot assert immediately after asking
+/// for a fetch. Waiting for the outcome rather than sleeping a guessed amount
+/// keeps these tests both fast and reliable.
+pub async fn eventually<F, Fut>(what: &str, mut check: F)
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        if check().await {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for: {what}");
+}

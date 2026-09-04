@@ -1,0 +1,572 @@
+//! End-to-end tests.
+//!
+//! Each of these boots a real rssa server against an in-memory database, serves
+//! real documents from a local origin, and drives everything through the real
+//! HTTP client — the same path `rssa feed create` takes. Nothing is stubbed
+//! except the clock-independent choice of when a fetch happens.
+
+mod harness;
+
+use harness::{eventually, Harness};
+use rssa_client::{CreateFeed, ItemQuery, UpdateFeed};
+use rssa_core::model::SourceStatus;
+
+/// Track a feed and wait until its items have landed.
+async fn tracked_feed(h: &Harness) -> rssa_client::Feed {
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .expect("the feed should be created");
+
+    eventually("the feed's items to be stored", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| f.item_count == 2)
+    })
+    .await;
+
+    h.client.feed(&feed.id).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_feed_is_fetched_and_its_items_stored() {
+    let h = Harness::start().await;
+    let feed = tracked_feed(&h).await;
+
+    assert_eq!(feed.status, SourceStatus::Ok);
+    assert_eq!(feed.item_count, 2);
+    assert!(feed.last_run.is_some());
+    assert!(
+        feed.next_run.is_some(),
+        "the scheduler records when it will run next"
+    );
+    assert!(feed.last_error.is_none());
+
+    let items = h.client.items(&ItemQuery::default()).await.unwrap();
+    assert_eq!(items.len(), 2);
+
+    let btc = items
+        .iter()
+        .find(|i| i.title.contains("Bitcoin"))
+        .expect("the first item");
+    // The pipeline ran: the tracking parameter is gone, provenance is recorded,
+    // and a fingerprint was computed.
+    assert!(
+        !btc.url.contains("utm_source"),
+        "normalize should strip tracking: {}",
+        btc.url
+    );
+    assert_eq!(btc.provenance, vec!["feed"]);
+    assert!(!btc.fingerprint.is_empty());
+}
+
+#[tokio::test]
+async fn several_schedules_are_stored_against_one_feed() {
+    let h = Harness::start().await;
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into(), "@daily".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // The README's `-s '@hourly' -s '@daily'`.
+    assert_eq!(feed.schedules, vec!["@hourly", "@daily"]);
+}
+
+#[tokio::test]
+async fn refetching_an_unchanged_feed_stores_nothing_new() {
+    let h = Harness::start().await;
+    let feed = tracked_feed(&h).await;
+    let hits_before = h.origin.feed_hits();
+
+    h.client.fetch_feed(&feed.id).await.unwrap();
+
+    eventually("the second fetch to reach the origin", || async {
+        h.origin.feed_hits() > hits_before
+    })
+    .await;
+
+    // Give the run time to complete, then assert nothing was added.
+    eventually("the second run to finish", || async {
+        h.client
+            .feed_runs(&feed.id, 5)
+            .await
+            .is_ok_and(|runs| runs.len() >= 2 && runs.iter().all(|r| r.finished_at.is_some()))
+    })
+    .await;
+
+    let after = h.client.feed(&feed.id).await.unwrap();
+    assert_eq!(
+        after.item_count, 2,
+        "every item on the second poll is a duplicate"
+    );
+    assert_eq!(
+        h.client.items(&ItemQuery::default()).await.unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn every_run_is_recorded_and_closed() {
+    let h = Harness::start().await;
+    let feed = tracked_feed(&h).await;
+
+    let runs = h.client.feed_runs(&feed.id, 10).await.unwrap();
+    assert!(!runs.is_empty(), "the fetch should be recorded");
+
+    let run = &runs[0];
+    assert!(run.finished_at.is_some(), "a run must not be left open");
+    assert_eq!(run.items_found, 2);
+    assert_eq!(run.items_new, 2);
+    assert!(run.error.is_none());
+}
+
+#[tokio::test]
+async fn a_failing_feed_is_marked_and_backed_off() {
+    let h = Harness::start().await;
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/broken"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    eventually("the failure to be recorded", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
+    })
+    .await;
+
+    let failed = h.client.feed(&feed.id).await.unwrap();
+    assert!(failed.failure_count >= 1);
+    assert!(
+        failed.last_error.is_some(),
+        "the reason should be kept for the user"
+    );
+    assert_eq!(failed.item_count, 0);
+
+    // A failure must not stop the run being recorded.
+    let runs = h.client.feed_runs(&feed.id, 5).await.unwrap();
+    assert!(runs.iter().any(|r| r.error.is_some()));
+}
+
+#[tokio::test]
+async fn scanning_a_domain_discovers_the_feeds_it_advertises() {
+    let h = Harness::start().await;
+
+    h.client
+        .scan(&h.origin.url("/"), &["@hourly".to_string()])
+        .await
+        .unwrap();
+
+    // The page is fetched with the html downloader, which reports the feeds in
+    // its <link rel="alternate"> tags; those become child sources.
+    eventually("the advertised feed to be registered", || async {
+        h.client
+            .feeds()
+            .await
+            .is_ok_and(|feeds| feeds.iter().any(|f| f.url.ends_with("/feed.xml")))
+    })
+    .await;
+
+    let feeds = h.client.feeds().await.unwrap();
+    let discovered = feeds.iter().find(|f| f.url.ends_with("/feed.xml")).unwrap();
+
+    assert!(
+        discovered.parent.is_some(),
+        "a discovered URI hangs off the page it was found on"
+    );
+    assert_eq!(
+        discovered.schedules,
+        vec!["@hourly"],
+        "and inherits its parent's schedule"
+    );
+}
+
+#[tokio::test]
+async fn one_uri_fetched_by_two_downloaders_merges_into_one_item_set() {
+    let h = Harness::start().await;
+
+    // The fan-out from the architecture diagram: both downloaders see the same
+    // page, and their results converge before anything downstream.
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into(), "html".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    eventually("the merged run to finish", || async {
+        h.client
+            .feed_runs(&feed.id, 5)
+            .await
+            .is_ok_and(|runs| runs.iter().any(|r| r.finished_at.is_some()))
+    })
+    .await;
+
+    let run = h.client.feed_runs(&feed.id, 5).await.unwrap().remove(0);
+    // The feed parser finds no entries on an HTML page and the scraper finds
+    // two, so the merge must have waited for both and emitted the scraper's.
+    assert_eq!(run.items_found, 2, "the merge waits for every downloader");
+
+    let after = h.client.feed(&feed.id).await.unwrap();
+    assert_eq!(
+        after.status,
+        SourceStatus::Ok,
+        "one silent downloader is not a failure"
+    );
+}
+
+#[tokio::test]
+async fn search_finds_items_and_topics_narrow_it() {
+    let h = Harness::start().await;
+    tracked_feed(&h).await;
+
+    let hits = h.client.search("bitcoin", None, 10).await.unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(hits[0].item.title.contains("Bitcoin"));
+
+    // A topic created after the fact tags nothing until applied.
+    h.client.create_topic("crypto", vec![]).await.unwrap();
+    assert!(h
+        .client
+        .search("bitcoin", Some("crypto"), 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    // An unknown topic is an error, not a silently unfiltered search.
+    let err = h
+        .client
+        .search("bitcoin", Some("nonexistent"), 10)
+        .await
+        .unwrap_err();
+    assert!(err.is_not_found(), "{err}");
+}
+
+#[tokio::test]
+async fn topic_apply_tags_items_already_stored() {
+    let h = Harness::start().await;
+    tracked_feed(&h).await;
+
+    h.client
+        .create_topic(
+            "crypto",
+            vec![rssa_core::model::TopicRule {
+                field: rssa_core::model::TopicField::Any,
+                kind: rssa_core::model::TopicRuleKind::Contains,
+                pattern: "bitcoin".into(),
+            }],
+        )
+        .await
+        .unwrap();
+
+    // Nothing is tagged yet — rules apply at ingest.
+    assert!(h
+        .client
+        .search("bitcoin", Some("crypto"), 10)
+        .await
+        .unwrap()
+        .is_empty());
+
+    let report = h.client.retag(&[]).await.unwrap();
+    assert_eq!(report.scanned, 2);
+    assert_eq!(report.tagged, 1);
+
+    let hits = h
+        .client
+        .search("bitcoin", Some("crypto"), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1, "the stored item is now tagged");
+
+    // Running it again changes nothing.
+    let again = h.client.retag(&[]).await.unwrap();
+    assert_eq!(again.tagged, 0, "applying twice must be idempotent");
+}
+
+#[tokio::test]
+async fn topics_can_be_renamed_without_losing_their_items() {
+    let h = Harness::start().await;
+    tracked_feed(&h).await;
+
+    h.client
+        .create_topic(
+            "crypto",
+            vec![rssa_core::model::TopicRule {
+                field: rssa_core::model::TopicField::Any,
+                kind: rssa_core::model::TopicRuleKind::Contains,
+                pattern: "bitcoin".into(),
+            }],
+        )
+        .await
+        .unwrap();
+    h.client.retag(&[]).await.unwrap();
+
+    h.client
+        .rename_topic("crypto", "digital-assets")
+        .await
+        .unwrap();
+
+    // The rename keeps the topic's id, so the tagged item follows it.
+    let hits = h
+        .client
+        .search("bitcoin", Some("digital-assets"), 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert!(h
+        .client
+        .search("bitcoin", Some("crypto"), 10)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn a_feed_can_be_disabled_and_re_enabled() {
+    let h = Harness::start().await;
+    let feed = tracked_feed(&h).await;
+
+    let disabled = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(!disabled.enabled);
+
+    let enabled = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(enabled.enabled);
+}
+
+#[tokio::test]
+async fn updating_schedules_replaces_the_whole_set() {
+    let h = Harness::start().await;
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into(), "@daily".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let updated = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                schedules: Some(vec!["@every 5m".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    // `feed update <url> -s '@every 5m'` means "this feed is now every 5m".
+    assert_eq!(updated.schedules, vec!["@every 5m"]);
+    assert_eq!(
+        updated.downloaders, feed.downloaders,
+        "untouched fields survive"
+    );
+}
+
+#[tokio::test]
+async fn a_feed_is_addressable_by_its_url() {
+    let h = Harness::start().await;
+    let feed = tracked_feed(&h).await;
+    let url = h.origin.url("/feed.xml");
+
+    // This is what makes `rssa feed remove http://example.com/feed` work.
+    let by_url = h.client.feed(&url).await.unwrap();
+    assert_eq!(by_url.id, feed.id);
+
+    h.client.remove_feed(&url).await.unwrap();
+    assert!(h.client.feed(&url).await.is_err());
+
+    // Its items go with it.
+    assert!(h
+        .client
+        .items(&ItemQuery::default())
+        .await
+        .unwrap()
+        .is_empty());
+}
+
+#[tokio::test]
+async fn tracking_the_same_url_twice_is_refused_with_a_useful_message() {
+    let h = Harness::start().await;
+    tracked_feed(&h).await;
+
+    let err = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+
+    assert!(err.to_string().contains("already tracked"), "{err}");
+}
+
+#[tokio::test]
+async fn a_bad_schedule_is_rejected_when_it_is_typed_not_silently_later() {
+    let h = Harness::start().await;
+
+    let err = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@fortnightly".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        err.to_string().contains("fortnightly"),
+        "the message should name the input: {err}"
+    );
+    assert!(
+        h.client.feeds().await.unwrap().is_empty(),
+        "nothing should have been created"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_downloader_is_rejected_and_lists_what_is_available() {
+    let h = Harness::start().await;
+
+    let err = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            downloaders: vec!["telepathy".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap_err();
+
+    assert!(err.to_string().contains("telepathy"), "{err}");
+    assert!(
+        err.to_string().contains("feed"),
+        "it should list the real ones: {err}"
+    );
+}
+
+#[tokio::test]
+async fn items_can_be_marked_read_and_starred_independently() {
+    let h = Harness::start().await;
+    tracked_feed(&h).await;
+
+    let items = h.client.items(&ItemQuery::default()).await.unwrap();
+    let id = items[0].id.as_ref().unwrap().as_str().to_string();
+
+    let read = h
+        .client
+        .set_item_flags(&id, Some(true), None)
+        .await
+        .unwrap();
+    assert!(read.read && !read.starred);
+
+    let starred = h
+        .client
+        .set_item_flags(&id, None, Some(true))
+        .await
+        .unwrap();
+    assert!(
+        starred.read && starred.starred,
+        "setting one must not clear the other"
+    );
+
+    let unread_only = h
+        .client
+        .items(&ItemQuery {
+            unread: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(unread_only.len(), 1, "the read item is filtered out");
+}
+
+#[tokio::test]
+async fn the_registry_is_introspectable_over_the_api() {
+    let h = Harness::start().await;
+    let plugins = h.client.plugins().await.unwrap();
+
+    for expected in [
+        "feed",
+        "html",
+        "jsonapi",
+        "normalize",
+        "dedupe",
+        "surrealdb",
+    ] {
+        assert!(
+            plugins.iter().any(|p| p.name == expected),
+            "missing `{expected}`"
+        );
+    }
+    // The config decides what is on, and that is reported too.
+    let surreal = plugins.iter().find(|p| p.name == "surrealdb").unwrap();
+    assert!(surreal.enabled);
+    let jsonapi = plugins.iter().find(|p| p.name == "jsonapi").unwrap();
+    assert!(!jsonapi.enabled, "jsonapi is off by default");
+}
+
+#[tokio::test]
+async fn stats_reflect_what_the_engine_has_done() {
+    let h = Harness::start().await;
+    tracked_feed(&h).await;
+
+    let stats = h.client.stats().await.unwrap();
+    assert_eq!(stats.sources_total, 1);
+    assert_eq!(stats.items_total, 2);
+    assert_eq!(stats.sources_failing, 0);
+    assert_eq!(
+        stats.fetches_limit, 4,
+        "the configured concurrency is reported"
+    );
+}

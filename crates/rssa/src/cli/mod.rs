@@ -84,6 +84,12 @@ pub enum Command {
         limit: usize,
     },
 
+    /// Check that the server is up. Exits non-zero if it is not.
+    ///
+    /// Hits the unauthenticated health endpoint, so it needs no token — which
+    /// is what makes it usable as a container healthcheck.
+    Health,
+
     /// List the plugins this build has installed.
     Plugin {
         #[command(subcommand)]
@@ -150,6 +156,7 @@ mod tests {
             &["rssa", "topic", "apply", "sports", "politics"],
             &["rssa", "search", "btc news"],
             &["rssa", "search", "btc", "--topic", "sports politics"],
+            &["rssa", "health"],
         ];
 
         for argv in documented {

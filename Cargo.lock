@@ -4461,6 +4461,7 @@ dependencies = [
  "chrono",
  "futures",
  "humantime",
+ "rssa-client",
  "rssa-core",
  "rssa-plugins",
  "rssa-store",
