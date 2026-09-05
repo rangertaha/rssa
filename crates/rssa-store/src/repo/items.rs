@@ -325,27 +325,65 @@ impl<'a> Items<'a> {
 
     /// Remove items older than a cutoff, for retention policies.
     ///
-    /// Returns how many rows this delete removed. The count comes from the
-    /// delete itself — `RETURN BEFORE` hands back the rows it took — rather
-    /// than from the difference between two whole-table counts. The retention
-    /// sweep shares a process with the ingest pipeline, so rows land while it
-    /// runs: a sweep that deleted forty rows while the pipeline stored
-    /// forty-five used to report zero, and the caller, matching on `Ok(0)`,
-    /// logged nothing at all.
+    /// Deletes in bounded batches rather than one statement.
     ///
-    /// `RETURN BEFORE` materializes the deleted rows, which is why the sweep
-    /// is scheduled on a long interval rather than run against a backlog of
-    /// millions in one go.
+    /// A single `DELETE ... RETURN BEFORE` returns the full before-image of
+    /// every matched row — titles, summaries, whole article bodies from the
+    /// `extract` stage — just to count them. That is fine on a routine sweep of
+    /// a few hundred rows and fatal on the first one: someone who runs with
+    /// retention off for a year and then enables it matches millions of rows at
+    /// once, and the daemon allocates gigabytes to produce a single number. The
+    /// sweep interval does not help; it spaces sweeps out, it never bounds one.
+    ///
+    /// Batching bounds the memory instead, and returns only ids.
     pub async fn prune_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<u64> {
-        let mut res = self
-            .store
-            .db()
-            .query("DELETE item WHERE fetched_at < $cutoff AND starred = false RETURN BEFORE")
-            .bind(("cutoff", Datetime::from(cutoff)))
-            .await
-            .map_err(|e| db_err("pruning items", e))?;
-        let deleted: Vec<Value> = res.take(0).map_err(|e| db_err("pruning items", e))?;
-        Ok(deleted.len() as u64)
+        /// Rows per statement. Large enough that a routine sweep is one round
+        /// trip, small enough that a huge backlog is many cheap ones.
+        const BATCH: usize = 1_000;
+
+        let mut removed = 0u64;
+
+        loop {
+            let mut res = self
+                .store
+                .db()
+                .query(
+                    "SELECT VALUE id FROM item
+                     WHERE fetched_at < $cutoff AND starred = false
+                     LIMIT $limit",
+                )
+                .bind(("cutoff", Datetime::from(cutoff)))
+                .bind(("limit", BATCH as i64))
+                .await
+                .map_err(|e| db_err("finding items to prune", e))?;
+
+            let ids: Vec<RecordId> = res
+                .take(0)
+                .map_err(|e| db_err("finding items to prune", e))?;
+
+            if ids.is_empty() {
+                break;
+            }
+
+            let found = ids.len();
+            self.store
+                .db()
+                .query("DELETE item WHERE id IN $ids")
+                .bind(("ids", ids))
+                .await
+                .map_err(|e| db_err("pruning items", e))?
+                .check()
+                .map_err(|e| db_err("pruning items", e))?;
+
+            removed += found as u64;
+
+            // A short final batch means there was nothing more to match.
+            if found < BATCH {
+                break;
+            }
+        }
+
+        Ok(removed)
     }
 }
 
