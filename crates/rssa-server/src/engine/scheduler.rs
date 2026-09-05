@@ -163,7 +163,7 @@ impl Planner {
     ///
     /// Returns which timers fired, not what to do about them. Whether a source
     /// is actually fetched depends on its current `enabled`/`backoff_until`,
-    /// which the caller reads from the store — see [`Tracked`] for why this
+    /// which the caller reads from the store — see `Tracked` for why this
     /// type refuses to remember them.
     pub fn take_due(&mut self, now: DateTime<Utc>) -> Vec<Due> {
         let mut due = Vec::new();

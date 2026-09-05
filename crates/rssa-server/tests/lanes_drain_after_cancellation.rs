@@ -1,0 +1,212 @@
+//! The lanes after the scheduler must not stop on the cancellation token.
+//!
+//! Shutdown is a cascade of channel closures, not a broadcast: the downloader
+//! lane aborts its in-flight fetches when the token fires and *then* reports
+//! them, so merge emits its last batches microseconds after cancellation. A
+//! lane that leaves on the token has already dropped its receiver by then.
+//!
+//! Both `pipeline::run` and `export::run` used to do exactly that, behind a
+//! `try_recv` drain that looks like it prevents this and does not — `try_recv`
+//! sees only what is already buffered. The cost was the whole last batch of
+//! every shutdown: items discarded, and no `RunFinished` published, so the run
+//! row stayed `running` forever.
+//!
+//! These tests drive each lane directly, because at the engine level the window
+//! is a genuine race and a test that only sometimes reproduces a bug is not a
+//! regression test. Here the ordering is exact: cancel first, send afterwards.
+
+use rssa_core::bus::{Event, EventBus};
+use rssa_core::model::{DomainId, Item, SourceId};
+use rssa_core::plugin::{Batch, HttpClientRef};
+use rssa_server::engine::{export, pipeline};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::sync::{mpsc, RwLock};
+use tokio_util::sync::CancellationToken;
+
+fn an_item(source: &SourceId) -> Item {
+    Item {
+        id: None,
+        source: source.clone(),
+        domain: DomainId::new("example.com"),
+        url: "https://example.com/a".into(),
+        guid: None,
+        fingerprint: "fingerprint-a".into(),
+        title: "A".into(),
+        summary: None,
+        content: None,
+        author: None,
+        lang: None,
+        published_at: None,
+        fetched_at: chrono::Utc::now(),
+        categories: Vec::new(),
+        topics: Vec::new(),
+        media: Vec::new(),
+        provenance: vec!["feed".into()],
+        read: false,
+        starred: false,
+        extra: Default::default(),
+    }
+}
+
+fn a_batch() -> (uuid::Uuid, Batch) {
+    let run_id = uuid::Uuid::new_v4();
+    let source = SourceId::new("source-under-test");
+    let batch = Batch::new(run_id, source.clone(), vec![an_item(&source)]);
+    (run_id, batch)
+}
+
+fn a_pipeline() -> Arc<pipeline::Pipeline> {
+    let http: HttpClientRef = Arc::new(
+        rssa_plugins::http::ReqwestClient::new(&rssa_core::config::HttpConfig::default()).unwrap(),
+    );
+    // No stages: this is about the lane's loop, not about what runs inside it.
+    Arc::new(pipeline::Pipeline::new(
+        Vec::new(),
+        http,
+        Arc::new(RwLock::new(Arc::new(Vec::new()))),
+    ))
+}
+
+#[tokio::test]
+async fn the_pipeline_lane_still_takes_a_batch_that_arrives_after_cancellation() {
+    let (input_tx, input_rx) = mpsc::channel(8);
+    let (exported_tx, mut exported_rx) = mpsc::channel(8);
+    let events = EventBus::new(64);
+    let cancel = CancellationToken::new();
+
+    let lane = tokio::spawn(pipeline::run(
+        a_pipeline(),
+        input_rx,
+        exported_tx,
+        events.clone(),
+        cancel.clone(),
+    ));
+
+    // Shutdown begins...
+    cancel.cancel();
+    tokio::task::yield_now().await;
+
+    // ...and only then does merge finish an in-flight fetch and emit.
+    let (run_id, batch) = a_batch();
+    input_tx.send(batch).await.expect(
+        "the lane must still be listening after cancellation: its input \
+                 is what tells it to stop, and merge has not dropped it yet",
+    );
+
+    let forwarded = tokio::time::timeout(Duration::from_secs(5), exported_rx.recv())
+        .await
+        .expect("the batch must be forwarded, not discarded")
+        .expect("the export lane's input must still be open");
+    assert_eq!(forwarded.run_id, run_id);
+    assert_eq!(forwarded.items.len(), 1);
+
+    // Closing the input is the only thing that stops the lane.
+    drop(input_tx);
+    tokio::time::timeout(Duration::from_secs(5), lane)
+        .await
+        .expect("the lane must return once its input closes")
+        .unwrap();
+}
+
+/// A cancelled stage chain must not return a half-processed batch.
+///
+/// `Pipeline::process` used to `break` out of the chain when its token fired
+/// and return the batch as if it were finished. The items had no fingerprint,
+/// the unique index rejected them, and the run was recorded as `Failed` — so a
+/// shutdown walked a perfectly healthy source up its backoff curve for a fault
+/// that was entirely ours.
+#[tokio::test]
+async fn a_cancelled_stage_chain_is_an_error_rather_than_a_half_processed_batch() {
+    struct NeverReached;
+
+    #[async_trait::async_trait]
+    impl rssa_core::plugin::Stage for NeverReached {
+        fn meta(&self) -> &'static rssa_core::plugin::PluginMeta {
+            static META: rssa_core::plugin::PluginMeta = rssa_core::plugin::PluginMeta {
+                name: "never-reached",
+                kind: rssa_core::plugin::PluginKind::Stage,
+                version: "0",
+                description: "a stage the cancelled chain must not run",
+            };
+            &META
+        }
+
+        async fn process(
+            &self,
+            _ctx: &rssa_core::plugin::PipeCtx,
+            _batch: Batch,
+        ) -> rssa_core::Result<Batch> {
+            panic!("a cancelled chain must not run its stages");
+        }
+    }
+
+    let http: HttpClientRef = Arc::new(
+        rssa_plugins::http::ReqwestClient::new(&rssa_core::config::HttpConfig::default()).unwrap(),
+    );
+    let pipeline = pipeline::Pipeline::new(
+        vec![Arc::new(NeverReached)],
+        http,
+        Arc::new(RwLock::new(Arc::new(Vec::new()))),
+    );
+
+    let spent = CancellationToken::new();
+    spent.cancel();
+
+    let err = pipeline
+        .process(a_batch().1, spent)
+        .await
+        .expect_err("an unfinished chain is an error, not a batch");
+    assert!(
+        err.is_cancelled(),
+        "it must be reported as cancelled, so the run is Skipped rather than \
+         Failed and the source keeps its clean record: {err}"
+    );
+}
+
+#[tokio::test]
+async fn the_export_lane_still_takes_a_batch_that_arrives_after_cancellation() {
+    let store = rssa_store::Store::connect("memory", &rssa_core::config::DatabaseConfig::default())
+        .await
+        .unwrap();
+
+    let (input_tx, input_rx) = mpsc::channel(8);
+    let events = EventBus::new(64);
+    let mut seen = events.subscribe();
+
+    let lane = tokio::spawn(export::run(
+        Arc::new(Vec::new()),
+        input_rx,
+        events.clone(),
+        store,
+    ));
+
+    // This lane no longer takes a token at all, so "refuses work after
+    // cancellation" is now unexpressible rather than merely untrue — the
+    // signature is the guarantee. What is left to check is the other half of
+    // the contract, and the half that was actually lost: every batch that
+    // reaches this lane closes its run, and the lane leaves when, and only
+    // when, its input closes.
+    let (run_id, batch) = a_batch();
+    input_tx
+        .send(batch)
+        .await
+        .expect("the lane must be listening");
+
+    let finished = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::RunFinished { run_id, .. }) = seen.recv().await {
+                return run_id;
+            }
+        }
+    })
+    .await
+    .expect("every batch reaching the export lane must close its run");
+    assert_eq!(finished, run_id);
+
+    drop(input_tx);
+    tokio::time::timeout(Duration::from_secs(5), lane)
+        .await
+        .expect("the lane must return once its input closes")
+        .unwrap();
+}

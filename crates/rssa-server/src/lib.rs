@@ -39,7 +39,7 @@ impl Server {
     /// Open the database, build the registry, start the engine, and bind the
     /// API socket — but do not serve yet.
     ///
-    /// Binding here rather than in [`serve`] means a port clash is reported
+    /// Binding here rather than in [`Server::serve`] means a port clash is reported
     /// before the engine starts fetching.
     pub async fn bind(config: Config, data_dir: &Path) -> Result<Self> {
         let config = Arc::new(config);

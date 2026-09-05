@@ -53,29 +53,67 @@ Both permits are held for the whole fetch, and each downloader runs under
 
 ## Shutdown
 
-**Only the scheduler watches the cancellation token.** Every lane after it lives
-exactly as long as its input — `merge::run` does not even take a token. That is
-not an incidental detail: two earlier attempts had the lanes leave on the token
-instead, and both lost work. The download lane deliberately waits for its
-in-flight fetches before returning, so a fetch outstanding at SIGTERM reports
-*after* cancellation; a merge task that had already left on the token dropped
-that result, and the run row stayed `running` forever.
+**Two things watch the cancellation token, and both of them are things that
+*start* work.** The scheduler stops emitting jobs; the downloader lane stops
+accepting them and abandons the fetches already in flight. Everything after
+those two lives exactly as long as its input — `merge::run` and `export::run` do
+not even take a token — because shutdown is a cascade of channel closures, not a
+broadcast.
 
-On SIGINT or SIGTERM:
+That is not an incidental detail. Three separate attempts had a later lane leave
+on the token instead, and every one of them lost work:
+
+- A merge task that left on the token dropped the results of fetches that were
+  still being reported, and the run row stayed `running` forever.
+- The pipeline and exporter lanes then did the same thing behind a `try_recv`
+  drain, which looks like it prevents exactly that and does not: `try_recv` sees
+  only what is *already buffered*, and the downloader lane reports its abandoned
+  fetches microseconds **after** cancellation. The last batch of every shutdown
+  was discarded, with no `RunFinished`.
+
+The rule and its history are written down at
+[`engine::lane`](../crates/rssa-server/src/engine/lane.rs), next to the helper
+that makes following it practical, because it has been got wrong more than once.
+
+### Bounding the work without stopping the lane
+
+Shutdown still cannot take forever — the `extract` stage makes a network call
+per item. So the bound is on the *work*, not on the loop: `lane::drain_budget`
+hands the pipeline a token that stays live until shutdown begins and for three
+seconds after it. The stages watch that; the receive loop watches nothing.
+
+A chain that runs out of budget returns an **error**, not the half-processed
+batch it happens to be holding. Returning the batch is what an earlier version
+did, and those items had no fingerprint, so the unique index rejected them and
+the source was penalised with backoff for a shutdown that was ours. The run is
+recorded as `Skipped`, which the bookkeeper leaves out of the failure count.
+
+### The order
 
 1. The API stops accepting connections, and the SSE streams end.
-2. The token is cancelled. The scheduler stops emitting jobs and returns.
-3. Returning drops its sender, which closes the downloader lane's input. That
-   closure cascades: each lane finishes what it holds, returns, and closes the
-   next one's input in turn. Work already in flight is finished, not discarded.
+2. The token is cancelled. The scheduler stops emitting jobs and returns; the
+   downloader lane stops accepting them, abandons its in-flight fetches and
+   waits for each to report. An abandoned fetch reports `Error::Cancelled`,
+   which is deliberately **not** a failure: counting it as one gave every feed
+   mid-fetch at restart a failure and a backoff, so a restart loop walked
+   healthy sources up the curve.
+3. Returning drops the scheduler's sender, which closes the downloader lane's
+   input. That closure cascades: each lane finishes what it holds, returns, and
+   closes the next one's input in turn. Work already in flight is finished, not
+   discarded.
 4. Every exporter's `flush()` is called on the way out, so a buffering exporter
    writes out.
 5. If the lanes have not finished within ten seconds, the engine says so and
-   moves on.
+   moves on. The three-second stage budget sits comfortably inside that, so a
+   lane that spends all of it still returns on its own.
 6. **Only then** is the bookkeeper released, via a separate `lanes_done` signal,
    and given five seconds more. It has to outlive the lanes it records for,
    because they publish run completions as they drain — stopping it alongside
    them dropped exactly the records the drain existed to write.
+
+The periodic watchers — retention and the metrics sampler — do watch the token,
+like the scheduler: they too are timers that start work rather than lanes that
+carry it.
 
 ## Next
 

@@ -14,7 +14,6 @@ use rssa_core::model::RunStatus;
 use rssa_core::plugin::{Batch, Exporter};
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tokio_util::sync::CancellationToken;
 
 /// One configured exporter and the name it was registered under.
 pub struct Named {
@@ -24,33 +23,18 @@ pub struct Named {
     pub is_primary: bool,
 }
 
-/// Run the exporter lane until its input closes or it is cancelled.
+/// Run the exporter lane until its input closes.
+///
+/// No cancellation token: exporting a batch already fetched, merged and
+/// pipelined is work we always want finished, and the lane's exit is its input
+/// closing. See [`super::lane`] for what the token arm here used to lose.
 pub async fn run(
     exporters: Arc<Vec<Named>>,
     mut input: mpsc::Receiver<Batch>,
     events: EventBus,
     store: rssa_store::Store,
-    cancel: CancellationToken,
 ) {
-    loop {
-        // recv first, so a batch already exported-bound is not thrown away by
-        // a shutdown that arrived a microsecond later. Items that reached this
-        // lane have been fetched, merged and pipelined; dropping them loses
-        // work no retry will redo, because their run is already recorded.
-        let batch = tokio::select! {
-            biased;
-            b = input.recv() => match b {
-                Some(b) => b,
-                None => break,
-            },
-            _ = cancel.cancelled() => {
-                while let Ok(pending) = input.try_recv() {
-                    export_batch(&exporters, &pending, &events, &store).await;
-                }
-                break;
-            }
-        };
-
+    while let Some(batch) = input.recv().await {
         export_batch(&exporters, &batch, &events, &store).await;
     }
 

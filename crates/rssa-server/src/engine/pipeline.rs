@@ -62,8 +62,12 @@ impl Pipeline {
         };
 
         for stage in &self.stages {
+            // Out of time. Returning the batch here would return it
+            // *half-processed* — no fingerprint, so the unique index rejects it
+            // and the source is penalised for a shutdown that was ours. The
+            // caller maps this to `Skipped`, which costs the run nothing.
             if cancel.is_cancelled() {
-                break;
+                return Err(rssa_core::Error::cancelled("pipeline"));
             }
             // An empty batch cannot become non-empty, so stop early rather than
             // paying for every remaining stage.
@@ -83,7 +87,12 @@ impl Pipeline {
     }
 }
 
-/// Run the pipeline lane until its input closes or it is cancelled.
+/// Run the pipeline lane until its input closes.
+///
+/// The loop does not watch the cancellation token — see [`super::lane`] for why
+/// a `try_recv` drain on that token lost the last batch of every shutdown. What
+/// bounds shutdown here is the stage budget, which the stages watch and the loop
+/// does not.
 pub async fn run(
     pipeline: Arc<Pipeline>,
     mut input: mpsc::Receiver<Batch>,
@@ -91,51 +100,10 @@ pub async fn run(
     events: EventBus,
     cancel: CancellationToken,
 ) {
-    loop {
-        // recv is polled FIRST, so work already queued wins over the shutdown
-        // signal — and on cancel we drain what is buffered rather than
-        // discarding it. `lib.rs` promises the lanes drain in channel order;
-        // breaking cancel-first made that promise false, silently dropping a
-        // batch that had already been fetched and merged.
-        let batch = tokio::select! {
-            biased;
-            b = input.recv() => match b {
-                Some(b) => b,
-                None => break,
-            },
-            _ = cancel.cancelled() => {
-                // A FRESH token for the drain, not the cancelled one.
-                //
-                // `Pipeline::process` stops running stages once its token is
-                // cancelled, so passing the cancelled token here skipped every
-                // stage and forwarded raw items — with an empty `fingerprint`,
-                // which the unique index rejects. The batch was destroyed AND
-                // the source was penalised with backoff for a failure that was
-                // ours. Draining is a bounded amount of work we have decided to
-                // finish, so it runs to completion.
-                // Bounded: a fresh token lets the stages run (see above), but
-                // `extract` makes network calls and stops only on its token, so
-                // an unbounded one would let a shutdown issue hundreds of
-                // article fetches and then be killed by the 10s cap anyway.
-                let drain = CancellationToken::new();
-                let deadline = drain.clone();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    deadline.cancel();
-                });
-                while let Ok(pending) = input.try_recv() {
-                    if process_one(&pipeline, pending, &exported, &events, &drain)
-                        .await
-                        .is_break()
-                    {
-                        break;
-                    }
-                }
-                break;
-            }
-        };
+    let stages = super::lane::drain_budget(&cancel, super::lane::DRAIN_BUDGET);
 
-        if process_one(&pipeline, batch, &exported, &events, &cancel)
+    while let Some(batch) = input.recv().await {
+        if process_one(&pipeline, batch, &exported, &events, &stages)
             .await
             .is_break()
         {
@@ -146,8 +114,9 @@ pub async fn run(
 
 /// Run one batch through the stages and forward it.
 ///
-/// Shared by the steady path and the shutdown drain, so the two cannot drift —
-/// a drained batch gets exactly the treatment a normal one would.
+/// There is no longer a separate shutdown drain to keep in step with this: the
+/// lane's only loop is the one above, and a batch that arrives during shutdown
+/// takes the same path as any other, with less time to take it.
 async fn process_one(
     pipeline: &Arc<Pipeline>,
     batch: Batch,
@@ -196,10 +165,18 @@ async fn process_one(
                 }
             }
             Err(e) => {
+                // Out of drain budget is not the publisher's fault, and not
+                // ours either: nothing was fetched wrongly, we simply stopped.
+                // `Skipped` records the run without touching the backoff curve.
+                let status = if e.is_cancelled() {
+                    rssa_core::model::RunStatus::Skipped
+                } else {
+                    rssa_core::model::RunStatus::Failed
+                };
                 events.publish(rssa_core::bus::Event::RunFinished {
                     run_id,
                     source,
-                    status: rssa_core::model::RunStatus::Failed,
+                    status,
                     stats,
                     elapsed_ms: 0,
                     error: Some(e.to_string()),

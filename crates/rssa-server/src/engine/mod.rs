@@ -11,6 +11,7 @@
 pub mod bookkeeper;
 pub mod download;
 pub mod export;
+pub mod lane;
 pub mod merge;
 pub mod pipeline;
 pub mod retention;
@@ -183,7 +184,6 @@ impl Engine {
             receivers.exported,
             channels.events.clone(),
             store.clone(),
-            cancel.clone(),
         ));
 
         let engine = Engine {

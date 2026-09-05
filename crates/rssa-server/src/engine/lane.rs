@@ -1,0 +1,100 @@
+//! What the lanes after the scheduler share at shutdown.
+//!
+//! # The rule
+//!
+//! **A lane exits when its input closes, never on the cancellation token.**
+//! Only the scheduler and the downloader lane watch the token, because they are
+//! the two that must stop *starting* work; everything downstream of them lives
+//! exactly as long as its input, and shutdown is the closure of one sender
+//! cascading through the rest.
+//!
+//! # Why it is written down here
+//!
+//! Because two lanes broke it in the same way, and the second broke it after
+//! the first had been fixed and documented.
+//!
+//! Both `pipeline::run` and `export::run` used to carry a `select!` arm on the
+//! token whose body drained the channel with `try_recv` and then returned. That
+//! looks safe — it drains before leaving — but `try_recv` sees only what is
+//! *already buffered*. The downloader lane aborts its in-flight fetches when
+//! the token fires and reports them, so merge emits its final batches
+//! microseconds **after** cancellation, which is after the drain has finished
+//! and the receiver has been dropped. Those items were discarded, and worse,
+//! their `RunFinished` was never published, so the run row stayed `running`
+//! forever — the exact failure the shutdown ordering exists to prevent,
+//! reintroduced by the code meant to avoid it.
+//!
+//! A drain that races the thing it is draining is not a drain. Waiting for the
+//! input to close does not race, because the sender is dropped only once the
+//! upstream lane has emitted everything it is ever going to emit.
+//!
+//! # But work still has to be bounded
+//!
+//! The reason the arms existed is real: shutdown cannot take forever. The
+//! `extract` stage makes a network call per item, and an unbounded drain could
+//! issue hundreds of them into a process that is about to exit.
+//!
+//! So the bound moves off the loop and onto the work. [`drain_budget`] hands a
+//! lane a token that is *live* until shutdown begins and for
+//! [`DRAIN_BUDGET`] after it. The lane's `recv` loop never looks at it; the
+//! work it passes to plugins does. Shutdown therefore ends the way it reads:
+//! finish what is in hand, spend at most a few seconds doing it, and let the
+//! engine's own ten-second cap catch anything that ignores both.
+//!
+//! When you add a lane, take its input and this budget. Do not add a
+//! cancellation arm to its receive loop — that is the bug, and it has been
+//! written twice.
+
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
+
+/// How long a lane may keep doing real work after shutdown begins.
+///
+/// Comfortably inside the engine's ten-second wait for the lanes, so a lane
+/// that spends its whole budget still returns on its own rather than being
+/// reported as stuck.
+pub const DRAIN_BUDGET: Duration = Duration::from_secs(3);
+
+/// A token that stays live until `cancel` fires, and for `budget` beyond it.
+///
+/// Pass this to plugins instead of the engine's cancellation token. A plugin
+/// handed the engine's token stops working the instant shutdown begins, which
+/// for a stage chain means returning a half-processed batch; handed this one, it
+/// finishes the batch in hand and only then gives up.
+pub fn drain_budget(cancel: &CancellationToken, budget: Duration) -> CancellationToken {
+    let token = CancellationToken::new();
+    let expire = token.clone();
+    let cancel = cancel.clone();
+
+    tokio::spawn(async move {
+        cancel.cancelled().await;
+        tokio::time::sleep(budget).await;
+        expire.cancel();
+    });
+
+    token
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_budget_outlives_cancellation_and_then_expires() {
+        let cancel = CancellationToken::new();
+        let budget = drain_budget(&cancel, Duration::from_secs(3));
+
+        assert!(!budget.is_cancelled(), "live before shutdown");
+
+        cancel.cancel();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(
+            !budget.is_cancelled(),
+            "still live just after shutdown: this is the window in which a lane \
+             finishes the batch it is holding"
+        );
+
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        assert!(budget.is_cancelled(), "expired once the budget ran out");
+    }
+}
