@@ -16,7 +16,7 @@ GET    /api/v1/stats                       live counters
 GET    /api/v1/events                      SSE event stream
 
 GET    /api/v1/domains                     POST /api/v1/domains
-GET|PATCH|DELETE /api/v1/domains/{id}
+GET|PATCH|DELETE /api/v1/domains/{id}      DELETE takes the feeds beneath it too
 POST   /api/v1/domains/{id}/scan           discovery
 
 GET    /api/v1/feeds?domain=&status=&q=    POST /api/v1/feeds
@@ -25,8 +25,8 @@ POST   /api/v1/feeds/{id}/fetch            run now
 GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
 
 GET    /api/v1/items?feed=&topic=&since=&unread=&starred=&limit=&offset=
-GET    /api/v1/items/{id}
-PATCH  /api/v1/items/{id}                  {read, starred}
+GET    /api/v1/items/{id}                  one item, body included
+PATCH  /api/v1/items/{id}                  {read, starred}; null leaves a flag alone
 GET    /api/v1/search?q=&topic=&limit=
 POST   /api/v1/items/retag                 apply topic rules to stored items
 
@@ -54,7 +54,7 @@ A failing call returns `{"error": "…"}` with a status chosen to mean something
 |---|---|
 | 400 | Bad input — an unparseable schedule, an unknown downloader, a URL already tracked |
 | 401 | Missing or wrong bearer token |
-| 404 | No such feed, item or topic |
+| 404 | No such domain, feed, item or topic |
 | 500 | Something went wrong on the server |
 
 The message is written for a person, and the CLI prints it verbatim rather than

@@ -532,6 +532,49 @@ async fn items_can_be_marked_read_and_starred_independently() {
 }
 
 #[tokio::test]
+async fn an_item_can_be_fetched_by_id_rather_than_filtered_for() {
+    // What `rssa item show` does. A list call can only narrow, so following an
+    // id printed by a previous command needs a direct fetch.
+    let h = Harness::start().await;
+    tracked_feed(&h).await;
+
+    let listed = h.client.items(&ItemQuery::default()).await.unwrap();
+    let id = listed[0].id.as_ref().unwrap().as_str().to_string();
+
+    let one = h.client.item(&id).await.unwrap();
+    assert_eq!(one.url, listed[0].url);
+    assert_eq!(one.title, listed[0].title);
+
+    let missing = h.client.item("item:nope").await.unwrap_err();
+    assert!(missing.is_not_found(), "{missing}");
+}
+
+#[tokio::test]
+async fn removing_a_domain_takes_every_feed_beneath_it() {
+    // What `rssa domain remove` does, and why it confirms first: this is a much
+    // wider deletion than removing one feed.
+    let h = Harness::start().await;
+    let feed = tracked_feed(&h).await;
+
+    let domains = h.client.domains().await.unwrap();
+    let domain = domains
+        .iter()
+        .find(|d| d.id.as_str() == feed.domain)
+        .expect("the feed's domain is recorded");
+
+    h.client.remove_domain(&domain.host).await.unwrap();
+
+    assert!(
+        h.client.domains().await.unwrap().is_empty(),
+        "the domain itself is gone"
+    );
+    assert!(
+        h.client.feeds().await.unwrap().is_empty(),
+        "and so is the feed that hung off it"
+    );
+}
+
+#[tokio::test]
 async fn the_registry_is_introspectable_over_the_api() {
     let h = Harness::start().await;
     let plugins = h.client.plugins().await.unwrap();

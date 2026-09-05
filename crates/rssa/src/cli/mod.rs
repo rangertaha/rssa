@@ -5,8 +5,10 @@
 //! opens the database, so it behaves identically against a local daemon and a
 //! remote one.
 
+pub mod domain;
 pub mod feed;
 pub mod format;
+pub mod item;
 pub mod topic;
 
 use clap::{Parser, Subcommand};
@@ -66,6 +68,14 @@ pub enum Command {
     #[command(subcommand)]
     Feed(feed::FeedCommand),
 
+    /// Manage the sites feeds are grouped under.
+    #[command(subcommand)]
+    Domain(domain::DomainCommand),
+
+    /// Read stored items and change their read and starred flags.
+    #[command(subcommand)]
+    Item(item::ItemCommand),
+
     /// Manage topics.
     #[command(subcommand)]
     Topic(topic::TopicCommand),
@@ -114,7 +124,8 @@ mod tests {
     }
 
     /// Every invocation in README.md must parse. These are the documented
-    /// commands, verbatim.
+    /// commands, verbatim — except that a `<id>` placeholder is filled in with
+    /// a sample id, since there is no real one to write in prose.
     #[test]
     fn every_readme_invocation_parses() {
         let documented: &[&[&str]] = &[
@@ -147,6 +158,18 @@ mod tests {
                 "-s",
                 "@hourly",
             ],
+            &["rssa", "domain", "list"],
+            &["rssa", "domain", "scan", "example.com", "-s", "@hourly"],
+            &["rssa", "domain", "remove", "example.com"],
+            &["rssa", "item", "list"],
+            &["rssa", "item", "list", "--feed", "http://example.com/feed"],
+            &["rssa", "item", "list", "--topic", "sports", "--unread"],
+            &["rssa", "item", "list", "--starred", "--limit", "10"],
+            &["rssa", "item", "show", "item:abc"],
+            &["rssa", "item", "read", "item:abc"],
+            &["rssa", "item", "unread", "item:abc"],
+            &["rssa", "item", "star", "item:abc"],
+            &["rssa", "item", "unstar", "item:abc"],
             &["rssa", "topic", "list"],
             &["rssa", "topic", "create", "sports"],
             &["rssa", "topic", "update", "sports"],
@@ -207,6 +230,85 @@ mod tests {
             }
             other => panic!("unexpected parse: {other:?}"),
         }
+    }
+
+    #[test]
+    fn item_filters_are_independent_flags() {
+        // Each filter narrows the same query, so they have to compose rather
+        // than override one another.
+        let cli = Cli::try_parse_from([
+            "rssa",
+            "item",
+            "list",
+            "--feed",
+            "http://example.com/feed",
+            "--topic",
+            "sports",
+            "--unread",
+            "--starred",
+            "--limit",
+            "5",
+        ])
+        .unwrap();
+
+        match cli.command {
+            Some(Command::Item(item::ItemCommand::List {
+                feed,
+                topic,
+                unread,
+                starred,
+                limit,
+            })) => {
+                assert_eq!(feed.as_deref(), Some("http://example.com/feed"));
+                assert_eq!(topic.as_deref(), Some("sports"));
+                assert!(unread && starred);
+                assert_eq!(limit, 5);
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn listing_items_defaults_to_the_apis_own_page_size() {
+        // 50 is what `GET /api/v1/items` uses when given no limit; disagreeing
+        // would make the CLI and a raw curl show different amounts.
+        let cli = Cli::try_parse_from(["rssa", "item", "list"]).unwrap();
+        match cli.command {
+            Some(Command::Item(item::ItemCommand::List {
+                limit,
+                unread,
+                starred,
+                ..
+            })) => {
+                assert_eq!(limit, 50);
+                assert!(!unread && !starred);
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn destructive_domain_removal_takes_a_yes_flag() {
+        // Without `-y` the verb must stop and ask, so the flag has to exist and
+        // default to false.
+        let asking = Cli::try_parse_from(["rssa", "domain", "remove", "example.com"]).unwrap();
+        match asking.command {
+            Some(Command::Domain(domain::DomainCommand::Remove { yes, host })) => {
+                assert!(!yes);
+                assert_eq!(host, "example.com");
+            }
+            other => panic!("unexpected parse: {other:?}"),
+        }
+
+        let forced =
+            Cli::try_parse_from(["rssa", "domain", "remove", "example.com", "-y"]).unwrap();
+        assert!(matches!(
+            forced.command,
+            Some(Command::Domain(domain::DomainCommand::Remove {
+                yes: true,
+                ..
+            }))
+        ));
     }
 
     #[test]

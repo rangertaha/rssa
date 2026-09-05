@@ -40,6 +40,17 @@ rssa feed update http://example.com/feed -s '@hourly'
 rssa feed remove http://example.com/feed
 rssa feed scan   http://example.com      -s '@hourly'
 
+rssa domain list
+rssa domain scan example.com -s '@hourly'
+rssa domain remove example.com
+
+rssa item list
+rssa item list --feed http://example.com/feed
+rssa item list --topic 'sports' --unread
+rssa item list --starred --limit 10
+rssa item show   <id>
+rssa item read   <id>        # also: unread, star, unstar
+
 rssa topic list
 rssa topic create 'sports'
 rssa topic update 'sports' -r football -r goal
@@ -144,7 +155,7 @@ because the API can create and delete feeds. Point the CLI at it with
 ## Development
 
 ```bash
-cargo test --workspace          # 207 tests: unit, integration and end-to-end
+cargo test --workspace          # 243 tests: unit, integration and end-to-end
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
