@@ -282,19 +282,24 @@ impl<'a> Sources<'a> {
         Ok(())
     }
 
-    /// Record a failure and the backoff it earned.
-    pub async fn record_failure(
-        &self,
-        id: &SourceId,
-        error: &str,
-        backoff_until: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<u32> {
-        let status = if backoff_until.is_some() {
-            SourceStatus::Backoff
-        } else {
-            SourceStatus::Error
-        };
-
+    /// Record a failure, returning the source's new failure count.
+    ///
+    /// **Does not touch `backoff_until`.** It used to write it, always as
+    /// `NONE`, because its only caller has no deadline to give it yet — the
+    /// delay is a function of the count this call returns. So the pair wrote
+    /// `backoff_until = NONE` and then wrote the real deadline a round-trip
+    /// later, leaving a window in which a source that had failed eleven times
+    /// and was six hours into a backoff had none at all. If the second write
+    /// did not land — the caller only logs a warning — the window never closed:
+    /// `is_runnable` went true again and every subsequent timer fetched a feed
+    /// that had failed twelve times.
+    ///
+    /// Leaving the old deadline in place until [`record_failure_backoff`]
+    /// replaces it is strictly safer. The worst case is a source that retries
+    /// on its previous, shorter backoff — not one that is hammered.
+    ///
+    /// [`record_failure_backoff`]: Self::record_failure_backoff
+    pub async fn record_failure(&self, id: &SourceId, error: &str) -> Result<u32> {
         let mut res = self
             .store
             .db()
@@ -302,7 +307,6 @@ impl<'a> Sources<'a> {
                 "UPDATE type::record($tb, $id) MERGE {
                      status: $status,
                      failure_count: failure_count + 1,
-                     backoff_until: $until,
                      last_error: $error,
                      last_run: $now,
                      updated_at: $now
@@ -310,8 +314,7 @@ impl<'a> Sources<'a> {
             )
             .bind(("tb", table::SOURCE))
             .bind(("id", id.0.clone()))
-            .bind(("status", status_str(status)))
-            .bind(("until", backoff_until.map(Datetime::from)))
+            .bind(("status", status_str(SourceStatus::Error)))
             .bind(("error", error.to_string()))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await

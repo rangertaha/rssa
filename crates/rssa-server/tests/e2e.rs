@@ -696,7 +696,7 @@ async fn a_backed_off_feed_is_not_fetched_on_schedule() {
     // Put it into a long backoff directly, as a run of failures would.
     h.store
         .sources()
-        .record_failure(&rssa_core::model::SourceId::new(&feed.id), "forced", None)
+        .record_failure(&rssa_core::model::SourceId::new(&feed.id), "forced")
         .await
         .unwrap();
     h.store

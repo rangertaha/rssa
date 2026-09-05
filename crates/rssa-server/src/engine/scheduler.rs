@@ -162,6 +162,28 @@ impl Planner {
         self.heap.peek().map(|Reverse(e)| e.at)
     }
 
+    /// The next scheduled run of every tracked source, in one pass over the
+    /// heap.
+    ///
+    /// [`next_run_of`](Self::next_run_of) scans the whole heap for one source,
+    /// so asking it about every source in turn is quadratic — which is what
+    /// persisting `next_run` for a 2000-source daemon used to do, on every
+    /// single-source upsert.
+    fn next_runs(&self) -> HashMap<SourceId, DateTime<Utc>> {
+        let mut earliest: HashMap<SourceId, DateTime<Utc>> = HashMap::new();
+        for Reverse(entry) in self.heap.iter() {
+            earliest
+                .entry(entry.source.clone())
+                .and_modify(|at| {
+                    if entry.at < *at {
+                        *at = entry.at;
+                    }
+                })
+                .or_insert(entry.at);
+        }
+        earliest
+    }
+
     /// The next scheduled run of a source across all of its schedules — what
     /// `rssa feed list` shows in its NEXT column.
     pub fn next_run_of(&self, id: &SourceId) -> Option<DateTime<Utc>> {
@@ -311,10 +333,13 @@ pub async fn run(
 
             _ = sleep_until(deadline) => {
                 let now = Utc::now();
-                for due in planner.take_due(now) {
+                // Only the timers that just fired have a new `next_run`.
+                let fired = planner.take_due(now);
+                let moved: Vec<SourceId> = fired.iter().map(|d| d.source.clone()).collect();
+                for due in fired {
                     dispatch_due(&store, &channels, due, now).await;
                 }
-                persist_next_runs(&store, &planner).await;
+                persist_next_runs_of(&store, &planner, moved.iter()).await;
             }
         }
     }
@@ -418,7 +443,7 @@ async fn handle_command(
         SchedulerCmd::Upsert(id) => match store.sources().get(&id).await {
             Ok(Some(source)) => {
                 planner.upsert(&source, Utc::now());
-                persist_next_runs(store, planner).await;
+                persist_next_runs_of(store, planner, std::iter::once(&id)).await;
             }
             Ok(None) => planner.remove(&id),
             Err(e) => tracing::error!(source = %id, "reloading a source failed: {e}"),
@@ -456,11 +481,37 @@ async fn handle_command(
 
 /// Write each source's next fire time back, so `rssa feed list` and the TUI can
 /// show a NEXT column without asking the scheduler.
+/// Store `next_run` for every tracked source.
+///
+/// Only for the two moments when every source's timer really did change:
+/// startup and `Reload`. Everywhere else, write just the sources that moved —
+/// see [`persist_next_runs_of`]. Doing this on each single-source `Upsert`
+/// meant one `rssa feed scan` that discovered a hundred feeds issued a hundred
+/// times as many writes as there are sources, sequentially, inside the
+/// scheduler's own `select!` — so no timer fired for the duration and the
+/// command queue backed up behind it.
 async fn persist_next_runs(store: &Store, planner: &Planner) {
-    let ids: Vec<SourceId> = planner.tracked.keys().cloned().collect();
+    let next = planner.next_runs();
+    for id in planner.tracked.keys() {
+        if let Err(e) = store
+            .sources()
+            .set_next_run(id, next.get(id).copied())
+            .await
+        {
+            tracing::debug!(source = %id, "could not store the next run time: {e}");
+        }
+    }
+}
+
+/// Store `next_run` for the named sources only.
+async fn persist_next_runs_of<'a>(
+    store: &Store,
+    planner: &Planner,
+    ids: impl IntoIterator<Item = &'a SourceId>,
+) {
     for id in ids {
-        let next = planner.next_run_of(&id);
-        if let Err(e) = store.sources().set_next_run(&id, next).await {
+        let next = planner.next_run_of(id);
+        if let Err(e) = store.sources().set_next_run(id, next).await {
             tracing::debug!(source = %id, "could not store the next run time: {e}");
         }
     }
@@ -714,6 +765,30 @@ mod tests {
                 (pair[1] - pair[0]).num_minutes(),
                 15,
                 "no occurrence may be skipped: {fires:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_bulk_next_run_map_agrees_with_asking_one_source_at_a_time() {
+        // `next_runs` exists to replace N full heap scans with one pass, so the
+        // only thing that can go wrong is the two disagreeing. A source with
+        // two schedules is the case that matters: the map must keep the
+        // EARLIEST of its timers, which is what the NEXT column shows.
+        let mut p = planner();
+        let now = at("2026-09-04T10:17:00Z");
+        p.upsert(&source("s1", &["@hourly", "@daily"]), now);
+        p.upsert(&source("s2", &["@daily"]), now);
+        p.upsert(&source("s3", &["@hourly"]), now);
+
+        let bulk = p.next_runs();
+        assert_eq!(bulk.len(), 3, "every tracked source is present");
+        for id in ["s1", "s2", "s3"] {
+            let id = SourceId::new(id);
+            assert_eq!(
+                bulk.get(&id).copied(),
+                p.next_run_of(&id),
+                "the one-pass map must agree with the per-source scan for {id}"
             );
         }
     }

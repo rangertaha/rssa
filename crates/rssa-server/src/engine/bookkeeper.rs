@@ -58,8 +58,8 @@ pub async fn run(
                 // We fell behind. The open-run map may now have entries whose
                 // completions we missed, so drop it rather than leaking.
                 Err(RecvError::Lagged(n)) => {
-                    tracing::warn!("bookkeeper missed {n} event(s); dropping partial run state");
-                    open.clear();
+                    tracing::warn!("bookkeeper missed {n} event(s); closing the runs it was holding");
+                    abandon_open_runs(&store, &mut open, n).await;
                     continue;
                 }
                 Err(RecvError::Closed) => break,
@@ -170,10 +170,46 @@ async fn drain_remaining(
             // completion in the same burst.
             Ok(Err(RecvError::Lagged(n))) => {
                 tracing::warn!("bookkeeper missed {n} event(s) while draining");
-                open.clear();
+                abandon_open_runs(store, open, n).await;
             }
             // The bus closed, or nothing more is coming.
             Err(_) | Ok(Err(RecvError::Closed)) => break,
+        }
+    }
+}
+
+/// Close every run we are still holding a handle for, because we have lost the
+/// ability to close them correctly.
+///
+/// The bus is lossy by design, so a burst can outrun this task and the
+/// `RunFinished` for a run in flight is simply gone. Dropping the handles —
+/// which is what `open.clear()` did — leaves those rows at `status = running`
+/// with `finished_at = NONE` until retention deletes them a month later. That
+/// is the exact failure the shutdown ordering, the drain and `engine::lane`
+/// were all written to prevent, reached by a different road.
+///
+/// `Skipped` is the honest status: the run happened, and we cannot say how it
+/// went. It is also the status that costs nothing — the bookkeeper's
+/// `record_outcome` ignores it, so no backoff is applied and no failure
+/// counted. If the real `RunFinished` arrives afterwards it finds no handle and
+/// leaves the row alone, but still updates the SOURCE, so the feed's own health
+/// is unaffected by any of this.
+async fn abandon_open_runs(store: &Store, open: &mut HashMap<Uuid, String>, missed: u64) {
+    for (_, record) in open.drain() {
+        if let Err(e) = store
+            .runs()
+            .finish(
+                &record,
+                RunStatus::Skipped,
+                0,
+                0,
+                Some(format!(
+                    "the bookkeeper missed {missed} event(s) and lost this run's outcome"
+                )),
+            )
+            .await
+        {
+            tracing::warn!("could not close a run whose outcome was missed: {e}");
         }
     }
 }
@@ -198,7 +234,7 @@ async fn record_outcome(
         RunStatus::Failed => {
             let failures = store
                 .sources()
-                .record_failure(source, error.as_deref().unwrap_or("unknown error"), None)
+                .record_failure(source, error.as_deref().unwrap_or("unknown error"))
                 .await?;
 
             // The delay depends on how many times it has failed, which is only
@@ -247,6 +283,110 @@ mod tests {
             max: Duration::from_secs(6 * 3600),
             factor: 2.0,
         }
+    }
+
+    /// A lag must not leave a run row open forever.
+    ///
+    /// The bus is lossy by design, so the `RunFinished` for a run in flight can
+    /// simply be gone. The old handling dropped the handles for every open run,
+    /// which meant those rows sat at `status = running, finished_at = NONE`
+    /// until retention removed them a month later — the same failure the
+    /// shutdown ordering and `engine::lane` exist to prevent, reached by a
+    /// different road.
+    ///
+    /// The lag is forced rather than hoped for: a capacity-1 bus and a
+    /// current-thread runtime mean that publishing several events without an
+    /// await in between cannot be consumed as it goes.
+    #[tokio::test]
+    async fn a_lagging_bookkeeper_closes_the_runs_it_can_no_longer_account_for() {
+        use rssa_core::bus::{Event, EventBus};
+        use rssa_core::model::{SourceId, Trigger};
+
+        let store = rssa_store::Store::memory().await.unwrap();
+        let domain = store
+            .domains()
+            .ensure(
+                &rssa_store::repo::DomainKey::of(&url::Url::parse("https://example.com/").unwrap())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let source = store
+            .sources()
+            .create(
+                &domain,
+                &url::Url::parse("https://example.com/feed.xml").unwrap(),
+                vec!["feed".to_string()],
+                vec!["@hourly".to_string()],
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+
+        let events = EventBus::new(1);
+        let lanes_done = CancellationToken::new();
+        let book = tokio::spawn(run(
+            store.clone(),
+            backoff(),
+            events.clone(),
+            lanes_done.clone(),
+        ));
+
+        // A broadcast subscriber only sees what is sent after it subscribes,
+        // and `run` subscribes on its first poll — which a spawn has not yet
+        // reached.
+        while events.subscriber_count() == 0 {
+            tokio::task::yield_now().await;
+        }
+
+        let run_id = Uuid::new_v4();
+        events.publish(Event::RunStarted {
+            run_id,
+            source: SourceId::new(source.id.as_str()),
+            url: source.url.to_string(),
+            trigger: Trigger::Manual,
+            at: chrono::Utc::now(),
+        });
+
+        // Wait until the row exists, which proves the handle is open.
+        let started = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let runs = store.runs().recent(None, 10).await.unwrap();
+                if let Some(r) = runs.first() {
+                    return r.id.clone();
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the bookkeeper opens a run record");
+
+        // Outrun it. No await between these, so nothing is consumed as it goes.
+        for _ in 0..8 {
+            events.publish(Event::Metrics(Default::default()));
+        }
+
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let runs = store.runs().recent(None, 10).await.unwrap();
+                if runs
+                    .iter()
+                    .any(|r| r.id == started && r.finished_at.is_some())
+                {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect(
+            "a run whose completion was lost to a lag must be closed, not left \
+             at `running` until retention deletes it a month later",
+        );
+
+        lanes_done.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), book).await;
     }
 
     #[test]

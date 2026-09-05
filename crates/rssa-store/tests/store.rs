@@ -382,6 +382,49 @@ async fn deleting_a_topic_detaches_it_from_its_items() {
 }
 
 #[tokio::test]
+async fn a_further_failure_does_not_leave_a_source_unprotected() {
+    // The backoff is written in two steps, because the delay is a function of
+    // the failure count that only exists after the first write. That is fine;
+    // what was not fine is that the first write also set `backoff_until` to
+    // NONE, so a source eleven failures deep and six hours into a backoff spent
+    // a round-trip with no deadline at all — and if the second write did not
+    // land (the caller only logs a warning), it never got one back. Every
+    // subsequent timer then fetched a feed that had failed twelve times.
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    let deep = chrono::Utc::now() + chrono::Duration::hours(6);
+    store
+        .sources()
+        .record_failure(&source.id, "first")
+        .await
+        .unwrap();
+    store
+        .sources()
+        .record_failure_backoff(&source.id, deep)
+        .await
+        .unwrap();
+
+    // It fails again. Between the two writes the OLD deadline must still hold.
+    store
+        .sources()
+        .record_failure(&source.id, "again")
+        .await
+        .unwrap();
+
+    let between = store.sources().get(&source.id).await.unwrap().unwrap();
+    assert!(
+        between.backoff_until.is_some(),
+        "recording a failure must not blank the deadline it is about to replace"
+    );
+    assert!(
+        !between.is_runnable(chrono::Utc::now()),
+        "a source mid-backoff must stay held off across a second failure, even \
+         if the write that extends the backoff never lands"
+    );
+}
+
+#[tokio::test]
 async fn success_clears_backoff_and_failure_records_it() {
     let store = store().await;
     let source = a_source(&store, "https://example.com/feed.xml").await;
@@ -389,10 +432,15 @@ async fn success_clears_backoff_and_failure_records_it() {
     let until = chrono::Utc::now() + chrono::Duration::minutes(5);
     let failures = store
         .sources()
-        .record_failure(&source.id, "connection refused", Some(until))
+        .record_failure(&source.id, "connection refused")
         .await
         .unwrap();
     assert_eq!(failures, 1);
+    store
+        .sources()
+        .record_failure_backoff(&source.id, until)
+        .await
+        .unwrap();
 
     let after_failure = store.sources().get(&source.id).await.unwrap().unwrap();
     assert_eq!(after_failure.status, SourceStatus::Backoff);
