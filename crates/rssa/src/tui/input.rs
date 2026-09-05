@@ -20,6 +20,13 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
         return Ok(false);
     }
 
+    // Ctrl-C quits from ANY mode. Checking it only inside `normal()` meant that
+    // in the filter box it was swallowed by the `Char(c)` arm and appended a
+    // literal "c" to the query, and in an overlay it merely closed the overlay.
+    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+        return Ok(true);
+    }
+
     match app.mode.clone() {
         Mode::Help => {
             app.mode = Mode::Normal;
@@ -34,11 +41,6 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
 }
 
 async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
-    // Ctrl-C always quits, whatever else is bound.
-    if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
-        return Ok(true);
-    }
-
     match key.code {
         KeyCode::F(10) | KeyCode::Char('q') => return Ok(true),
 
@@ -74,8 +76,13 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
             if !app.filter.is_empty() {
                 app.filter.clear();
                 app.clamp_selection();
-            } else if app.scoped_feed.is_some() {
+            } else if app.scoped_feed.is_some()
+                || app.items_showing != super::app::ItemsSource::Recent
+            {
+                // Esc peels back the scope and the search together — both are
+                // "what the Items view is currently narrowed to".
                 app.scoped_feed = None;
+                app.items_showing = super::app::ItemsSource::Recent;
                 app.refresh().await;
             }
         }
@@ -93,13 +100,19 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
             app.sort_reversed = !app.sort_reversed;
         }
 
-        KeyCode::F(7) | KeyCode::Char('f') => fetch_selected(app).await,
-        KeyCode::F(8) | KeyCode::Char('e') => toggle_selected(app).await,
-        KeyCode::F(9) | KeyCode::Char('d') => confirm_delete(app),
+        // Every action below is gated on the view it belongs to.
+        //
+        // `app.selected` is a row index into whatever view is showing, so an
+        // ungated action reads it against a different list: F8 in the Domains
+        // view used to disable `visible_feeds()[selected]` — a feed not on
+        // screen and unrelated to the highlighted domain — and report success.
+        KeyCode::F(7) | KeyCode::Char('f') if app.view == View::Feeds => fetch_selected(app).await,
+        KeyCode::F(8) | KeyCode::Char('e') if app.view == View::Feeds => toggle_selected(app).await,
+        KeyCode::F(9) | KeyCode::Char('d') if app.view == View::Feeds => confirm_delete(app),
 
-        KeyCode::Char('m') => toggle_read(app).await,
-        KeyCode::Char('*') => toggle_star(app).await,
-        KeyCode::Char('o') => open_selected(app),
+        KeyCode::Char('m') if app.view == View::Items => toggle_read(app).await,
+        KeyCode::Char('*') if app.view == View::Items => toggle_star(app).await,
+        KeyCode::Char('o') if app.view == View::Items => open_selected(app),
 
         KeyCode::Enter => enter(app).await,
 
@@ -120,6 +133,7 @@ async fn enter(app: &mut App) {
         View::Feeds => {
             if let Some(feed) = app.selected_feed() {
                 app.scoped_feed = Some(feed.id.clone());
+                app.items_showing = super::app::ItemsSource::Recent;
                 app.view = View::Items;
                 app.selected = 0;
 
@@ -198,7 +212,9 @@ async fn text_entry(app: &mut App, key: KeyEvent, is_search: bool) -> Result<boo
             app.clamp_selection();
         }
 
-        KeyCode::Char(c) => {
+        // Modified characters are not text. Without this, Ctrl-D and friends
+        // append their bare letter to the query.
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
             app.filter.push(c);
             app.clamp_selection();
         }
@@ -218,6 +234,7 @@ async fn run_search(app: &mut App) {
     match app.client.search(&query, None, 200).await {
         Ok(hits) => {
             app.items = hits.into_iter().map(|h| h.item).collect();
+            app.items_showing = super::app::ItemsSource::Search(query.clone());
             app.view = View::Items;
             app.selected = 0;
             // The results are the server's answer, so the local filter would

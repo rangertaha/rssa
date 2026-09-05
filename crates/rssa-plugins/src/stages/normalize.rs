@@ -121,11 +121,6 @@ fn is_tracking_param(key: &str) -> bool {
     TRACKING_PREFIXES.iter().any(|p| key.starts_with(p)) || TRACKING_PARAMS.contains(&key.as_str())
 }
 
-/// How far past a `<` we will look for the `>` that closes it. A real tag in a
-/// feed title or summary is short; anything longer is prose that happened to
-/// contain a `<`, and reading it as markup would eat a paragraph.
-const MAX_TAG_LEN: usize = 2048;
-
 /// Strip tags and collapse whitespace, leaving readable plain text.
 ///
 /// Bare `<` and `>` are prose, not markup, and are kept as written. That
@@ -142,9 +137,9 @@ pub fn clean_text(input: &str) -> String {
         let after = &rest[open + 1..];
         match tag_end(after) {
             // Markup: drop it, `>` included.
-            Some(close) => rest = &after[close + 1..],
+            Tag::Closed(close) => rest = &after[close + 1..],
             // Not markup: keep the `<` and carry on from just after it.
-            None => {
+            Tag::Literal => {
                 out.push('<');
                 rest = after;
             }
@@ -162,15 +157,39 @@ pub fn clean_text(input: &str) -> String {
 /// Stopping at a second `<` is what keeps this linear: a `<` inside a tag is not
 /// valid markup, so meeting one proves the first `<` was literal text, and the
 /// next iteration resumes scanning from there rather than re-reading the run.
-fn tag_end(after: &str) -> Option<usize> {
-    let first = after.chars().next()?;
+/// What the text just after a `<` turns out to be.
+enum Tag {
+    /// A tag closing at this offset.
+    Closed(usize),
+    /// Not a tag: a bare `<` in prose, like `<3`.
+    Literal,
+}
+
+fn tag_end(after: &str) -> Tag {
+    let Some(first) = after.chars().next() else {
+        return Tag::Literal;
+    };
     if !(first.is_ascii_alphabetic() || matches!(first, '/' | '!' | '?')) {
-        return None;
+        return Tag::Literal;
     }
-    let window = MAX_TAG_LEN.min(after.len());
-    let bytes = &after.as_bytes()[..window];
-    let at = bytes.iter().position(|&b| b == b'>' || b == b'<')?;
-    (bytes[at] == b'>').then_some(at)
+
+    // Scanned to the end rather than within a window, and that stays linear:
+    // the scan stops at the next `<`, which is exactly where the next scan
+    // begins, so the scans partition the input rather than overlapping. (This
+    // is what makes it unlike `decode_entities`, whose scans restarted one byte
+    // along and re-covered the same ground — the quadratic case.)
+    //
+    // A bounded window was tried and was worse: a `data:` URI longer than the
+    // window left the remainder of the base64 to be emitted as prose.
+    let bytes = after.as_bytes();
+    match bytes.iter().position(|&b| b == b'>' || b == b'<') {
+        Some(at) if bytes[at] == b'>' => Tag::Closed(at),
+        // Another `<` first: this one was prose after all.
+        Some(_) => Tag::Literal,
+        // No `>` anywhere after it: not a tag, just prose that happens to
+        // start with a letter. `a<b and c` keeps its text.
+        None => Tag::Literal,
+    }
 }
 
 /// The furthest a `;` can be from its `&` and still terminate an entity we

@@ -8,6 +8,7 @@
 use rssa_core::bus::EventBus;
 use rssa_core::model::Topic;
 use rssa_core::plugin::{Batch, HttpClientRef, PipeCtx, Stage};
+use std::ops::ControlFlow;
 use std::sync::Arc;
 use tokio::sync::{mpsc, RwLock};
 use tokio_util::sync::CancellationToken;
@@ -94,14 +95,34 @@ pub async fn run(
                 None => break,
             },
             _ = cancel.cancelled() => {
+                // A FRESH token for the drain, not the cancelled one.
+                //
+                // `Pipeline::process` stops running stages once its token is
+                // cancelled, so passing the cancelled token here skipped every
+                // stage and forwarded raw items — with an empty `fingerprint`,
+                // which the unique index rejects. The batch was destroyed AND
+                // the source was penalised with backoff for a failure that was
+                // ours. Draining is a bounded amount of work we have decided to
+                // finish, so it runs to completion.
+                let drain = CancellationToken::new();
                 while let Ok(pending) = input.try_recv() {
-                    process_one(&pipeline, pending, &exported, &events, &cancel).await;
+                    if process_one(&pipeline, pending, &exported, &events, &drain)
+                        .await
+                        .is_break()
+                    {
+                        break;
+                    }
                 }
                 break;
             }
         };
 
-        process_one(&pipeline, batch, &exported, &events, &cancel).await;
+        if process_one(&pipeline, batch, &exported, &events, &cancel)
+            .await
+            .is_break()
+        {
+            break;
+        }
     }
 }
 
@@ -115,7 +136,7 @@ async fn process_one(
     exported: &mpsc::Sender<Batch>,
     events: &EventBus,
     cancel: &CancellationToken,
-) {
+) -> ControlFlow<()> {
     {
         let run_id = batch.run_id;
         let source = batch.source.clone();
@@ -136,9 +157,14 @@ async fn process_one(
                         transient: true,
                         at: chrono::Utc::now(),
                     });
-                    return;
+                    return ControlFlow::Continue(());
                 }
-                let _ = exported.send(processed).await;
+                if exported.send(processed).await.is_err() {
+                    // The export lane is gone; anything further would be
+                    // consumed and silently dropped, each one leaving its run
+                    // row open. Stop instead.
+                    return ControlFlow::Break(());
+                }
             }
             Err(e) => {
                 events.publish(rssa_core::bus::Event::RunFinished {
@@ -156,4 +182,6 @@ async fn process_one(
             }
         }
     }
+
+    ControlFlow::Continue(())
 }

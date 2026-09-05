@@ -67,7 +67,9 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
         } => {
             let hits = client.search(&query, topic.as_deref(), limit).await?;
             if json {
-                cli::format::print_json(&hits.iter().map(|h| &h.item).collect::<Vec<_>>())?;
+                // The whole hit, not a projection: dropping `score` put the
+                // BM25 ranking the table displays out of reach of a script.
+                cli::format::print_json(&hits)?;
             } else {
                 cli::format::print_search(&hits);
             }
@@ -90,7 +92,10 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
         } => {
             let plugins = client.plugins().await?;
             if json {
-                cli::format::print_json(&plugins.iter().map(|p| &p.name).collect::<Vec<_>>())?;
+                // The whole record. Printing just the names meant
+                // `rssa plugin list --json | jq '.[] | select(.enabled)'`
+                // failed, while the human table showed all four columns.
+                cli::format::print_json(&plugins)?;
             } else {
                 cli::format::print_plugins(&plugins);
             }

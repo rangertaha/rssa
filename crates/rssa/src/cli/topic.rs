@@ -140,7 +140,11 @@ pub async fn run(client: &Client, command: TopicCommand, json: bool) -> Result<(
 
         TopicCommand::Rename { from, to } => {
             let topic = client.rename_topic(&from, &to).await?;
-            println!("renamed `{from}` to `{}`", topic.name);
+            if json {
+                format::print_json(&topic)?;
+            } else {
+                println!("renamed `{from}` to `{}`", topic.name);
+            }
         }
 
         TopicCommand::Apply { names } => {

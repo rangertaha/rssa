@@ -90,7 +90,7 @@ pub struct UpdateFeed {
 }
 
 /// A search hit: the item plus its BM25 score.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHit {
     #[serde(flatten)]
     pub item: Item,
@@ -102,14 +102,14 @@ pub struct SearchHit {
 /// An owned mirror of `rssa_core::plugin::PluginMeta`, whose `&'static str`
 /// fields cannot be deserialized into.
 /// What a retag visited and changed.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RetagReport {
     pub scanned: u64,
     pub tagged: u64,
     pub topics: Vec<String>,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub name: String,
     pub kind: PluginKind,

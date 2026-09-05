@@ -40,9 +40,19 @@ pub async fn run(
     let mut open: HashMap<Uuid, String> = HashMap::new();
 
     loop {
+        // recv FIRST, like the lanes upstream.
+        //
+        // This is the one task that persists `RunFinished`, and it used to exit
+        // on the first poll after cancellation — before the lanes downstream had
+        // drained. Their drains then published run completions to a bus nobody
+        // was reading, so the run rows stayed `status = running` forever: exactly
+        // the defect the drain change set out to fix, still live because this
+        // lane was not part of it.
+        //
+        // On cancel it keeps reading until the bus goes quiet, so the events
+        // those drains publish are recorded before it stops.
         let event = tokio::select! {
             biased;
-            _ = cancel.cancelled() => break,
             event = stream.recv() => match event {
                 Ok(event) => event,
                 // We fell behind. The open-run map may now have entries whose
@@ -54,56 +64,100 @@ pub async fn run(
                 }
                 Err(RecvError::Closed) => break,
             },
+            _ = cancel.cancelled() => {
+                drain_remaining(&mut stream, &store, &backoff, &mut open).await;
+                break;
+            }
         };
 
-        match event {
-            Event::RunStarted {
-                run_id,
-                source,
-                trigger,
-                ..
-            } => match store.runs().start(&source, trigger).await {
-                Ok(record) => {
-                    open.insert(run_id, record);
-                }
-                Err(e) => tracing::warn!(%source, "could not open a run record: {e}"),
-            },
+        record(&store, &backoff, &mut open, event).await;
+    }
+}
 
-            Event::RunFinished {
-                run_id,
-                source,
-                status,
-                stats,
-                error,
-                transient,
-                ..
-            } => {
-                if let Some(record) = open.remove(&run_id) {
-                    if let Err(e) = store
-                        .runs()
-                        .finish(&record, status, stats.found, stats.stored, error.clone())
-                        .await
-                    {
-                        tracing::warn!(%source, "could not close a run record: {e}");
-                    }
-                }
+/// Persist what one event implies.
+///
+/// Shared by the steady loop and the shutdown drain, so a completion recorded
+/// during shutdown gets exactly the treatment a normal one would rather than a
+/// second copy that drifts.
+async fn record(
+    store: &Store,
+    backoff: &BackoffConfig,
+    open: &mut HashMap<Uuid, String>,
+    event: Event,
+) {
+    match event {
+        Event::RunStarted {
+            run_id,
+            source,
+            trigger,
+            ..
+        } => match store.runs().start(&source, trigger).await {
+            Ok(record) => {
+                open.insert(run_id, record);
+            }
+            Err(e) => tracing::warn!(%source, "could not open a run record: {e}"),
+        },
 
-                if let Err(e) = record_outcome(
-                    &store,
-                    &backoff,
-                    &source,
-                    status,
-                    stats.stored,
-                    error,
-                    transient,
-                )
-                .await
+        Event::RunFinished {
+            run_id,
+            source,
+            status,
+            stats,
+            error,
+            transient,
+            ..
+        } => {
+            if let Some(record) = open.remove(&run_id) {
+                if let Err(e) = store
+                    .runs()
+                    .finish(&record, status, stats.found, stats.stored, error.clone())
+                    .await
                 {
-                    tracing::warn!(%source, "could not record the run outcome: {e}");
+                    tracing::warn!(%source, "could not close a run record: {e}");
                 }
             }
 
-            _ => {}
+            if let Err(e) = record_outcome(
+                store,
+                backoff,
+                &source,
+                status,
+                stats.stored,
+                error,
+                transient,
+            )
+            .await
+            {
+                tracing::warn!(%source, "could not record the run outcome: {e}");
+            }
+        }
+
+        _ => {}
+    }
+}
+
+/// Keep recording until the bus has been quiet for a moment.
+///
+/// The lanes upstream drain after cancellation and publish as they go, so
+/// exiting the instant the token fires would discard exactly the completions
+/// that matter. A short idle timeout bounds this: it ends when nothing more
+/// arrives, not after a fixed wait.
+async fn drain_remaining(
+    stream: &mut tokio::sync::broadcast::Receiver<Event>,
+    store: &Store,
+    backoff: &BackoffConfig,
+    open: &mut HashMap<Uuid, String>,
+) {
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(500);
+    const LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+    let deadline = std::time::Instant::now() + LIMIT;
+
+    while std::time::Instant::now() < deadline {
+        match tokio::time::timeout(QUIET, stream.recv()).await {
+            Ok(Ok(event)) => record(store, backoff, open, event).await,
+            // Quiet, or the bus closed: nothing more is coming.
+            Err(_) | Ok(Err(_)) => break,
         }
     }
 }

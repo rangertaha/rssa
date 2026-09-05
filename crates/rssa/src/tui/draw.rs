@@ -290,7 +290,18 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
                     },
                 )),
                 Cell::from(f.item_count.to_string()),
-                Cell::from(status_text).style(Style::default().fg(status_color)),
+                // A fetch in flight outranks the stored status: an
+                // htop-shaped display is opened to see what is happening NOW,
+                // and the stored status describes the last run, not this one.
+                if app.is_running(&f.id) {
+                    Cell::from("RUN").style(
+                        Style::default()
+                            .fg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    )
+                } else {
+                    Cell::from(status_text).style(Style::default().fg(status_color))
+                },
             ])
         })
         .collect();

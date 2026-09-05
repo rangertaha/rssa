@@ -545,3 +545,28 @@ async fn a_host_with_no_robots_txt_is_fetched() {
     let fetched = try_fetch_polite("feed", http, url).await.unwrap();
     assert_eq!(fetched.items.len(), 2);
 }
+
+// --- language: the ISO 639-1 to 639-3 table ---------------------------------
+
+#[test]
+fn the_language_code_table_has_no_wrong_or_duplicated_mappings() {
+    use rssa_plugins::stages::language::to_iso_639_3;
+
+    // `tg` is Tajik (tgk). It was mapped to `tgl` — Tagalog — which `tl`
+    // already covers, so `only = ["tg"]` kept precisely the wrong language and
+    // dropped everything else, silently.
+    assert_eq!(to_iso_639_3("tg"), "tgk", "tg is Tajik");
+    assert_eq!(to_iso_639_3("tl"), "tgl", "tl is Tagalog");
+    assert_ne!(
+        to_iso_639_3("tg"),
+        to_iso_639_3("tl"),
+        "two different languages must not share a code"
+    );
+
+    // Spot-check a few that must not drift.
+    assert_eq!(to_iso_639_3("en"), "eng");
+    assert_eq!(to_iso_639_3("de"), "deu");
+    // An unknown code is passed through, so a typo filters nothing rather than
+    // everything.
+    assert_eq!(to_iso_639_3("zz"), "zz");
+}

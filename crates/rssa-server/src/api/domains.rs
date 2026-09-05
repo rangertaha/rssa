@@ -133,11 +133,22 @@ pub async fn scan(
     // When the caller gave a full URL — `rssa feed scan http://example.com:8080/`
     // — that URL *is* the page to scan. Rebuilding it from the bare host would
     // silently drop the port and force https, fetching something else entirely.
-    let (url, key) = if let Some(explicit) = &request.url {
+    // Work out both the page to scan and the domain it belongs to.
+    //
+    // When the caller gave a full URL — `rssa feed scan http://example.com:8080/`
+    // — that URL *is* the page to scan. Rebuilding it from the bare host would
+    // silently drop the port and force https, fetching a different origin.
+    //
+    // And when we already HAVE the domain record, we use it rather than
+    // re-deriving a key from a rebuilt URL. That round-trip is not lossless: a
+    // host stored as `example.com:443` rebuilds to `https://example.com:443/`,
+    // whose port is None because 443 is https's default, so the key came back
+    // as `example.com` and `ensure` created a SECOND record for one origin —
+    // the exact defect DomainKey exists to prevent.
+    let (url, existing) = if let Some(explicit) = &request.url {
         let url = Url::parse(explicit)
             .map_err(|e| ApiError::bad_request(format!("`{explicit}`: {e}")))?;
-        let key = DomainKey::of(&url)?;
-        (url, key)
+        (url, None)
     } else if let Some(domain) = state
         .engine
         .store
@@ -145,16 +156,13 @@ pub async fn scan(
         .get(&DomainId::new(&id))
         .await?
     {
-        // The stored host already carries the port when there is one, so this
-        // round-trips back to the same key.
+        // https is an assumption for a bare host, but the record is authoritative
+        // for the key, so a wrong guess about the scheme cannot split the domain.
         let url = Url::parse(&format!("https://{}/", domain.host))
             .map_err(|e| ApiError::bad_request(format!("`{}`: {e}", domain.host)))?;
-        let key = DomainKey::of(&url)?;
-        (url, key)
+        (url, Some(domain))
     } else {
-        let url = scan_url(&id)?;
-        let key = DomainKey::of(&url)?;
-        (url, key)
+        (scan_url(&id)?, None)
     };
 
     let schedules = if request.schedules.is_empty() {
@@ -166,7 +174,13 @@ pub async fn scan(
         Schedule::parse(expr).map_err(ApiError::from)?;
     }
 
-    let domain = state.engine.store.domains().ensure(&key).await?;
+    let domain = match existing {
+        Some(domain) => domain,
+        None => {
+            let key = DomainKey::of(&url)?;
+            state.engine.store.domains().ensure(&key).await?
+        }
+    };
 
     // Already tracked: just run it again rather than failing.
     if let Some(existing) = state.engine.store.sources().by_url(&url).await? {

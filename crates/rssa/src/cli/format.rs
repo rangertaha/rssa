@@ -182,7 +182,14 @@ pub fn print_topics(topics: &[Topic]) {
             } else {
                 t.rules
                     .iter()
-                    .map(|r| format!("{:?}:{}", r.kind, r.pattern).to_lowercase())
+                    // Only the kind is lowercased. Folding the whole composed
+                    // string folded the user's pattern too, so a regex was
+                    // displayed differently from the one stored and running —
+                    // and `\S` (non-whitespace) rendered as `\s`
+                    // (whitespace), inverting what the rule means. Copying the
+                    // displayed value back into `topic update` stored a
+                    // different rule than the one shown.
+                    .map(|r| format!("{}:{}", format!("{:?}", r.kind).to_lowercase(), r.pattern))
                     .collect::<Vec<_>>()
                     .join(", ")
             };

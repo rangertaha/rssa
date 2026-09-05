@@ -107,7 +107,7 @@ const ISO_639_1_TO_3: &[(&str, &str)] = &[
     ("sv", "swe"),
     ("ta", "tam"),
     ("te", "tel"),
-    ("tg", "tgl"),
+    ("tg", "tgk"),
     ("th", "tha"),
     ("tk", "tuk"),
     ("tl", "tgl"),
@@ -123,7 +123,7 @@ const ISO_639_1_TO_3: &[(&str, &str)] = &[
 
 /// Reduce a language code to the three-letter form detection reports, so a
 /// config written either way compares equal to what `detect` returns.
-fn to_iso_639_3(code: &str) -> String {
+pub fn to_iso_639_3(code: &str) -> String {
     let code = code.trim().to_ascii_lowercase();
     match ISO_639_1_TO_3.iter().find(|(two, _)| *two == code) {
         Some((_, three)) => (*three).to_string(),

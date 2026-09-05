@@ -204,3 +204,41 @@ async fn an_empty_batch_does_nothing() {
         .unwrap();
     assert!(out.items.is_empty());
 }
+
+// --- normalize: an over-long tag must not spill into the text ---------------
+
+#[test]
+fn a_tag_with_a_very_long_attribute_is_stripped_not_emitted() {
+    use rssa_plugins::stages::normalize::clean_text;
+
+    // A base64 data: URI in an <img> is routine in newsletter-style feeds, and
+    // longer than the tag window. Emitting it as prose put kilobytes of base64
+    // into the summary and pushed the actual article out, because truncation
+    // runs afterwards.
+    let payload = "A".repeat(4000);
+    let html =
+        format!("<p>Real text.</p><img src=\"data:image/jpeg;base64,{payload}\"><p>More.</p>");
+
+    let cleaned = clean_text(&html);
+    assert!(cleaned.contains("Real text."), "{cleaned}");
+    assert!(
+        !cleaned.contains("base64"),
+        "the tag body leaked into the text: {}",
+        &cleaned[..cleaned.len().min(120)]
+    );
+    assert!(
+        cleaned.len() < 200,
+        "cleaned text should be short, got {}",
+        cleaned.len()
+    );
+}
+
+#[test]
+fn a_bare_less_than_in_prose_is_still_kept() {
+    use rssa_plugins::stages::normalize::clean_text;
+    // The other half of the same judgement: `<3` is not a tag.
+    assert_eq!(
+        clean_text("<3 the new Rust release"),
+        "<3 the new Rust release"
+    );
+}

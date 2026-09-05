@@ -110,6 +110,15 @@ pub enum Confirm {
     DeleteFeed { id: String, url: String },
 }
 
+/// What the Items view is currently displaying.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ItemsSource {
+    /// The newest items, optionally scoped to one feed.
+    Recent,
+    /// The results of a search, which nothing else may overwrite.
+    Search(String),
+}
+
 /// A line in the Log view.
 #[derive(Debug, Clone)]
 pub struct LogLine {
@@ -145,11 +154,26 @@ pub struct App {
 
     /// Selected row in the active view.
     pub selected: usize,
+    /// What the Items view is currently showing.
+    ///
+    /// `items` used to be a bare slot that three writers overwrote — the 30s
+    /// resync, every `ItemsStored` event, and a search — with no agreement
+    /// about what was in it. So search results were silently replaced by the
+    /// scoped feed's newest items a few seconds after they appeared, under a
+    /// stationary cursor, with nothing on screen saying the list had changed.
+    /// Naming the source lets each writer refuse to clobber the others.
+    pub items_showing: ItemsSource,
     /// When set, the Items view is scoped to this feed.
     pub scoped_feed: Option<String>,
     /// Show the DOMAIN -> URI -> URI tree rather than a flat list (F5).
     pub tree: bool,
 
+    /// Feeds with a fetch in flight, so the table can say which.
+    ///
+    /// Cleared on `RunFinished` and on every refresh — a run whose completion
+    /// event was missed (a lagging SSE subscriber drops frames by design) would
+    /// otherwise show as running forever.
+    pub running: std::collections::HashSet<String>,
     pub status: Option<(String, Instant)>,
     pub connected: bool,
     started: Instant,
@@ -173,8 +197,10 @@ impl App {
             metrics: Metrics::default(),
             log: VecDeque::with_capacity(256),
             selected: 0,
+            items_showing: ItemsSource::Recent,
             scoped_feed: None,
             tree: false,
+            running: std::collections::HashSet::new(),
             status: None,
             connected: true,
             started: Instant::now(),
@@ -199,13 +225,17 @@ impl App {
             }
         }
 
-        let query = ItemQuery {
-            feed: self.scoped_feed.clone(),
-            limit: 200,
-            ..Default::default()
-        };
-        if let Ok(items) = self.client.items(&query).await {
-            self.items = items;
+        // A search is showing what the user asked for; a periodic resync must
+        // not silently swap it for something else.
+        if self.items_showing == ItemsSource::Recent {
+            let query = ItemQuery {
+                feed: self.scoped_feed.clone(),
+                limit: 200,
+                ..Default::default()
+            };
+            if let Ok(items) = self.client.items(&query).await {
+                self.items = items;
+            }
         }
         if let Ok(domains) = self.client.domains().await {
             self.domains = domains;
@@ -219,6 +249,11 @@ impl App {
         if let Ok(metrics) = self.client.stats().await {
             self.metrics = metrics;
         }
+
+        // The event bus is lossy by design, so a `RunFinished` can be missed.
+        // A full refresh is the moment to stop believing anything is still
+        // running, rather than showing a spinner that never stops.
+        self.running.clear();
 
         self.clamp_selection();
         self.last_refresh = Instant::now();
@@ -256,6 +291,8 @@ impl App {
                 error,
                 ..
             } => {
+                self.running.remove(source.as_str());
+
                 use rssa_core::model::RunStatus;
                 match status {
                     RunStatus::Failed => self.log(
@@ -278,14 +315,21 @@ impl App {
 
             Event::ItemsStored { .. } => {
                 // Cheaper and simpler than splicing ids into the list, and the
-                // item view is only ever a few hundred rows.
-                let query = ItemQuery {
-                    feed: self.scoped_feed.clone(),
-                    limit: 200,
-                    ..Default::default()
-                };
-                if let Ok(items) = self.client.items(&query).await {
-                    self.items = items;
+                // item view is only ever a few hundred rows. Skipped while a
+                // search is showing, for the same reason `refresh` skips it.
+                if self.items_showing == ItemsSource::Recent {
+                    let query = ItemQuery {
+                        feed: self.scoped_feed.clone(),
+                        limit: 200,
+                        ..Default::default()
+                    };
+                    if let Ok(items) = self.client.items(&query).await {
+                        self.items = items;
+                        // Every other list mutation clamps; this one did not,
+                        // stranding the cursor past the end of a shorter list
+                        // where k/Up appeared dead and actions silently no-op'd.
+                        self.clamp_selection();
+                    }
                 }
             }
 
@@ -317,7 +361,20 @@ impl App {
         }
     }
 
-    fn mark_running(&mut self, _id: &str) {}
+    /// Note that a feed is being fetched right now.
+    ///
+    /// This was an empty function called on every `RunStarted`, so the running
+    /// indicator it exists for did not exist. A fetch is the one thing an
+    /// htop-shaped display is for — you open it to see what is happening now,
+    /// and the answer was always "nothing".
+    fn mark_running(&mut self, id: &str) {
+        self.running.insert(id.to_string());
+    }
+
+    /// Whether a feed is being fetched at this moment.
+    pub fn is_running(&self, id: &str) -> bool {
+        self.running.contains(id)
+    }
 
     async fn refresh_feed(&mut self, id: &str) {
         if let Ok(feed) = self.client.feed(id).await {
@@ -513,6 +570,10 @@ impl App {
     }
 
     pub fn select_previous(&mut self) {
+        // Clamp first: if the cursor is already past the end (a list shrank
+        // under it), moving "up" by one from a stale index would take many
+        // keypresses to become visible.
+        self.clamp_selection();
         self.selected = self.selected.saturating_sub(1);
     }
 

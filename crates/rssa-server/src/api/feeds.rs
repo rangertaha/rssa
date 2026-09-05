@@ -303,6 +303,19 @@ pub async fn update(
         .engine
         .notify(SchedulerCmd::Upsert(updated.id.clone()))
         .await;
+
+    // Tell anyone watching that this feed changed. The TUI has handled this
+    // event since it was written and never received one, so a schedule or
+    // enabled-state change edited from another client sat stale on screen until
+    // the 30-second resync happened to notice.
+    state
+        .engine
+        .events
+        .publish(rssa_core::bus::Event::SourceUpdated {
+            source: updated.id.clone(),
+            at: chrono::Utc::now(),
+        });
+
     Ok(Json(updated.into()))
 }
 
