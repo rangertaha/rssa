@@ -112,6 +112,7 @@ Diagram-first, in [`docs/`](docs/README.md):
 | [Configuration](docs/config.md) | `config.toml`, and where it is found |
 | [HTTP API](docs/api.md) | Endpoints and the live event stream |
 | [TUI](docs/tui.md) | Screen layout and key bindings |
+| [Extending rssa](docs/contributing.md) | Standards, guards, and how to add a plugin |
 
 ## Writing a plugin
 
