@@ -86,6 +86,9 @@ pub async fn run(client: &Client, command: ItemCommand, json: bool) -> Result<()
             starred,
             limit,
         } => {
+            // Whether the request was narrowed, so an empty result can say
+            // which kind of empty it is.
+            let narrowed = feed.is_some() || topic.is_some() || unread || starred;
             let items = client
                 .items(&ItemQuery {
                     feed,
@@ -100,7 +103,7 @@ pub async fn run(client: &Client, command: ItemCommand, json: bool) -> Result<()
             if json {
                 format::print_json(&items)?;
             } else {
-                format::print_items(&items);
+                format::print_items(&items, narrowed);
             }
         }
 

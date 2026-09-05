@@ -32,12 +32,22 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     status_line(frame, app, chunks[2]);
     footer(frame, app, chunks[3]);
 
+    // The reader is drawn outside the match because it answers back: only the
+    // renderer knows how many lines the article wraps to at this width, so it
+    // is the renderer that clamps the scroll.
+    if let Mode::Reading { scroll, .. } = app.mode {
+        let clamped = pager(frame, app, scroll, area);
+        if let Mode::Reading { scroll, .. } = &mut app.mode {
+            *scroll = clamped;
+        }
+        return;
+    }
+
     match &app.mode {
         Mode::Help => help_overlay(frame, area),
-        Mode::Reading { scroll, .. } => pager(frame, app, *scroll, area),
         Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
         Mode::Prompt(prompt) => prompt_overlay(frame, prompt, area),
-        Mode::Tagging(item) => tag_overlay(frame, app, item, area),
+        Mode::Tagging { item, cursor, .. } => tag_overlay(frame, app, item, *cursor, area),
         _ => {}
     }
 }
@@ -927,7 +937,15 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
 /// for and a reader that leaves a fifth of the terminal showing the list behind
 /// it is a dialog, not a pager. Mutt gets this right and it is worth copying:
 /// the index is a place you are, the pager is a place you go.
-fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) {
+/// The full-screen reader. Returns the scroll it actually used.
+///
+/// It clamps: `Paragraph::scroll` silently drops that many lines, so a Space
+/// past the end of a two-line summary left the reader showing a border and a
+/// title and nothing else, with no way to tell that from an article whose body
+/// was not stored. Only this function knows the wrapped line count for this
+/// width, so the clamped value goes back to the caller rather than being
+/// guessed at in the key handler.
+fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
     let Some(item) = app.focused_item() else {
         // The item was pruned, or scrolled out of the loaded window, while it
         // was open. Say so rather than rendering an empty box — and above all
@@ -939,7 +957,7 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) {
                 .wrap(Wrap { trim: false }),
             area,
         );
-        return;
+        return 0;
     };
     frame.render_widget(Clear, area);
 
@@ -994,15 +1012,21 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) {
         .map(|at| format!(" {}/{} ", at + 1, app.visible_items().len()))
         .unwrap_or_default();
 
-    frame.render_widget(
-        Paragraph::new(text)
-            .scroll((scroll, 0))
-            .block(Block::default().borders(Borders::ALL).title(format!(
-                "{position}— q back · Space page · J/K next/prev · o open · t tag "
-            )))
-            .wrap(Wrap { trim: true }),
-        area,
-    );
+    let paragraph = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title(format!(
+            "{position}— q back · Space page · J/K next/prev · o open · t tag "
+        )))
+        .wrap(Wrap { trim: true });
+
+    // The last page, and no further. `line_count` includes the block's two
+    // border rows and the viewport spends two on them as well, so the maximum
+    // scroll is simply the wrapped height less the pane's, and an article
+    // shorter than the pane cannot scroll at all.
+    let total = paragraph.line_count(area.width) as u16;
+    let scroll = scroll.min(total.saturating_sub(area.height));
+
+    frame.render_widget(paragraph.scroll((scroll, 0)), area);
+    scroll
 }
 
 /// A one-line question with what has been typed so far.
@@ -1035,7 +1059,13 @@ fn prompt_overlay(frame: &mut Frame, prompt: &super::app::Prompt, area: Rect) {
 /// The whole list is shown rather than only what is set, because the question
 /// a person has open is "which of my tags belong on this?" — and answering it
 /// from a list of what is already there is answering a different one.
-fn tag_overlay(frame: &mut Frame, app: &App, item: &str, area: Rect) {
+/// The topic picker.
+///
+/// Windowed around the cursor. Without that, a vocabulary longer than the
+/// terminal drew the first N topics and nothing else: moving past N moved a
+/// highlight that had left the screen, and Space toggled a topic the user
+/// could not see. `log_view` windows for the same reason.
+fn tag_overlay(frame: &mut Frame, app: &App, item: &str, cursor: usize, area: Rect) {
     let carried: Vec<_> = app
         .items
         .iter()
@@ -1047,11 +1077,16 @@ fn tag_overlay(frame: &mut Frame, app: &App, item: &str, area: Rect) {
     let area = centered_fixed(area, 50, height.max(5));
     frame.render_widget(Clear, area);
 
+    // Two rows of the box are its borders and two more are the blank line and
+    // the hint below the list, so that is what the topics have left.
+    let visible = area.height.saturating_sub(4).max(1) as usize;
+    let first = cursor.saturating_sub(visible.saturating_sub(1));
+
     let mut lines: Vec<Line> = Vec::new();
-    for (i, topic) in app.topics.iter().enumerate() {
+    for (i, topic) in app.topics.iter().enumerate().skip(first).take(visible) {
         let on = carried.contains(&topic.id);
         let mark = if on { "[x] " } else { "[ ] " };
-        let style = if i == app.selected {
+        let style = if i == cursor {
             Style::default()
                 .bg(Color::Blue)
                 .add_modifier(Modifier::BOLD)
@@ -1066,8 +1101,17 @@ fn tag_overlay(frame: &mut Frame, app: &App, item: &str, area: Rect) {
         )));
     }
     lines.push(Line::from(""));
+    let hint = if app.topics.len() > visible {
+        format!(
+            "{}/{} · Space toggles, Esc closes",
+            cursor + 1,
+            app.topics.len()
+        )
+    } else {
+        "Space toggles, Esc closes".to_string()
+    };
     lines.push(Line::from(Span::styled(
-        "Space toggles, Esc closes",
+        hint,
         Style::default().fg(Color::DarkGray),
     )));
 
@@ -1465,5 +1509,128 @@ mod render_tests {
             let text = frame_text(&mut app, w, h);
             assert!(!text.is_empty(), "{w}x{h} rendered nothing");
         }
+    }
+}
+
+#[cfg(test)]
+mod overlay_tests {
+    use super::*;
+    use crate::tui::app::{App, Mode, View};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use rssa_client::Client;
+    use rssa_core::model::{Item, Topic};
+
+    fn app() -> App {
+        App::new(Client::new("http://127.0.0.1:1", None).unwrap())
+    }
+
+    fn item(id: &str, body: &str) -> Item {
+        Item {
+            id: Some(rssa_core::model::ItemId::new(id)),
+            source: rssa_core::model::SourceId::new("1"),
+            domain: rssa_core::model::DomainId::new("d1"),
+            url: format!("https://example.com/{id}"),
+            guid: None,
+            fingerprint: id.into(),
+            title: "A short story".into(),
+            summary: Some(body.into()),
+            content: None,
+            author: None,
+            lang: None,
+            published_at: None,
+            fetched_at: chrono::Utc::now(),
+            categories: Vec::new(),
+            topics: Vec::new(),
+            media: Vec::new(),
+            provenance: Vec::new(),
+            read: false,
+            starred: false,
+            extra: Default::default(),
+        }
+    }
+
+    fn topic(name: &str) -> Topic {
+        Topic {
+            id: rssa_core::model::TopicId::new(name),
+            name: name.into(),
+            slug: name.into(),
+            description: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    fn frame_text(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// The reader cannot be scrolled past the end of the article.
+    ///
+    /// `Paragraph::scroll` simply drops that many lines, so one Space on a
+    /// two-line summary left a bordered box with nothing in it — which looks
+    /// exactly like an article whose body was never stored, and only `g` or
+    /// several `-` got back.
+    #[test]
+    fn the_reader_will_not_scroll_past_the_article() {
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "One short paragraph, and that is all.")];
+        app.mode = Mode::Reading {
+            item: "i1".into(),
+            scroll: 400,
+        };
+
+        let text = frame_text(&mut app, 80, 24);
+        assert!(
+            text.contains("A short story"),
+            "the article must still be on screen:\n{text}"
+        );
+        match app.mode {
+            Mode::Reading { scroll, .. } => assert_eq!(
+                scroll, 0,
+                "an article shorter than the pane cannot scroll at all"
+            ),
+            ref other => panic!("still reading, surely: {other:?}"),
+        }
+    }
+
+    /// The topic picker windows around its cursor.
+    ///
+    /// Without it, a vocabulary longer than the terminal drew the first N
+    /// topics only: moving past N moved a highlight that had left the screen,
+    /// and Space toggled a topic the user could not see.
+    #[test]
+    fn the_topic_picker_shows_the_topic_under_the_cursor() {
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "body")];
+        app.topics = (0..40).map(|i| topic(&format!("topic-{i:02}"))).collect();
+        app.mode = Mode::Tagging {
+            item: "i1".into(),
+            cursor: 37,
+            reading: None,
+        };
+
+        let text = frame_text(&mut app, 80, 24);
+        assert!(
+            text.contains("topic-37"),
+            "the topic under the cursor must be drawn:\n{text}"
+        );
+        assert!(
+            text.contains("38/40"),
+            "and the overlay must say where in the list it is:\n{text}"
+        );
     }
 }

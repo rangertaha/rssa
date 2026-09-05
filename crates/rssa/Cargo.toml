@@ -31,7 +31,11 @@ url.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
-ratatui = "0.30"
+# `unstable-rendered-line-info` is `Paragraph::line_count`, which is how the
+# reader knows how far it can scroll. The alternative is re-implementing
+# ratatui's word wrapping to count the lines it would produce, which would be
+# wrong the first time the wrapper changed.
+ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 crossterm = { version = "0.29", features = ["event-stream"] }
 rmcp = { version = "3.2", features = ["server", "transport-io", "macros", "schemars"] }
 schemars = "1"

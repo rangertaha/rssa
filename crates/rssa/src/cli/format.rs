@@ -139,11 +139,10 @@ pub fn table<const N: usize>(headers: &[&str; N], rows: &[[String; N]]) {
 /// which 404s rather than returning an empty list.
 pub fn print_feeds_filtered(feeds: &[Feed], filtered: bool) {
     if feeds.is_empty() {
-        if filtered {
-            println!("No feeds match. Drop the filters to see everything.");
-        } else {
-            println!("No feeds tracked. Add one with `rssa feed create <url>`.");
-        }
+        print_empty(
+            filtered,
+            "No feeds tracked. Add one with `rssa feed create <url>`.",
+        );
         return;
     }
 
@@ -235,7 +234,9 @@ pub fn print_topics(topics: &[Topic]) {
 /// Nesting is shown by indenting the `FIELD` column, because that is where a
 /// child rule differs from a sibling: it is asked of what its parent matched,
 /// not of the whole document. A rule with children has no field of its own —
-/// it narrows, and the blank says so.
+/// it narrows, and the `·` says so. (The server refuses a rule that has both,
+/// so the only way to see a field beside children is a row stored before that
+/// check existed; it is printed as it is stored rather than as it behaves.)
 pub fn print_extract_rules(rules: &[ExtractRule]) {
     if rules.is_empty() {
         println!("No extraction rules. Set some with `rssa feed rules <url> --from rules.toml`.");
@@ -285,9 +286,38 @@ pub fn print_search(hits: &[SearchHit]) {
 /// The date column is the published time and falls back to the fetched one,
 /// because a feed that omits `pubDate` would otherwise leave a column of dashes
 /// where the reader is looking for recency.
-pub fn print_items(items: &[Item]) {
+/// The "nothing here" line, for a list that came back empty.
+///
+/// An empty result means two different things and the difference matters:
+/// `filtered` says the caller narrowed the request, so the store may be full
+/// of things that simply did not match — a mistyped `--status`, a `--topic`
+/// that does not exist. Telling someone with 50,000 stored items to go and
+/// create their first feed is worse than saying nothing.
+///
+/// It lives here, taking the flag rather than reading it off the data, because
+/// this is the second printer to get it wrong: `feed list` was fixed and
+/// `item list` still said "No items. Track a feed…" for
+/// `--feed … --unread`. Every list printer routes its empty case through this.
+pub fn print_empty(filtered: bool, nothing_at_all: &str) {
+    println!("{}", empty_message(filtered, nothing_at_all));
+}
+
+/// The choice [`print_empty`] makes, without the printing, so it can be tested.
+pub fn empty_message(filtered: bool, nothing_at_all: &str) -> &str {
+    if filtered {
+        "Nothing matches. Drop the filters to see everything."
+    } else {
+        nothing_at_all
+    }
+}
+
+/// `filtered` is whether the caller narrowed the list — see [`print_empty`].
+pub fn print_items(items: &[Item], filtered: bool) {
     if items.is_empty() {
-        println!("No items. Track a feed with `rssa feed create <url>`.");
+        print_empty(
+            filtered,
+            "No items. Track a feed with `rssa feed create <url>`.",
+        );
         return;
     }
 
@@ -482,6 +512,29 @@ pub fn confirm(question: &str) -> Result<bool> {
 
 #[cfg(test)]
 mod tests {
+    /// A narrowed list that matched nothing must not claim the store is empty.
+    ///
+    /// `feed list` was fixed for this and `item list` was not, which is how
+    /// `rssa item list --feed … --unread` came to tell someone with fifty
+    /// thousand stored items to go and create their first feed. Both now route
+    /// through one helper, and this pins the choice it makes.
+    #[test]
+    fn an_empty_filtered_list_says_it_is_the_filter() {
+        let nothing = "No items. Track a feed with `rssa feed create <url>`.";
+
+        assert_eq!(super::empty_message(false, nothing), nothing);
+
+        let filtered = super::empty_message(true, nothing);
+        assert!(
+            filtered.contains("filters"),
+            "a narrowed list must blame the filters: {filtered}"
+        );
+        assert!(
+            !filtered.contains("feed create"),
+            "and must not tell someone with a full store to start over: {filtered}"
+        );
+    }
+
     use super::*;
 
     #[test]

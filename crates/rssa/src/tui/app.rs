@@ -112,7 +112,26 @@ pub enum Mode {
     /// The cursor moves over the topic list and Space toggles each on or off
     /// for that item, so tagging is a state you can see rather than a command
     /// you have to remember the syntax of.
-    Tagging(String),
+    ///
+    /// **The cursor is the mode's own, not `App::selected`.** It borrowed the
+    /// index cursor at first, and `App::selected` belongs to the item list:
+    /// every background refresh and every `ItemsStored` event runs
+    /// `clamp_selection`, which clamps it to the number of *items*. With three
+    /// items on screen and twelve topics, sitting on topic 8 for thirty
+    /// seconds moved the highlight to topic 2 on its own, and the next Space
+    /// tagged whatever it had landed on. An overlay's cursor indexes the
+    /// overlay's list; nothing else may touch it.
+    Tagging {
+        item: String,
+        cursor: usize,
+        /// The pager scroll to return to, when the tagger was opened from the
+        /// reader. `None` when it was opened from the index.
+        ///
+        /// Without it, tagging an article you were reading dropped you back to
+        /// the top of the index — the article closed by a keystroke that says
+        /// nothing about closing it.
+        reading: Option<u16>,
+    },
     /// The pager: one item, full screen, scrolled.
     ///
     /// Pinned by id, not by the cursor. It used to re-resolve the article from

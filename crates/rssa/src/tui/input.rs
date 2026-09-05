@@ -34,7 +34,11 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
         }
         Mode::Reading { item, scroll } => reading(app, key, item, scroll).await,
         Mode::Prompt(prompt) => prompting(app, key, prompt).await,
-        Mode::Tagging(item) => tagging(app, key, item).await,
+        Mode::Tagging {
+            item,
+            cursor,
+            reading,
+        } => tagging(app, key, item, cursor, reading).await,
         Mode::Confirming(confirm) => confirming(app, key, confirm).await,
         Mode::Filtering => text_entry(app, key, false).await,
         Mode::Searching => text_entry(app, key, true).await,
@@ -308,16 +312,34 @@ async fn move_in_pager(app: &mut App, delta: isize) {
 ///
 /// The cursor is reused for the topic list while it is open, so it starts at
 /// the top rather than wherever the item list happened to be.
+/// Open the tag picker for the article in hand.
+///
+/// "In hand" is the pinned one when the pager is open and the selected row
+/// otherwise — the same rule `o` and `*` follow. Reading the third story while
+/// two new ones arrive moves the cursor off it, and taking the id from the
+/// cursor tagged whichever story had slid under it.
 fn open_tagger(app: &mut App) {
-    let Some(id) = app.selected_item().and_then(|i| i.id.clone()) else {
+    let reading = match &app.mode {
+        Mode::Reading { scroll, .. } => Some(*scroll),
+        _ => None,
+    };
+    let focused = if reading.is_some() {
+        app.focused_item()
+    } else {
+        app.selected_item()
+    };
+    let Some(id) = focused.and_then(|i| i.id.clone()) else {
         return;
     };
     if app.topics.is_empty() {
         app.set_status("no topics yet — add one in the Topics view (Tab)");
         return;
     }
-    app.mode = Mode::Tagging(id.as_str().to_string());
-    app.selected = 0;
+    app.mode = Mode::Tagging {
+        item: id.as_str().to_string(),
+        cursor: 0,
+        reading,
+    };
 }
 
 async fn confirming(app: &mut App, key: KeyEvent, confirm: Confirm) -> Result<bool> {
@@ -414,23 +436,45 @@ async fn prompting(app: &mut App, key: KeyEvent, mut prompt: Prompt) -> Result<b
 /// The cursor moves over the whole topic list and Space toggles each on or off
 /// for the pinned item, so what an item carries is visible while you change it
 /// rather than something you have to remember having typed.
-async fn tagging(app: &mut App, key: KeyEvent, item: String) -> Result<bool> {
+async fn tagging(
+    app: &mut App,
+    key: KeyEvent,
+    item: String,
+    cursor: usize,
+    reading: Option<u16>,
+) -> Result<bool> {
+    // Every arm that moves the cursor writes the mode back, because the cursor
+    // lives in the mode — see `Mode::Tagging`.
+    let stay = |app: &mut App, cursor: usize| {
+        app.mode = Mode::Tagging {
+            item: item.clone(),
+            cursor,
+            reading,
+        };
+    };
+
     match key.code {
         KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
-            app.mode = Mode::Normal;
-            app.clamp_selection();
+            // Back to the article when the tagger was opened from it.
+            app.mode = match reading {
+                Some(scroll) => Mode::Reading {
+                    item: item.clone(),
+                    scroll,
+                },
+                None => Mode::Normal,
+            };
         }
         KeyCode::Down | KeyCode::Char('j') => {
             let count = app.topics.len();
             if count > 0 {
-                app.selected = (app.selected + 1).min(count - 1);
+                stay(app, (cursor + 1).min(count - 1));
             }
         }
         KeyCode::Up | KeyCode::Char('k') => {
-            app.selected = app.selected.saturating_sub(1);
+            stay(app, cursor.saturating_sub(1));
         }
         KeyCode::Char(' ') => {
-            let Some(topic) = app.topics.get(app.selected).cloned() else {
+            let Some(topic) = app.topics.get(cursor).cloned() else {
                 return Ok(false);
             };
             let carried = app
@@ -645,5 +689,163 @@ fn open_selected(app: &mut App) {
     {
         Ok(_) => app.set_status(format!("opened in {browser}")),
         Err(e) => app.set_status(format!("could not run {browser}: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rssa_client::Client;
+    use rssa_core::model::{Item, Topic};
+
+    fn app() -> App {
+        let client = Client::new("http://127.0.0.1:1", None).expect("a client");
+        App::new(client)
+    }
+
+    fn item(id: &str, title: &str) -> Item {
+        Item {
+            id: Some(rssa_core::model::ItemId::new(id)),
+            source: rssa_core::model::SourceId::new("1"),
+            domain: rssa_core::model::DomainId::new("d1"),
+            url: format!("https://example.com/{id}"),
+            guid: None,
+            fingerprint: id.into(),
+            title: title.into(),
+            summary: None,
+            content: None,
+            author: None,
+            lang: None,
+            published_at: None,
+            fetched_at: chrono::Utc::now(),
+            categories: Vec::new(),
+            topics: Vec::new(),
+            media: Vec::new(),
+            provenance: Vec::new(),
+            read: false,
+            starred: false,
+            extra: Default::default(),
+        }
+    }
+
+    fn topic(name: &str) -> Topic {
+        Topic {
+            id: rssa_core::model::TopicId::new(name),
+            name: name.into(),
+            slug: name.into(),
+            description: None,
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    /// `t` in the reader tags the article being read, not the row under it.
+    ///
+    /// The list is reloaded under the pager constantly and it is newest-first,
+    /// so the cursor drifts off the open article within seconds of two stories
+    /// arriving. `o` and `*` were already pinned; the tagger took the id from
+    /// the cursor and so put the topic on whichever story had slid underneath.
+    #[test]
+    fn tagging_from_the_reader_tags_the_article_being_read() {
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "First"), item("i2", "Second")];
+        app.topics = vec![topic("rust")];
+        app.selected = 1;
+        app.mode = Mode::Reading {
+            item: "i2".into(),
+            scroll: 7,
+        };
+
+        // Two newer stories arrive; the cursor now points somewhere else.
+        app.items = vec![
+            item("i3", "Newest"),
+            item("i4", "Newer"),
+            item("i1", "First"),
+            item("i2", "Second"),
+        ];
+        assert_eq!(
+            app.selected_item().map(|i| i.title.clone()),
+            Some("Newer".into()),
+            "the cursor really has drifted, or this test proves nothing"
+        );
+
+        open_tagger(&mut app);
+        match &app.mode {
+            Mode::Tagging {
+                item,
+                cursor,
+                reading,
+            } => {
+                assert_eq!(item, "i2", "the tagger must be pinned to the open article");
+                assert_eq!(*cursor, 0);
+                assert_eq!(
+                    *reading,
+                    Some(7),
+                    "and must remember the page the reader was on"
+                );
+            }
+            other => panic!("expected the tagger to open: {other:?}"),
+        }
+    }
+
+    /// Closing the tagger returns to the article it was opened from.
+    #[tokio::test]
+    async fn leaving_the_tagger_goes_back_to_the_reader() {
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "First")];
+        app.topics = vec![topic("rust"), topic("news")];
+        app.mode = Mode::Reading {
+            item: "i1".into(),
+            scroll: 12,
+        };
+        open_tagger(&mut app);
+
+        handle(&mut app, key(KeyCode::Esc)).await.unwrap();
+        assert_eq!(
+            app.mode,
+            Mode::Reading {
+                item: "i1".into(),
+                scroll: 12
+            },
+            "Esc in the tagger must not close the article as well"
+        );
+    }
+
+    /// The tagger's cursor is its own, and a background refresh cannot move it.
+    ///
+    /// It used to borrow `App::selected`, which belongs to the item list: every
+    /// 30-second refresh and every `ItemsStored` runs `clamp_selection`, so
+    /// three items on screen and twelve topics meant the highlight walked back
+    /// to topic 3 on its own and the next Space toggled whatever it landed on.
+    #[tokio::test]
+    async fn a_refresh_cannot_move_the_tag_cursor() {
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "a"), item("i2", "b"), item("i3", "c")];
+        app.topics = (0..12).map(|i| topic(&format!("t{i}"))).collect();
+        app.mode = Mode::Reading {
+            item: "i1".into(),
+            scroll: 0,
+        };
+        open_tagger(&mut app);
+
+        for _ in 0..8 {
+            handle(&mut app, key(KeyCode::Char('j'))).await.unwrap();
+        }
+        assert!(matches!(app.mode, Mode::Tagging { cursor: 8, .. }));
+
+        // What the refresh timer does to the item cursor.
+        app.clamp_selection();
+
+        assert!(
+            matches!(app.mode, Mode::Tagging { cursor: 8, .. }),
+            "the tag cursor must not follow the item list: {:?}",
+            app.mode
+        );
+    }
+
+    fn key(code: KeyCode) -> Event {
+        Event::Key(KeyEvent::new(code, KeyModifiers::NONE))
     }
 }

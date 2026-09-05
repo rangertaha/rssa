@@ -27,7 +27,11 @@ is undersized, and it turns colour well before it starts
 `Tab` and `Shift-Tab` cycle five panes:
 
 - **Feeds** — the main table. Sortable, filterable, and where the F-keys act.
-- **Items** — what has been collected, newest first. `Enter` opens a reader pane.
+- **Items** — what has been collected, newest first. `Enter` opens the article
+  full screen and `t` tags it. Both are pinned to the article you chose, not to
+  the row: the list is newest-first and reloads under you, so the row moves
+  while you read. Closing the tagger returns you to the article rather than to
+  the index.
 - **Domains** — feeds, items and failures aggregated per host.
 - **Topics** — the tag vocabulary. `n` adds one, `e` edits its description,
   `F9` deletes it. Nothing derives a topic; `t` on an item is what puts one on.
@@ -53,6 +57,8 @@ Items
   m                mark read / unread
   *                star
   o                open in $BROWSER
+  Enter            read it full screen: Space/- page, J/K next/previous
+  t                tag it: Space toggles a topic, Esc goes back
 
 F3  /              search        F4   filter
 F1  ?              help          F10  q   quit
