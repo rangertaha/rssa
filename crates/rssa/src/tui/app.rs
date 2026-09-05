@@ -220,7 +220,39 @@ impl App {
 
     /// Reload everything from the API.
     pub async fn refresh(&mut self) {
-        match self.client.feeds().await {
+        // Concurrently, not one after another.
+        //
+        // This is awaited from inside the event loop's `select!` arms, and an
+        // arm's body must return before the loop can draw or read a key again.
+        // Six sequential calls against a daemon that accepts the connection and
+        // then does not answer is six times the client's 30-second timeout —
+        // three minutes with the terminal frozen and `q` unread, since in raw
+        // mode `q` is a key event this loop has to read. Concurrently it is one
+        // timeout, and on a healthy daemon it is also simply faster.
+        //
+        // A search is showing what the user asked for, so a periodic resync
+        // must not silently swap it for something else.
+        let items = (self.items_showing == ItemsSource::Recent).then(|| ItemQuery {
+            feed: self.scoped_feed.clone(),
+            limit: 200,
+            ..Default::default()
+        });
+
+        let (feeds, items, domains, topics, plugins, metrics) = tokio::join!(
+            self.client.feeds(),
+            async {
+                match &items {
+                    Some(query) => Some(self.client.items(query).await),
+                    None => None,
+                }
+            },
+            self.client.domains(),
+            self.client.topics(),
+            self.client.plugins(),
+            self.client.stats(),
+        );
+
+        match feeds {
             Ok(feeds) => {
                 self.feeds = feeds;
                 self.connected = true;
@@ -230,29 +262,19 @@ impl App {
                 self.log(LogLevel::Error, format!("could not list feeds: {e}"));
             }
         }
-
-        // A search is showing what the user asked for; a periodic resync must
-        // not silently swap it for something else.
-        if self.items_showing == ItemsSource::Recent {
-            let query = ItemQuery {
-                feed: self.scoped_feed.clone(),
-                limit: 200,
-                ..Default::default()
-            };
-            if let Ok(items) = self.client.items(&query).await {
-                self.items = items;
-            }
+        if let Some(Ok(items)) = items {
+            self.items = items;
         }
-        if let Ok(domains) = self.client.domains().await {
+        if let Ok(domains) = domains {
             self.domains = domains;
         }
-        if let Ok(topics) = self.client.topics().await {
+        if let Ok(topics) = topics {
             self.topics = topics;
         }
-        if let Ok(plugins) = self.client.plugins().await {
+        if let Ok(plugins) = plugins {
             self.plugins = plugins;
         }
-        if let Ok(metrics) = self.client.stats().await {
+        if let Ok(metrics) = metrics {
             self.metrics = metrics;
         }
 

@@ -76,6 +76,20 @@ impl Fingerprint {
         };
 
         if let Some(value) = primary.or(secondary) {
+            // A URL identifies a story globally. A guid does not: RSS only
+            // requires it to be unique *within one feed*, and
+            // `isPermaLink="false"` says so explicitly — so `<guid>1234</guid>`
+            // is a perfectly ordinary thing for two unrelated publishers to
+            // emit. Hashing it unscoped made those two stories the same item,
+            // and whichever arrived second was silently dropped by `dedupe` as
+            // a duplicate and never stored or exported.
+            //
+            // So a guid that is not itself a URL is scoped to its source. That
+            // is what the standard says it means, and it is what `per_source`
+            // does for everything else.
+            if !looks_like_url(value) {
+                return format!("g\x1f{}\x1f{value}", item.source.as_str());
+            }
             return format!("u\x1f{value}");
         }
 
@@ -87,6 +101,16 @@ impl Fingerprint {
             .unwrap_or_default();
         format!("t\x1f{}\x1f{date}", item.title.trim().to_lowercase())
     }
+}
+
+/// Whether an identifier is a URL, and so globally unique on its own.
+///
+/// Deliberately shallow: a scheme and `://`. Anything cleverer would be a
+/// judgement that changes fingerprints when it is refined, and a fingerprint
+/// that changes is an article stored twice.
+fn looks_like_url(value: &str) -> bool {
+    let value = value.trim();
+    value.starts_with("http://") || value.starts_with("https://")
 }
 
 #[async_trait]
@@ -157,6 +181,39 @@ mod tests {
 
     fn fp() -> Fingerprint {
         Fingerprint::new(FingerprintOptions::default())
+    }
+
+    #[test]
+    fn two_feeds_that_number_their_entries_do_not_collide() {
+        // RSS only requires a guid to be unique WITHIN one feed, and
+        // `isPermaLink="false"` says so outright — so `<guid>1234</guid>` is an
+        // ordinary thing for two unrelated publishers to emit. Hashing it
+        // unscoped made those two stories one item, and whichever arrived
+        // second was dropped by `dedupe` as a duplicate: never stored, never
+        // exported, counted only as `stats.duplicates`.
+        let f = Fingerprint::new(FingerprintOptions {
+            prefer_guid: true,
+            per_source: false,
+        });
+
+        let mut a = item("https://a.example/one", Some("1234"), "One");
+        a.source = SourceId::new("feed-a");
+
+        let mut b = item("https://b.example/other", Some("1234"), "Other");
+        b.source = SourceId::new("feed-b");
+
+        assert_ne!(
+            f.compute(&a),
+            f.compute(&b),
+            "two publishers numbering their own entries must not share an item"
+        );
+
+        // A guid that IS a URL identifies a story globally, so the same story
+        // syndicated to two feeds still merges into one item — which is the
+        // whole point of `per_source = false`.
+        a.guid = Some("https://origin.example/story".into());
+        b.guid = Some("https://origin.example/story".into());
+        assert_eq!(f.compute(&a), f.compute(&b));
     }
 
     #[test]
