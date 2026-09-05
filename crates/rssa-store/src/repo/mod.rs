@@ -6,7 +6,7 @@ mod runs;
 mod sources;
 mod topics;
 
-pub use domains::Domains;
+pub use domains::{DomainKey, Domains};
 pub use items::{ItemFilter, Items, SearchHit};
 pub use runs::Runs;
 pub use sources::{SourceUpdate, Sources};

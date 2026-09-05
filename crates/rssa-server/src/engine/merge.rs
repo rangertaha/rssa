@@ -17,10 +17,11 @@
 
 use chrono::Utc;
 use rssa_core::bus::{DownloadResult, Event, EventBus, SchedulerCmd};
-use rssa_core::model::{DomainId, Item, RawItem, RunStatus, SourceId};
+use rssa_core::model::{Domain, DomainId, Item, RawItem, RunStatus, SourceId};
 use rssa_core::plugin::{Batch, BatchStats};
 use std::collections::HashMap;
-use tokio::sync::mpsc;
+use std::sync::Arc;
+use tokio::sync::{mpsc, Mutex};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -60,6 +61,7 @@ pub async fn run(
     commands: mpsc::Sender<SchedulerCmd>,
     events: EventBus,
     store: rssa_store::Store,
+    domains: Arc<Mutex<HashMap<SourceId, Domain>>>,
     cancel: CancellationToken,
 ) {
     let mut pending: HashMap<Uuid, Pending> = HashMap::new();
@@ -117,6 +119,7 @@ pub async fn run(
                         &store,
                         &commands,
                         &events,
+                        &domains,
                         &result.source,
                         &fetched.discovered,
                     )
@@ -207,10 +210,16 @@ const MAX_DISCOVERED_PER_RUN: usize = 50;
 /// as the page it was found on. Already-tracked URLs are skipped rather than
 /// being reported as errors — rediscovering the same feed on every scan is the
 /// normal case.
+///
+/// Each also inherits the parent's domain *record*, registered into the shared
+/// map the way the two other source-creation paths do. This was the one path
+/// that created sources without registering them, and it left the download
+/// lane to invent a `Domain` for every discovered URI it fetched.
 async fn register_discovered(
     store: &rssa_store::Store,
     commands: &mpsc::Sender<SchedulerCmd>,
     events: &EventBus,
+    domains: &Arc<Mutex<HashMap<SourceId, Domain>>>,
     parent_id: &SourceId,
     discovered: &[url::Url],
 ) {
@@ -246,6 +255,10 @@ async fn register_discovered(
         match created {
             Ok(source) => {
                 tracing::info!(%url, parent = %parent_id, "discovered a new URI");
+                domains
+                    .lock()
+                    .await
+                    .insert(source.id.clone(), domain.clone());
                 events.publish(Event::SourceDiscovered {
                     source: source.id.clone(),
                     parent: Some(parent_id.clone()),
@@ -429,6 +442,7 @@ mod tests {
             channels.commands.clone(),
             channels.events.clone(),
             store,
+            Arc::new(Mutex::new(HashMap::new())),
             CancellationToken::new(),
         ));
 

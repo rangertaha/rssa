@@ -56,7 +56,9 @@ fn cfg(pairs: &[(&str, toml::Value)]) -> PluginConfig {
 async fn the_store_exporter_counts_new_items_and_duplicates_separately() {
     let store = Store::memory().await.unwrap();
     // The exporter writes real rows, so the source and domain must exist.
-    let domain = store.domains().ensure("example.com").await.unwrap();
+    let key =
+        rssa_store::repo::DomainKey::of(&url::Url::parse("https://example.com/").unwrap()).unwrap();
+    let domain = store.domains().ensure(&key).await.unwrap();
     let source = store
         .sources()
         .create(

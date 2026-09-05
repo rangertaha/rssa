@@ -746,7 +746,9 @@ async fn the_retention_sweep_actually_runs() {
     })
     .await;
 
-    let domain = h.store.domains().ensure("example.com").await.unwrap();
+    let key =
+        rssa_store::repo::DomainKey::of(&url::Url::parse("https://example.com/").unwrap()).unwrap();
+    let domain = h.store.domains().ensure(&key).await.unwrap();
     let source = h
         .store
         .sources()
@@ -844,4 +846,135 @@ async fn a_blank_token_cannot_open_a_public_listener() {
             "the error should name the cause: {err}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_feed_and_a_scan_on_one_origin_share_one_domain() {
+    // The regression test for the split-domain bug. The local origin listens on
+    // an ephemeral port, so every URL here carries one — which is exactly the
+    // case that used to produce two records: `rssa feed create` keyed the
+    // domain on the bare host while `rssa feed scan` keyed it on `host:port`.
+    // Per-domain totals then split across the two, and asking for either one by
+    // name found only half the feeds.
+    let h = Harness::start().await;
+    let host = h.origin.addr.to_string();
+
+    h.client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .expect("the feed should be created");
+
+    h.client
+        .scan(&h.origin.url("/"), &[])
+        .await
+        .expect("the scan should be accepted");
+
+    let domains = h.client.domains().await.unwrap();
+    let hosts: Vec<&str> = domains.iter().map(|d| d.host.as_str()).collect();
+    assert_eq!(
+        domains.len(),
+        1,
+        "one origin is one domain record, but got {hosts:?}"
+    );
+    assert_eq!(
+        domains[0].host, host,
+        "the port belongs in the key: {} and {host} are different origins",
+        domains[0].host
+    );
+}
+
+#[tokio::test]
+async fn feeds_can_be_listed_by_domain_host() {
+    // `rssa feed list --domain example.com` — the CLI declares that argument as
+    // a HOST, and the API documents domains as addressable by host. The filter
+    // used to pass the value through as a record id, so a host matched nothing
+    // and the command reported an empty list for a domain that had feeds.
+    let h = Harness::start().await;
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let by_host = h
+        .client
+        .feeds_filtered(Some(&h.origin.addr.to_string()), None, None)
+        .await
+        .expect("a host must be an acceptable domain filter");
+    assert_eq!(
+        by_host.len(),
+        1,
+        "the feed under that host should be listed"
+    );
+    assert_eq!(by_host[0].id, feed.id);
+
+    // The record id keeps working; this filter accepts either.
+    let by_id = h
+        .client
+        .feeds_filtered(Some(&feed.domain), None, None)
+        .await
+        .unwrap();
+    assert_eq!(by_id.len(), 1);
+    assert_eq!(by_id[0].id, feed.id);
+
+    // A host nobody tracks is a 404. "There is no such domain" and "that domain
+    // has no feeds" are different answers, and an empty list said the wrong one.
+    let err = h
+        .client
+        .feeds_filtered(Some("nowhere.example"), None, None)
+        .await
+        .expect_err("an unknown host must not be reported as an empty list");
+    assert!(err.is_not_found(), "expected a 404, got: {err}");
+}
+
+#[tokio::test]
+async fn disabling_a_domain_is_recorded_on_the_domain_itself() {
+    // The endpoint used to disable the child feeds and then return the domain
+    // record it had read *before* the change, so the response said
+    // `enabled: true` immediately after the caller set it to false — and every
+    // later `GET /api/v1/domains` repeated it, because nothing was ever written.
+    let h = Harness::start().await;
+    h.client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let host = h.origin.addr.to_string();
+
+    let updated = h.client.set_domain_enabled(&host, false).await.unwrap();
+    assert!(
+        !updated.enabled,
+        "the response must describe the record as it now stands"
+    );
+
+    let listed = h.client.domains().await.unwrap();
+    let stored = listed
+        .iter()
+        .find(|d| d.host == host)
+        .expect("the domain should still be listed");
+    assert!(!stored.enabled, "and the change must have been persisted");
+
+    // The children go with it, which is the behaviour that already worked.
+    let feeds = h.client.feeds().await.unwrap();
+    assert!(
+        feeds.iter().all(|f| !f.enabled),
+        "disabling a domain disables everything under it"
+    );
+
+    // And it comes back on.
+    let reenabled = h.client.set_domain_enabled(&host, true).await.unwrap();
+    assert!(reenabled.enabled);
+    assert!(h.client.domains().await.unwrap().iter().all(|d| d.enabled));
 }

@@ -16,7 +16,8 @@ GET    /api/v1/stats                       live counters
 GET    /api/v1/events                      SSE event stream
 
 GET    /api/v1/domains                     POST /api/v1/domains
-GET|PATCH|DELETE /api/v1/domains/{id}      DELETE takes the feeds beneath it too
+GET|PATCH|DELETE /api/v1/domains/{id}      PATCH {enabled} switches the whole
+                                           site; DELETE takes the feeds too
 POST   /api/v1/domains/{id}/scan           discovery
 
 GET    /api/v1/feeds?domain=&status=&q=    POST /api/v1/feeds
@@ -42,9 +43,14 @@ POST   /api/v1/topics/{id}/rename
 - a feed by **record id or URL** — `rssa feed remove http://example.com/feed`
   works because of this;
 - a topic by **id, name, or slug**;
-- a domain by **id, host, or any URL on it**.
+- a domain by **id, host, or any URL on it** — including in `?domain=` on the
+  feed list, which `rssa feed list --domain example.com` relies on.
 
 Percent-encode the segment when it is a URL.
+
+A host includes the port when there is one: `example.com:8080` and
+`example.com` are different origins and are addressed separately. A domain
+named in any of these places but not tracked is a 404, never an empty list.
 
 ## Errors
 
