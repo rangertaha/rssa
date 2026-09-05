@@ -155,7 +155,7 @@ because the API can create and delete feeds. Point the CLI at it with
 ## Development
 
 ```bash
-cargo test --workspace          # 243 tests: unit, integration and end-to-end
+cargo test --workspace          # 283 tests: unit, integration and end-to-end
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
@@ -176,7 +176,7 @@ to a GitHub Release, publishes a multi-architecture image to
 present — publishes the crates to crates.io.
 
 ```bash
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.1.1 && git push origin v0.1.1
 ```
 
 ## Layout
