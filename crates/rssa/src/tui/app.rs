@@ -907,6 +907,7 @@ mod tests {
             },
             elapsed_ms: 12,
             error: None,
+            fault: Default::default(),
             transient: false,
             at: chrono::Utc::now(),
         })

@@ -84,13 +84,17 @@ scoped to its feed; one with a scheme (`https:`, and equally the `tag:` and
 `urn:uuid:` forms an Atom `<id>` takes, which RFC 4287 requires to be
 universally unique) identifies the story itself and still merges across feeds.
 
-> **Upgrading with `prefer_guid = true`.** That scoping changed in `v0.1.2`, so
-> items already stored whose identity came from a **bare-token** guid will
-> fingerprint differently and be stored a second time on the next poll of their
-> feed. It is a one-off, and it affects only this setting: with the default
-> `prefer_guid = false`, and for any guid that is a URI, nothing changes. If you
-> would rather not have the duplicates, prune the affected feed before
-> upgrading.
+> **Upgrading.** That scoping changed in `v0.1.2`, so items already stored
+> whose identity came from a **bare-token** guid will fingerprint differently
+> and be stored a second time on the next poll of their feed. A guid that is a
+> URI is unaffected, as is any item identified by its URL.
+>
+> Which items those are is not only a `prefer_guid` question. The identity is
+> the URL *or* the guid, whichever is available, so an entry with **no link at
+> all** — a podcast or mailing-list archive that carries only
+> `<guid isPermaLink="false">1234</guid>` — took the guid path on the default
+> settings too, and is affected the same way. It is a one-off; prune the
+> affected feed first if you would rather not have the duplicates.
 
 ## `language`: detecting, and filtering on, the language
 

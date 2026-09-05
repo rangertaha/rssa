@@ -161,16 +161,27 @@ fn looks_like_html(response: &HttpResponse) -> bool {
 /// Pull `<link rel="alternate" type="application/rss+xml" href="...">` out of an
 /// HTML page. Also used by `rssa feed scan`.
 pub fn discover_feed_links(html: &str, base: &Url) -> Vec<Url> {
-    use scraper::{Html, Selector};
+    use scraper::Html;
 
-    let Ok(selector) = Selector::parse("link[rel~=alternate][href]") else {
-        return Vec::new();
-    };
     let document = Html::parse_document(html);
     // The page's own `<base href>` governs its relative links; see
     // `html::base_of`. Without it an advertised feed at `href="feed.xml"` was
     // discovered at the wrong path and failed on every poll.
-    let base = &crate::downloaders::html::base_of(&document, base);
+    let base = crate::downloaders::html::base_of(&document, base);
+    links_in(&document, &base)
+}
+
+/// The feeds a parsed document advertises, resolved against `base`.
+///
+/// Split from [`discover_feed_links`] because `html`'s scraper has already
+/// resolved the base for its own links and must not have it resolved again: a
+/// relative `<base href="blog/">` applied twice discovers
+/// `/blog/blog/feed.xml`, which is registered as a child source and 404s on
+/// every poll — the harm that honouring `<base>` was meant to remove.
+pub(crate) fn links_in(document: &scraper::Html, base: &Url) -> Vec<Url> {
+    let Ok(selector) = scraper::Selector::parse("link[rel~=alternate][href]") else {
+        return Vec::new();
+    };
     // A set for the duplicate check and a cap on the result.
     //
     // This was a `Vec` with a linear `contains`, uncapped. A page can carry as

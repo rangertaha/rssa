@@ -213,6 +213,9 @@ pub async fn run(
                 },
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 error: (!errors.is_empty()).then(|| errors.join("; ")),
+                // A downloader failing is the publisher's business: a 404, a
+                // refused connection, a document that is not a feed.
+                fault: rssa_core::bus::Fault::Publisher,
                 transient: all_transient,
                 at: Utc::now(),
             });

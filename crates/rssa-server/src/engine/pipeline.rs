@@ -132,6 +132,7 @@ async fn process_one(
         let run_id = batch.run_id;
         let source = batch.source.clone();
         let stats = batch.stats.clone();
+        let partial_error = batch.partial_error.clone();
 
         match pipeline.process(batch, cancel.clone()).await {
             Ok(processed) => {
@@ -144,7 +145,15 @@ async fn process_one(
                         status: rssa_core::model::RunStatus::Ok,
                         stats: processed.stats,
                         elapsed_ms: 0,
-                        error: None,
+                        // Carried through, or a half-broken source reads clean
+                        // on the path a polled feed takes almost every time.
+                        // Every item was a duplicate, so this is the empty
+                        // batch — and the exporter lane, which is where the
+                        // note used to be read, never sees it. The bookkeeper
+                        // then blanked `last_error` on every poll and a feed
+                        // whose RSS endpoint had gone 404 read `ok` for ever.
+                        error: partial_error,
+                        fault: rssa_core::bus::Fault::Publisher,
                         transient: true,
                         at: chrono::Utc::now(),
                     });
@@ -162,6 +171,9 @@ async fn process_one(
                         stats: returned.0.stats,
                         elapsed_ms: 0,
                         error: Some("the exporter lane stopped before this batch".into()),
+                        // Our lane went away mid-shutdown. Nothing to do with
+                        // the publisher.
+                        fault: rssa_core::bus::Fault::Ours,
                         transient: true,
                         at: chrono::Utc::now(),
                     });
@@ -185,7 +197,11 @@ async fn process_one(
                     elapsed_ms: 0,
                     error: Some(e.to_string()),
                     // A stage failing is a bug or a blip on our side, not a
-                    // reason to stop asking the publisher.
+                    // reason to stop asking the publisher — and saying so in a
+                    // comment was not enough: the bookkeeper charged the source
+                    // for it anyway, because `Failed` was `Failed` whoever was
+                    // at fault. `Fault::Ours` is what makes the comment true.
+                    fault: rssa_core::bus::Fault::Ours,
                     transient: true,
                     at: chrono::Utc::now(),
                 });

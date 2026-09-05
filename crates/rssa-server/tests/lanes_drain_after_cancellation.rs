@@ -164,6 +164,58 @@ async fn a_cancelled_stage_chain_is_an_error_rather_than_a_half_processed_batch(
     );
 }
 
+/// A half-broken source must stay half-broken on the poll that stores nothing.
+///
+/// Merge notes a partial failure on the batch, and the exporter lane folds it
+/// into `RunFinished`. But the pipeline lane is the *other* terminal publisher:
+/// when every item is a duplicate — which is what happens on almost every poll
+/// of a live feed — the batch never reaches the exporters and the pipeline
+/// reports the run itself. It used to report `error: None`, so the bookkeeper's
+/// `record_success` blanked `last_error` and a feed whose RSS endpoint had gone
+/// 404, while its HTML page kept working, read `ok` for ever.
+#[tokio::test]
+async fn a_partial_failure_survives_a_poll_that_stores_nothing() {
+    use rssa_core::bus::Event;
+
+    let (input_tx, input_rx) = mpsc::channel(8);
+    let (exported_tx, _exported_rx) = mpsc::channel(8);
+    let events = EventBus::new(64);
+    let mut seen = events.subscribe();
+
+    let lane = tokio::spawn(pipeline::run(
+        a_pipeline(),
+        input_rx,
+        exported_tx,
+        events.clone(),
+        CancellationToken::new(),
+    ));
+
+    // An empty batch — every item was a duplicate — that still carries a note.
+    let source = SourceId::new("source-under-test");
+    let mut batch = Batch::new(uuid::Uuid::new_v4(), source, Vec::new());
+    batch.partial_error = Some("some downloaders failed: feed: 404".into());
+    input_tx.send(batch).await.unwrap();
+
+    let reported = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::RunFinished { error, .. }) = seen.recv().await {
+                return error;
+            }
+        }
+    })
+    .await
+    .expect("the pipeline lane reports a batch the exporters never see");
+
+    assert_eq!(
+        reported.as_deref(),
+        Some("some downloaders failed: feed: 404"),
+        "the note must survive the path a polled feed takes almost every time"
+    );
+
+    drop(input_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(5), lane).await;
+}
+
 #[tokio::test]
 async fn the_export_lane_still_takes_a_batch_that_arrives_after_cancellation() {
     let store = rssa_store::Store::connect("memory", &rssa_core::config::DatabaseConfig::default())

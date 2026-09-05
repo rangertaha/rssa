@@ -75,7 +75,7 @@ impl Engine {
         tokio::task::JoinSet<()>,
         tokio::task::JoinHandle<()>,
     )> {
-        validate_plugin_names(&config, &registry)?;
+        preflight(&config, &registry)?;
 
         let (channels, receivers) = bus::channels(config.engine);
 
@@ -370,6 +370,42 @@ pub fn validate_stage_order(stages: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// Everything the daemon refuses to start on, as one function.
+///
+/// It exists because these refusals used to be the *body* of `Engine::start` —
+/// straight-line code no second caller could run. `rssa server --check`, whose
+/// whole job is to answer "will this configuration start?", therefore
+/// re-implemented a third of it and answered wrongly: a clean exit 0 for a
+/// config the daemon then refused, which under systemd's `Restart=on-failure`
+/// is a crash loop the pre-flight check said would not happen.
+///
+/// So both call this. A rule added here is a rule `--check` gains for free,
+/// which is the only arrangement that stays true.
+///
+/// **Every configured plugin is built, not merely named.** That is where a
+/// plugin's own `deny_unknown_fields` and its constructor's checks live — a
+/// webhook exporter with no `url`, a stage with a mistyped option. Downloaders
+/// were never built at startup at all: they are constructed per fetch, and a
+/// bad option there is a *permanent* error, so a typo in `[downloaders.feed]`
+/// let the daemon start clean and then failed every feed for ever, backing each
+/// one off as though the publisher were broken.
+pub fn preflight(config: &Config, registry: &Registry) -> Result<()> {
+    validate_plugin_names(config, registry)?;
+    validate_stage_order(&config.pipeline.stages)?;
+
+    for (name, section) in config.enabled_downloaders() {
+        registry.downloader(name, &section.plugin_config())?;
+    }
+    for name in &config.pipeline.stages {
+        registry.stage(name, &config.stage_config(name))?;
+    }
+    for (name, section) in config.enabled_exporters() {
+        registry.exporter(name, &section.plugin_config())?;
+    }
+
+    Ok(())
+}
+
 /// Reject unknown plugin names at startup rather than at the first fetch.
 fn validate_plugin_names(config: &Config, registry: &Registry) -> Result<()> {
     for name in &config.pipeline.stages {
@@ -382,8 +418,6 @@ fn validate_plugin_names(config: &Config, registry: &Registry) -> Result<()> {
             )));
         }
     }
-    validate_stage_order(&config.pipeline.stages)?;
-
     for (name, _) in config.enabled_downloaders() {
         if !registry.has_downloader(name) {
             return Err(Error::config(format!(
@@ -530,5 +564,81 @@ mod stage_order_tests {
             "topics",
         ]))
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod preflight_tests {
+    use super::preflight;
+    use rssa_core::config::Config;
+
+    async fn registry() -> rssa_core::registry::Registry {
+        let store = rssa_store::Store::memory().await.expect("in-memory store");
+        rssa_plugins::builder(store)
+            .build()
+            .expect("the built-in registry")
+    }
+
+    /// The configurations the daemon must refuse, in one table.
+    ///
+    /// This is the enumerable population the loop kept finding it did not have:
+    /// every one of these used to be reachable only by starting the daemon, so
+    /// `rssa server --check` — the command whose entire job is answering "will
+    /// this start?" — could and did answer wrongly. Add a refusal to
+    /// `preflight` and add its case here.
+    #[tokio::test]
+    async fn preflight_refuses_what_starting_would_refuse() {
+        let registry = registry().await;
+
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "a stage name that is not registered",
+                r#"[pipeline]
+                   stages = ["normalize", "fingerprint", "dedupe", "extrct"]"#,
+                "extrct",
+            ),
+            (
+                "no fingerprint stage, so nothing can ever be stored",
+                r#"[pipeline]
+                   stages = ["normalize", "dedupe"]"#,
+                "fingerprint",
+            ),
+            (
+                "dedupe before the identity it compares",
+                r#"[pipeline]
+                   stages = ["normalize", "dedupe", "fingerprint"]"#,
+                "dedupe",
+            ),
+            (
+                "an enabled exporter missing an option its constructor requires",
+                r#"[exporters.webhook]
+                   enabled = true"#,
+                "url",
+            ),
+            (
+                "an option the plugin's own deny_unknown_fields rejects",
+                r#"[downloaders.jsonapi]
+                   enabled = true
+                   url = "https://example.com/api""#,
+                "url",
+            ),
+        ];
+
+        for (what, toml_src, expected) in cases {
+            let config: Config = toml::from_str(toml_src)
+                .unwrap_or_else(|e| panic!("the case `{what}` must be valid TOML: {e}"));
+            let err =
+                preflight(&config, &registry).expect_err(&format!("preflight must refuse: {what}"));
+            assert!(
+                err.to_string().contains(expected),
+                "the message for `{what}` must name `{expected}`: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn preflight_accepts_the_shipped_defaults() {
+        let config = Config::default();
+        preflight(&config, &registry().await).expect("the defaults must start");
     }
 }

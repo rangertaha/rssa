@@ -870,3 +870,81 @@ async fn feed_discovery_honours_base_href_too() {
         "an advertised feed discovered at the wrong path fails on every poll"
     );
 }
+
+#[tokio::test]
+async fn a_relative_base_href_is_applied_once_not_twice() {
+    // The scraper resolves the base and then hands the resolved URL to feed
+    // discovery, which resolved it again — so `<base href="blog/">` produced
+    // `/blog/blog/feed.xml`, registered as a permanent child source that 404s
+    // on every poll. That is the exact harm honouring `<base>` was meant to
+    // remove. Both of the first base-href tests used an ABSOLUTE base, which is
+    // idempotent under double application and so could not see it.
+    const PAGE: &str = r#"<html><head>
+        <base href="blog/">
+        <link rel="alternate" type="application/rss+xml" href="feed.xml">
+      </head><body>
+        <article><h2><a href="story-1">One</a></h2></article>
+      </body></html>"#;
+
+    let http = FakeHttpClient::new().with("https://site.example/index.html", PAGE, "text/html");
+    let mut cfg = toml::value::Table::new();
+    cfg.insert(
+        "item_selector".into(),
+        toml::Value::String("article".into()),
+    );
+    cfg.insert("title_selector".into(), toml::Value::String("h2 a".into()));
+    cfg.insert("link_selector".into(), toml::Value::String("h2 a".into()));
+    cfg.insert("discover_feeds".into(), toml::Value::Boolean(true));
+
+    let fetched = try_fetch(
+        "html",
+        http,
+        "https://site.example/index.html",
+        toml::Value::Table(cfg),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fetched.items[0].url.as_deref(),
+        Some("https://site.example/blog/story-1")
+    );
+    assert_eq!(
+        fetched.discovered.first().map(|u| u.as_str()),
+        Some("https://site.example/blog/feed.xml"),
+        "the base is relative and must be applied once"
+    );
+}
+
+#[tokio::test]
+async fn a_page_cannot_point_link_discovery_at_another_host() {
+    // `<base href>` is page-controlled, and the same-host guard used to compare
+    // against it — so a `<base href="http://10.0.0.5:8080/">` made every
+    // relative link on the page pass, and each was registered as a child source
+    // polled for ever. The guard belongs against the URL we asked for.
+    const PAGE: &str = r#"<html><head><base href="http://10.0.0.5:8080/"></head>
+      <body><a href="admin">x</a><a href="/other">y</a></body></html>"#;
+
+    let http = FakeHttpClient::new().with("https://site.example/index.html", PAGE, "text/html");
+    let mut cfg = toml::value::Table::new();
+    cfg.insert(
+        "item_selector".into(),
+        toml::Value::String("article".into()),
+    );
+    cfg.insert("discover_links".into(), toml::Value::Boolean(true));
+
+    let fetched = try_fetch(
+        "html",
+        http,
+        "https://site.example/index.html",
+        toml::Value::Table(cfg),
+    )
+    .await
+    .unwrap();
+
+    assert!(
+        fetched.discovered.is_empty(),
+        "a page must not choose which host rssa talks to: {:?}",
+        fetched.discovered
+    );
+}

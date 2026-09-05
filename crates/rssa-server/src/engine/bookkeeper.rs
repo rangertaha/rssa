@@ -12,7 +12,7 @@
 //! * the exponential backoff that stops a broken feed being hammered
 
 use chrono::Utc;
-use rssa_core::bus::{Event, EventBus};
+use rssa_core::bus::{Event, EventBus, Fault};
 use rssa_core::config::BackoffConfig;
 use rssa_core::model::{RunStatus, SourceId};
 use rssa_store::Store;
@@ -128,6 +128,7 @@ async fn record(
             status,
             stats,
             error,
+            fault,
             transient,
             ..
         } => {
@@ -148,6 +149,7 @@ async fn record(
                 status,
                 stats.stored,
                 error,
+                fault,
                 transient,
             )
             .await
@@ -244,8 +246,26 @@ async fn record_outcome(
     status: RunStatus,
     new_items: u64,
     error: Option<String>,
+    fault: Fault,
     transient: bool,
 ) -> rssa_core::Result<()> {
+    // A failure of ours is recorded on the run and costs the feed nothing.
+    //
+    // The source did nothing wrong: a store write conflict, a stage that
+    // panicked, a lane that had already gone. Charging it a failure means a
+    // longer backoff each time and a `status = error` an operator sees — so a
+    // database stutter during a retention sweep used to mark every feed
+    // mid-flight as failing and hold all of them off for minutes to hours,
+    // long after the stutter was over, with nothing to clear it but time.
+    if status == RunStatus::Failed && fault == Fault::Ours {
+        tracing::warn!(
+            %source,
+            "a run failed through no fault of the source: {}",
+            error.as_deref().unwrap_or("unknown error")
+        );
+        return Ok(());
+    }
+
     match status {
         // A 304 is a success: the feed is healthy, it simply had nothing new.
         RunStatus::Ok | RunStatus::Unchanged => {
@@ -416,6 +436,81 @@ mod tests {
 
         lanes_done.cancel();
         let _ = tokio::time::timeout(Duration::from_secs(5), book).await;
+    }
+
+    /// A failure of ours must not be charged to the source.
+    ///
+    /// The bookkeeper is the only writer of source health, and until this
+    /// existed it charged every `Failed` run alike — so a store write conflict
+    /// during a retention sweep marked every feed mid-flight as failing and
+    /// held all of them off for minutes to hours, long after the conflict was
+    /// over and with nothing but time to clear it. Both lanes that can fail on
+    /// our behalf said so in a comment; neither said it in a way the bookkeeper
+    /// could read.
+    #[tokio::test]
+    async fn a_failure_of_ours_costs_the_source_nothing() {
+        use rssa_core::bus::Fault;
+        use rssa_core::model::RunStatus;
+
+        let store = rssa_store::Store::memory().await.unwrap();
+        let domain = store
+            .domains()
+            .ensure(
+                &rssa_store::repo::DomainKey::of(&url::Url::parse("https://example.com/").unwrap())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let source = store
+            .sources()
+            .create(
+                &domain,
+                &url::Url::parse("https://example.com/feed.xml").unwrap(),
+                vec!["feed".to_string()],
+                vec!["@hourly".to_string()],
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+
+        record_outcome(
+            &store,
+            &backoff(),
+            &source.id,
+            RunStatus::Failed,
+            0,
+            Some("storage error: write conflict".into()),
+            Fault::Ours,
+            true,
+        )
+        .await
+        .unwrap();
+
+        let after = store.sources().get(&source.id).await.unwrap().unwrap();
+        assert_eq!(after.failure_count, 0, "the source did nothing wrong");
+        assert!(
+            after.backoff_until.is_none(),
+            "and must not be held off for a fault of ours"
+        );
+
+        // A publisher's failure still counts, or the backoff machinery is dead.
+        record_outcome(
+            &store,
+            &backoff(),
+            &source.id,
+            RunStatus::Failed,
+            0,
+            Some("404".into()),
+            Fault::Publisher,
+            true,
+        )
+        .await
+        .unwrap();
+
+        let after = store.sources().get(&source.id).await.unwrap().unwrap();
+        assert_eq!(after.failure_count, 1);
+        assert!(after.backoff_until.is_some());
     }
 
     #[test]

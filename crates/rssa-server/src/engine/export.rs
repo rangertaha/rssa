@@ -119,6 +119,17 @@ async fn export_batch(
         stats,
         elapsed_ms: started.elapsed().as_millis() as u64,
         error,
+        // A store failure is ours. Saying that in a comment — which the line
+        // below has said all along — did not stop the bookkeeper charging it to
+        // the source: a write conflict during a retention sweep marked every
+        // feed mid-flight as failing and backed all of them off for minutes,
+        // turning a database hiccup into an outage that outlived it. A partial
+        // downloader failure alongside stored items is the publisher's.
+        fault: if primary_error.is_some() {
+            rssa_core::bus::Fault::Ours
+        } else {
+            rssa_core::bus::Fault::Publisher
+        },
         // A store failure is ours, not the publisher's: worth retrying soon.
         transient: true,
         at: Utc::now(),

@@ -132,18 +132,28 @@ async fn serve(
     );
 
     if check {
-        // Everything `Engine::start` would refuse, refused here too.
+        // Everything `Engine::start` would refuse, refused here too — the
+        // same function, not a re-implementation of part of it.
         //
-        // `Config::validate` has already run, but it cannot see the pipeline's
-        // stage ORDER — a chain missing `fingerprint` parses perfectly and then
-        // stores nothing for the life of the database. That check lived only
-        // behind `Server::bind`, so `--check` printed a tidy config and exited
-        // 0 for a configuration the daemon then refused to start on: under
-        // systemd with `Restart=on-failure`, a crash loop the pre-flight check
-        // said would not happen. A check that does not check what starting
-        // checks is worse than no check.
-        rssa_server::engine::validate_stage_order(&config.pipeline.stages)
-            .context("the pipeline configuration is not usable")?;
+        // An earlier version of this block called one of the three checks and
+        // claimed to run them all, which is how a config with a mistyped stage
+        // name or a webhook exporter missing its `url` passed `--check` with
+        // exit 0 and then stopped the daemon at boot. Under systemd with
+        // `Restart=on-failure` that is a crash loop the pre-flight check said
+        // would not happen. A check that does not check what starting checks is
+        // worse than no check.
+        //
+        // The registry is built over an in-memory store: nothing here touches
+        // the real database or binds a port, so `--check` cannot fail for a
+        // reason that has nothing to do with the configuration.
+        let scratch = rssa_store::Store::memory()
+            .await
+            .context("preparing to validate the plugin configuration")?;
+        let registry = rssa_plugins::builder(scratch)
+            .build()
+            .context("building the plugin registry")?;
+        rssa_server::engine::preflight(&config, &registry)
+            .context("this configuration would not start")?;
 
         println!("config: {}", paths.config_file.display());
         println!("data:   {}", paths.data_dir.display());

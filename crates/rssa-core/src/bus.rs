@@ -157,6 +157,18 @@ pub enum Event {
         stats: BatchStats,
         elapsed_ms: u64,
         error: Option<String>,
+        /// Whose fault the failure was.
+        ///
+        /// The bookkeeper charges a source for its failures — a longer backoff
+        /// each time, and a `status = error` an operator sees. That is right
+        /// for a publisher who has removed a feed and wrong for a database
+        /// hiccup on our side, and the two used to be indistinguishable: a
+        /// store write conflict during a retention sweep marked every feed
+        /// mid-flight as failing and backed all of them off for minutes, while
+        /// the comment above the code that did it said a store failure was
+        /// "ours, not the publisher's".
+        #[serde(default)]
+        fault: Fault,
         /// Whether a failure is worth retrying soon.
         ///
         /// A timeout or a 5xx is transient and deserves a gentle ramp. A URL
@@ -219,6 +231,25 @@ pub enum Event {
     ///
     /// A client that sees this should refetch rather than trust its state.
     Lagged { missed: u64, at: DateTime<Utc> },
+}
+
+/// Who is to blame for a failed run.
+///
+/// Only [`Fault::Publisher`] reaches the source's health: its failure count,
+/// its `status`, and the backoff curve that decides when it is next polled.
+/// A failure of ours is recorded on the run so an operator can see it, and
+/// costs the feed nothing — it did nothing wrong, and holding a hundred healthy
+/// feeds off for hours because the database stuttered turns a local hiccup into
+/// an outage that outlives it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Fault {
+    /// The publisher: a 404, a document that is not a feed, a refused
+    /// connection. The default, because a fetch is what usually fails.
+    #[default]
+    Publisher,
+    /// Ours: a store error, a stage that failed, a lane that had already gone.
+    Ours,
 }
 
 /// Why a scheduled run did not happen.

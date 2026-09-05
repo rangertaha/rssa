@@ -69,6 +69,12 @@ impl NatsExporter {
     }
 }
 
+/// How long a batch may wait for the broker to take it.
+///
+/// Comfortably inside the engine's ten-second shutdown budget, and short
+/// enough that a dead broker costs one batch rather than the lane.
+const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
 #[async_trait]
 impl Exporter for NatsExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
@@ -86,31 +92,64 @@ impl Exporter for NatsExporter {
                 .map_err(|e| Error::transient(NAME, anyhow::anyhow!("publishing: {e}")))?;
         }
 
-        // Flushed before the batch is reported as exported.
+        // Flushed before the batch is reported as exported, and **under a
+        // timeout**.
         //
-        // `publish` only pushes a command onto an in-process channel; it
-        // returns `Ok` whether or not the broker is reachable, and on a
-        // reconnect the client replaces its connection and discards whatever
-        // was still in the old write buffer. So a broker restart silently ate
-        // every queued item while `export` returned "all delivered" and the run
-        // was recorded `ok`. `flush` waits for the server to acknowledge what
-        // has been written, which is what makes the report true.
+        // `publish` only pushes a command onto an in-process channel: it
+        // returns `Ok` whether or not the broker is reachable, so on its own it
+        // reports every item delivered while a dead broker eats them. Flushing
+        // pushes the bytes out and surfaces a connection that has gone.
         //
-        // One round trip per batch, not per item.
-        client
-            .flush()
-            .await
-            .map_err(|e| Error::transient(NAME, anyhow::anyhow!("flushing: {e}")))?;
+        // The timeout is not optional. `Client::flush` awaits an observer that
+        // only the connection handler fires, and when the broker is down that
+        // handler sits in a reconnect loop with no bound — `max_reconnects`
+        // defaults to none — so the await never resolves. Without the timeout
+        // this blocked the whole exporter lane: no `RunFinished` for this run
+        // or any run after it, the store exporter's items never written, the
+        // pipeline backpressured, and every `run` row stuck at `running`. The
+        // lane's contract is that a broker being down must not stop items
+        // reaching the database, and an unbounded await breaks it completely.
+        //
+        // Be clear about what this does and does not buy: NATS core is
+        // fire-and-forget. A successful flush means the bytes left this process
+        // and the connection was alive; it is not an end-to-end acknowledgement,
+        // and a server that accepts TCP and stops reading can still lose them.
+        // Guaranteed delivery needs JetStream, which this exporter does not use.
+        match tokio::time::timeout(FLUSH_TIMEOUT, client.flush()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                return Err(Error::transient(
+                    NAME,
+                    anyhow::anyhow!("flushing to the broker: {e}"),
+                ))
+            }
+            Err(_) => {
+                return Err(Error::transient(
+                    NAME,
+                    anyhow::anyhow!(
+                        "the broker did not accept this batch within {FLUSH_TIMEOUT:?}"
+                    ),
+                ))
+            }
+        }
 
         Ok(ExportReport::exported(batch.items.len()))
     }
 
     async fn flush(&self) -> Result<()> {
         if let Some(client) = self.client.get() {
-            client
-                .flush()
-                .await
-                .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("flushing: {e}")))?;
+            // Bounded, for the same reason as above — and this one runs during
+            // shutdown, where the engine is already counting to ten.
+            match tokio::time::timeout(FLUSH_TIMEOUT, client.flush()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => return Err(Error::plugin(NAME, anyhow::anyhow!("flushing: {e}"))),
+                Err(_) => {
+                    return Err(Error::plugin(
+                        NAME,
+                        anyhow::anyhow!("the broker did not answer within {FLUSH_TIMEOUT:?}"),
+                    ))
+                }
+            }
         }
         Ok(())
     }

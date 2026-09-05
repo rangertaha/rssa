@@ -73,7 +73,7 @@ impl HtmlDownloader {
 
     /// Extract items and discovered URIs from a document. Separated from the
     /// fetch so it can be tested against fixture HTML with no network.
-    pub fn scrape(&self, html: &str, base: &Url) -> (Vec<RawItem>, Vec<Url>) {
+    pub fn scrape(&self, html: &str, requested: &Url) -> (Vec<RawItem>, Vec<Url>) {
         let document = Html::parse_document(html);
         // `<base href>` if the document declares one, which is what every
         // relative URL on the page is relative to. Resolving against the
@@ -81,7 +81,14 @@ impl HtmlDownloader {
         // those links are then fingerprinted and stored as real articles, and
         // with discovery on, registered as child sources that 404 on every
         // poll.
-        let base = &base_of(&document, base);
+        //
+        // `requested` is kept separately, because two decisions want it rather
+        // than the base: whether a discovered link is on this host (a
+        // page-chosen base must not be able to point discovery at another
+        // machine), and re-resolution — passing the resolved base back into
+        // `discover_feed_links`, which resolves again, applied a relative
+        // `<base href="blog/">` twice and registered `/blog/blog/feed.xml`.
+        let base = &base_of(&document, requested);
         let mut items = Vec::new();
 
         if let Ok(item_sel) = Selector::parse(&self.options.item_selector) {
@@ -130,12 +137,15 @@ impl HtmlDownloader {
 
         let mut discovered = Vec::new();
         if self.options.discover_feeds {
-            discovered.extend(super::feed::discover_feed_links(html, base));
+            // The already-resolved base, and `discover_feed_links` does not
+            // resolve again.
+            discovered.extend(super::feed::links_in(&document, base));
         }
         if self.options.discover_links {
             discovered.extend(same_host_links(
                 &document,
                 base,
+                requested,
                 self.options.max_discovered,
             ));
         }
@@ -190,7 +200,7 @@ fn page_title(html: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-fn same_host_links(document: &Html, base: &Url, limit: usize) -> Vec<Url> {
+fn same_host_links(document: &Html, base: &Url, requested: &Url, limit: usize) -> Vec<Url> {
     let Ok(selector) = Selector::parse("a[href]") else {
         return Vec::new();
     };
@@ -205,7 +215,12 @@ fn same_host_links(document: &Html, base: &Url, limit: usize) -> Vec<Url> {
         let Ok(mut url) = base.join(href) else {
             continue;
         };
-        if url.host_str() != base.host_str() {
+        // Against the URL we asked for, not the base the page chose. A
+        // `<base href="http://10.0.0.5:8080/">` would otherwise make every
+        // relative link on the page pass this check and be registered as a
+        // child source polled for ever — the page deciding which host rssa
+        // talks to.
+        if url.host_str() != requested.host_str() {
             continue;
         }
         url.set_fragment(None);
@@ -216,7 +231,6 @@ fn same_host_links(document: &Html, base: &Url, limit: usize) -> Vec<Url> {
     out
 }
 
-/// Collapse the runs of whitespace that HTML extraction always produces.
 /// The URL relative links on this page resolve against.
 ///
 /// A document's own `<base href>` when it declares one, and the URL it was
@@ -236,6 +250,7 @@ pub(crate) fn base_of(document: &Html, requested: &Url) -> Url {
         .unwrap_or_else(|| requested.clone())
 }
 
+/// Collapse the runs of whitespace that HTML extraction always produces.
 pub fn collapse_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }
