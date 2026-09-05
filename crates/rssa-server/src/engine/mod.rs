@@ -23,7 +23,6 @@ use rssa_core::model::Topic;
 use rssa_core::plugin::HttpClientRef;
 use rssa_core::registry::Registry;
 use rssa_core::{Error, Result};
-use rssa_plugins::http::ReqwestClient;
 use rssa_store::Store;
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -82,17 +81,11 @@ impl Engine {
 
         // `[http].respect_robots` is enforced by wrapping the client, so every
         // downloader is covered rather than each having to opt in.
-        // `PolicedClient` owns the redirect loop either way: the transport under
-        // it does not follow redirects at all, so that each hop can be checked
-        // before it is requested rather than after the whole chain has run.
-        let transport: HttpClientRef = Arc::new(ReqwestClient::new(&config.http)?);
-        let policed = rssa_plugins::http::PolicedClient::new(transport, config.http.max_redirects);
-        let http: HttpClientRef = if config.http.respect_robots {
-            Arc::new(policed.with_robots(config.http.user_agent.clone()))
-        } else {
-            tracing::warn!("http.respect_robots is off; rssa will fetch disallowed paths");
-            Arc::new(policed)
-        };
+        // One call, because there is one stack. Assembling it inline here meant
+        // it existed nowhere a test could reach, so tests wired a bare
+        // transport into `FetchCtx` and never exercised the policy layer — see
+        // `rssa_plugins::http::build`.
+        let http: HttpClientRef = rssa_plugins::http::build(&config.http)?;
 
         // Downloader options from the config, layered under each source's own.
         let downloader_configs: HashMap<String, rssa_core::plugin::PluginConfig> = config

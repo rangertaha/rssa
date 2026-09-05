@@ -90,14 +90,21 @@ items    = "0s"          # 0 disables; starred items are never deleted
 runs     = "30d"
 interval = "6h"
 
-[downloaders.feed]      { enabled = true }
-[downloaders.html]      { enabled = true }
-[downloaders.jsonapi]   { enabled = false }
+[downloaders.feed]
+enabled = true
+[downloaders.html]
+enabled = true
+[downloaders.jsonapi]
+enabled = false
 
-[exporters.surrealdb]   { enabled = true }
-[exporters.jsonl]       { enabled = false }
-[exporters.nats]        { enabled = false }
-[exporters.webhook]     { enabled = false }
+[exporters.surrealdb]
+enabled = true
+[exporters.jsonl]
+enabled = false
+[exporters.nats]
+enabled = false
+[exporters.webhook]
+enabled = false
 
 [log]
 level  = "info"    # error | warn | info | debug | trace

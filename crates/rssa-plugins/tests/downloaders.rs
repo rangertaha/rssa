@@ -63,7 +63,13 @@ async fn try_fetch(
 ) -> rssa_core::Result<Fetched> {
     let downloader = registry().downloader(name, &PluginConfig::new(cfg))?;
     let ctx = FetchCtx {
-        http: Arc::new(http),
+        // Wrapped, not substituted. A fake transport dropped straight in here
+        // bypasses the redirect loop, the robots check and the header rules —
+        // which is how a change that broke every feed in the system on its
+        // second poll passed this suite. `respect_robots` is off for these,
+        // since a canned client has no robots.txt; `try_fetch_polite` is the
+        // one that turns it on.
+        http: rssa_plugins::http::policed(Arc::new(http), &no_robots()),
         run_id: uuid::Uuid::new_v4(),
         cancel: Default::default(),
     };
@@ -467,6 +473,14 @@ async fn a_url_with_no_canned_response_is_a_plugin_error() {
 
 // --------------------------------------------------------------- robots.txt
 
+/// The engine's HTTP settings with robots.txt off, for the canned transport.
+fn no_robots() -> rssa_core::config::HttpConfig {
+    rssa_core::config::HttpConfig {
+        respect_robots: false,
+        ..Default::default()
+    }
+}
+
 /// Fetch through the robots-aware wrapper, as the engine does.
 async fn try_fetch_polite(
     name: &str,
@@ -474,9 +488,10 @@ async fn try_fetch_polite(
     url: &str,
 ) -> rssa_core::Result<Fetched> {
     let downloader = registry().downloader(name, &PluginConfig::empty())?;
-    let polite = rssa_plugins::http::PolicedClient::new(Arc::new(http), 5).with_robots("rssa/0.1");
+    let polite =
+        rssa_plugins::http::policed(Arc::new(http), &rssa_core::config::HttpConfig::default());
     let ctx = FetchCtx {
-        http: Arc::new(polite),
+        http: polite,
         run_id: uuid::Uuid::new_v4(),
         cancel: Default::default(),
     };

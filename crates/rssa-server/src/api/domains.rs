@@ -3,7 +3,7 @@
 use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, State};
 use axum::Json;
-use rssa_core::bus::SchedulerCmd;
+use rssa_core::bus::{Event, SchedulerCmd};
 use rssa_core::model::{Domain, DomainId};
 use rssa_core::schedule::Schedule;
 use rssa_store::repo::DomainKey;
@@ -79,7 +79,18 @@ pub async fn update(
                     },
                 )
                 .await?;
-            state.engine.notify(SchedulerCmd::Upsert(source.id)).await;
+            state
+                .engine
+                .notify(SchedulerCmd::Upsert(source.id.clone()))
+                .await;
+            // The feed handler publishes this when it changes one feed; the
+            // site-wide switch changes many and used to publish nothing, so an
+            // attached TUI went on showing every feed under a disabled domain
+            // as enabled and healthy until the 30-second resync.
+            state.engine.events.publish(Event::SourceUpdated {
+                source: source.id,
+                at: chrono::Utc::now(),
+            });
         }
     }
 
@@ -98,14 +109,34 @@ pub async fn delete(
         .sources()
         .list_by_domain(&domain.id)
         .await?;
+
+    // One transaction for the whole site. A loop of individual deletes could
+    // fail on the eleventh feed of twenty, having already destroyed the first
+    // ten and everything they ever produced, and return an error that reads
+    // like nothing happened.
+    state
+        .engine
+        .store
+        .domains()
+        .delete_cascade(&domain.id)
+        .await?;
+
+    // Only after the database has committed. Telling the scheduler and the
+    // clients about a delete that then failed would be worse than telling them
+    // late.
     for source in &sources {
-        state.engine.store.sources().delete(&source.id).await?;
         state
             .engine
             .notify(SchedulerCmd::Remove(source.id.clone()))
             .await;
+        // The TUI drops a row on this event and on nothing else; without it a
+        // deleted feed stays on screen as live until the 30-second resync, and
+        // acting on that row returns 404.
+        state.engine.events.publish(Event::SourceRemoved {
+            source: source.id.clone(),
+            at: chrono::Utc::now(),
+        });
     }
-    state.engine.store.domains().delete(&domain.id).await?;
 
     Ok(Json(
         serde_json::json!({ "deleted": true, "sources": sources.len() }),

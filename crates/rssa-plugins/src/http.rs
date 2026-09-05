@@ -6,7 +6,7 @@
 
 use async_trait::async_trait;
 use rssa_core::config::HttpConfig;
-use rssa_core::plugin::{HttpClient, HttpRequest, HttpResponse};
+use rssa_core::plugin::{HttpClient, HttpClientRef, HttpRequest, HttpResponse};
 use rssa_core::{Error, Result};
 use std::sync::Arc;
 use std::time::Duration;
@@ -326,6 +326,38 @@ impl HttpClient for PolicedClient {
                 self.max_redirects
             ),
         ))
+    }
+}
+
+/// The client stack a downloader should actually be given.
+///
+/// One function, so there is one stack. It used to be assembled inline inside
+/// `Engine::new` and nowhere else, which meant tests wired a bare transport —
+/// or a `FakeHttpClient` — straight into `FetchCtx` and never exercised the
+/// policy layer at all. That is why a change that broke **every feed in the
+/// system** on its second poll (a `300..400` check swallowing `304 Not
+/// Modified`) passed the whole suite: the only 304 test bypassed the layer the
+/// change was in.
+///
+/// Tests that want a canned transport should wrap it with [`policed`] rather
+/// than substituting it, so the redirect loop, the robots check and the
+/// header-stripping rule are on the test path by construction.
+pub fn build(cfg: &rssa_core::config::HttpConfig) -> Result<HttpClientRef> {
+    let transport: HttpClientRef = Arc::new(ReqwestClient::new(cfg)?);
+    Ok(policed(transport, cfg))
+}
+
+/// Wrap a transport in the policy layer, honouring `cfg`.
+///
+/// Split from [`build`] so a test can supply its own transport and still get
+/// the real policy stack.
+pub fn policed(transport: HttpClientRef, cfg: &rssa_core::config::HttpConfig) -> HttpClientRef {
+    let policed = PolicedClient::new(transport, cfg.max_redirects);
+    if cfg.respect_robots {
+        Arc::new(policed.with_robots(cfg.user_agent.clone()))
+    } else {
+        tracing::warn!("http.respect_robots is off; rssa will fetch disallowed paths");
+        Arc::new(policed)
     }
 }
 

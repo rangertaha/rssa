@@ -206,7 +206,26 @@ pub async fn create(
         .domains()
         .ensure(&DomainKey::of(&url)?)
         .await?;
-    let parent = request.parent.map(SourceId::new);
+    // Resolved, not taken on trust. Every other identifier this endpoint
+    // accepts goes through a lookup; this one was written straight into a
+    // `record<source>` link, which the schema types but does not check for
+    // existence. `{"parent": "does-not-exist"}` returned 200 with a reference
+    // that `GET /api/v1/feeds/does-not-exist` then 404s on, and the id of a
+    // source under another site was accepted just as happily, producing a
+    // parent chain that crosses domains and a tree the TUI draws wrongly.
+    let parent = match &request.parent {
+        Some(id) => {
+            let parent = resolve(&state, id).await?;
+            if parent.domain != domain.id {
+                return Err(ApiError::bad_request(format!(
+                    "{} is on a different site ({}); a feed's parent must be                      on its own",
+                    id, parent.domain.0
+                )));
+            }
+            Some(parent.id)
+        }
+        None => None,
+    };
 
     let source = state
         .engine

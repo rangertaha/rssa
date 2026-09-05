@@ -1497,3 +1497,73 @@ async fn disabling_a_failing_feed_clears_it_from_the_failure_counters() {
         "and it must not hold the error rate up for ever"
     );
 }
+
+#[tokio::test]
+async fn deleting_a_domain_takes_all_of_it_or_none_of_it() {
+    // The handler used to delete each feed in a loop of independent
+    // transactions and then the domain. A conflict on the eleventh of twenty —
+    // which is what a delete contending with the ingest pipeline gets — aborted
+    // with a 500 after ten feeds and everything they had ever produced were
+    // already gone, and the caller read "an error", which sounds like "nothing
+    // happened".
+    let h = harness::Harness::start().await;
+
+    for path in ["/feed.xml", "/slow-feed.xml", "/rude-title.xml"] {
+        h.client
+            .create_feed(&CreateFeed {
+                url: h.origin.url(path),
+                schedules: vec!["@hourly".into()],
+                downloaders: vec!["feed".into()],
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+    }
+
+    let domain = h.client.domains().await.unwrap().pop().expect("one domain");
+    let before = h.client.feeds().await.unwrap().len();
+    assert_eq!(before, 3);
+
+    h.client.remove_domain(domain.id.as_str()).await.unwrap();
+
+    assert!(
+        h.client.feeds().await.unwrap().is_empty(),
+        "every feed under the site goes with it"
+    );
+    assert!(
+        h.client
+            .domains()
+            .await
+            .unwrap()
+            .iter()
+            .all(|d| d.id != domain.id),
+        "and the domain itself"
+    );
+}
+
+#[tokio::test]
+async fn a_feed_cannot_be_parented_to_something_that_does_not_exist() {
+    // Every other identifier this endpoint takes is resolved; `parent` was
+    // written straight into a `record<source>` link, which the schema types but
+    // does not check. The API returned 200 with a reference that a GET on the
+    // same id then 404s on.
+    let h = harness::Harness::start().await;
+
+    let err = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            parent: Some("does-not-exist".into()),
+            ..Default::default()
+        })
+        .await
+        .expect_err("a parent that is not there is not a parent");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("does-not-exist"),
+        "the error must name what could not be found: {message}"
+    );
+}

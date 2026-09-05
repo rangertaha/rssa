@@ -1,7 +1,7 @@
 //! Domain records — the roots of the `DOMAIN -> URI -> URI` tree.
 
 use crate::dto::{table, DomainRow};
-use crate::repo::db_err;
+use crate::repo::{atomic, db_err};
 use crate::Store;
 use rssa_core::model::{Domain, DomainId};
 use rssa_core::{Error, Result};
@@ -157,6 +157,42 @@ impl<'a> Domains<'a> {
         let row: Option<DomainRow> = res.take(0).map_err(|e| db_err("updating a domain", e))?;
         row.map(Domain::from)
             .ok_or_else(|| Error::NotFound(format!("domain {}", id.0)))
+    }
+
+    /// Delete a domain and everything beneath it, in one transaction.
+    ///
+    /// The API used to do this as a loop of independent `Sources::delete`
+    /// calls followed by the domain delete. Each of those is atomic on its own,
+    /// but the sequence is not: a write conflict on the eleventh source — which
+    /// is exactly what a delete contending with the ingest pipeline gets —
+    /// aborted the handler with a 500 after ten feeds and every item and run
+    /// they had ever produced were already permanently gone. The caller read
+    /// "an error", which sounds like "nothing happened", and nothing said which
+    /// half had survived.
+    ///
+    /// A source's children may live under another domain, so they are detached
+    /// rather than deleted, exactly as in [`Sources::delete`].
+    ///
+    /// [`Sources::delete`]: crate::repo::Sources::delete
+    pub async fn delete_cascade(&self, id: &DomainId) -> Result<()> {
+        self.store
+            .db()
+            .query(atomic(
+                "LET $doomed = (SELECT VALUE id FROM source
+                                WHERE domain = type::record($tb, $id));
+                 DELETE item WHERE source IN $doomed;
+                 DELETE run  WHERE source IN $doomed;
+                 UPDATE source SET parent = NONE WHERE parent IN $doomed;
+                 DELETE source WHERE domain = type::record($tb, $id);
+                 DELETE type::record($tb, $id);",
+            ))
+            .bind(("tb", table::DOMAIN))
+            .bind(("id", id.0.clone()))
+            .await
+            .map_err(|e| db_err("deleting a domain and its feeds", e))?
+            .check()
+            .map_err(|e| db_err("deleting a domain and its feeds", e))?;
+        Ok(())
     }
 
     pub async fn delete(&self, id: &DomainId) -> Result<()> {

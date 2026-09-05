@@ -20,6 +20,22 @@
 //! rejection happens later, when the plugin deserializes its own options type.
 //! Only a crate that can build the plugins can ask the question, and the
 //! `rssa-core` test that looked like it was covering this could not have been.
+//!
+//! ## And every other TOML the project prints
+//!
+//! The first version of this file enumerated exactly one artifact — the shipped
+//! template — and left the twelve fenced ```toml blocks in `docs/` and
+//! `README.md` unchecked, which are the ones a user actually reads. One of them
+//! was already wrong: the "complete configuration file" in `docs/config.md`
+//! carried seven lines of the form `[downloaders.feed]      { enabled = true }`,
+//! which is not TOML — an inline table cannot follow a table header — so anyone
+//! copying the Reference section got a daemon that refused to start. That is
+//! the same defect as the one above, one file over, and it was introduced after
+//! the guard for the first one landed.
+//!
+//! Fenced blocks are a mechanically enumerable population, so they are
+//! enumerated. Fragments are fine: `Config` defaults every field, so a block
+//! showing one section still parses and still answers the unknown-key question.
 
 use rssa_core::config::Config;
 use rssa_core::registry::Registry;
@@ -67,6 +83,132 @@ async fn registry(store: Store) -> Registry {
         .exporters(rssa_plugins::exporters::builtin(store))
         .build()
         .expect("the built-in registry")
+}
+
+/// Every ```toml block in the documentation, as `(file, line, source)`.
+fn documented_toml_blocks() -> Vec<(String, usize, String)> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the workspace root is two levels up")
+        .to_path_buf();
+
+    let mut files = vec![root.join("README.md")];
+    if let Ok(entries) = std::fs::read_dir(root.join("docs")) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_some_and(|e| e == "md") {
+                files.push(path);
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let name = path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+
+        let mut block: Option<(usize, String)> = None;
+        for (i, line) in text.lines().enumerate() {
+            match &mut block {
+                None if line.trim_start().starts_with("```toml") => {
+                    block = Some((i + 1, String::new()));
+                }
+                None => {}
+                Some((start, body)) => {
+                    if line.trim_start().starts_with("```") {
+                        out.push((name.clone(), *start, std::mem::take(body)));
+                        block = None;
+                    } else {
+                        body.push_str(line);
+                        body.push('\n');
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn every_toml_block_in_the_documentation_is_valid_and_real() {
+    let blocks = documented_toml_blocks();
+    assert!(
+        blocks.len() >= 10,
+        "expected to find the documentation's TOML blocks, found {} — the \
+         scanner is looking at the wrong thing and would pass against anything",
+        blocks.len()
+    );
+
+    let store = Store::memory().await.expect("in-memory store");
+    let registry = registry(store).await;
+    let mut failures = Vec::new();
+
+    for (file, line, body) in blocks {
+        let config: Config = match toml::from_str(&body) {
+            Ok(c) => c,
+            Err(e) => {
+                failures.push(format!("{file}:{line} — {e}"));
+                continue;
+            }
+        };
+
+        // Only sections the block actually WRITES, and only plugins this build
+        // has.
+        //
+        // `Config` fills in defaults for everything a fragment omits, so
+        // checking the whole deserialized config would judge every block
+        // against settings it never mentioned — a snippet showing `[scheduler]`
+        // would be blamed for the default exporter table. And a block showing a
+        // third-party plugin (`[exporters.mine]` in the plugin guide) is an
+        // example, not a claim about the built-ins.
+        // Enabled sections only, here. `[exporters.webhook]` with `enabled =
+        // false` and nothing else is how the reference shows a plugin that is
+        // off by default, and building it would fail for want of the `url` it
+        // does not need. The shipped-template test above deliberately checks
+        // disabled sections too, because there the options are spelled out in
+        // comments and it uncomments them.
+        let mentions = |kind: &str, name: &str| body.contains(&format!("[{kind}.{name}]"));
+
+        for (name, section) in config.downloaders.iter().filter(|(_, s)| s.enabled) {
+            if !mentions("downloaders", name) || !registry.has_downloader(name) {
+                continue;
+            }
+            if let Err(e) = registry.downloader(name, &section.plugin_config()) {
+                failures.push(format!("{file}:{line} — [downloaders.{name}] {e}"));
+            }
+        }
+        for (name, section) in config.exporters.iter().filter(|(_, s)| s.enabled) {
+            if !mentions("exporters", name) || !registry.has_exporter(name) {
+                continue;
+            }
+            if let Err(e) = registry.exporter(name, &section.plugin_config()) {
+                failures.push(format!("{file}:{line} — [exporters.{name}] {e}"));
+            }
+        }
+        for name in &config.pipeline.stages {
+            if !mentions("pipeline.options", name) || !registry.has_stage(name) {
+                continue;
+            }
+            if let Err(e) = registry.stage(name, &config.stage_config(name)) {
+                failures.push(format!("{file}:{line} — [pipeline.options.{name}] {e}"));
+            }
+        }
+    }
+
+    assert!(
+        failures.is_empty(),
+        "the documentation shows configuration that does not work:\n\n  {}\n\n\
+         These blocks are what a user copies. `docs/config.md` once presented \n\
+         a complete configuration file that was not valid TOML at all.",
+        failures.join("\n  ")
+    );
 }
 
 #[tokio::test]
