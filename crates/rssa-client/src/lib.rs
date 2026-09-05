@@ -249,6 +249,17 @@ impl Client {
         .await
     }
 
+    /// Delete a domain and every feed beneath it.
+    ///
+    /// The server reports how many feeds went with it, but there is nothing a
+    /// caller can do with that after the fact — the count worth showing is the
+    /// one shown *before* confirming — so the body is discarded, exactly as
+    /// [`Client::remove_feed`] discards its own.
+    pub async fn remove_domain(&self, id_or_host: &str) -> Result<()> {
+        self.delete(&format!("/api/v1/domains/{}", encode(id_or_host)))
+            .await
+    }
+
     // ------------------------------------------------------------- items
 
     pub async fn items(&self, query: &ItemQuery) -> Result<Vec<Item>> {
@@ -272,6 +283,16 @@ impl Client {
             params.push(("offset", query.offset.to_string()));
         }
         self.get("/api/v1/items", &params).await
+    }
+
+    /// One item by id.
+    ///
+    /// [`Client::items`] filters but cannot address, so anything that starts
+    /// from an id — `rssa item show`, following an id printed by a list — needs
+    /// this rather than a list call it would have to search.
+    pub async fn item(&self, id: &str) -> Result<Item> {
+        self.get(&format!("/api/v1/items/{}", encode(id)), &[])
+            .await
     }
 
     pub async fn set_item_flags(

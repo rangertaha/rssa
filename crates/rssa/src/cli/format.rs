@@ -6,7 +6,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rssa_client::{Feed, PluginInfo, SearchHit};
-use rssa_core::model::{Run, SourceStatus, Topic};
+use rssa_core::model::{Domain, Item, Run, SourceStatus, Topic};
 use std::io::Write;
 
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
@@ -214,6 +214,113 @@ pub fn print_search(hits: &[SearchHit]) {
     table(&["SCORE", "WHEN", "TITLE", "URL"], &rows);
 }
 
+/// Items as a table: when, headline, link.
+///
+/// The date column is the published time and falls back to the fetched one,
+/// because a feed that omits `pubDate` would otherwise leave a column of dashes
+/// where the reader is looking for recency.
+pub fn print_items(items: &[Item]) {
+    if items.is_empty() {
+        println!("No items. Track a feed with `rssa feed create <url>`.");
+        return;
+    }
+
+    let rows: Vec<Vec<String>> = items
+        .iter()
+        .map(|i| {
+            vec![
+                ago(i.published_at.or(Some(i.fetched_at))),
+                truncate(&i.title, 70),
+                i.url.clone(),
+            ]
+        })
+        .collect();
+
+    table(&["WHEN", "TITLE", "URL"], &rows);
+}
+
+/// One item in full.
+///
+/// Not a table: this is the verb a reader reaches for to actually *read* the
+/// piece, so the body gets the whole width and the metadata sits above it in
+/// the order it is usually wanted.
+pub fn print_item(item: &Item) {
+    println!("{}", item.title);
+    println!("{}", item.url);
+    println!();
+
+    let mut facts: Vec<(&str, String)> = Vec::new();
+    if let Some(author) = &item.author {
+        facts.push(("author", author.clone()));
+    }
+    facts.push((
+        "published",
+        match item.published_at {
+            Some(at) => format!("{at} ({} ago)", ago(Some(at))),
+            None => format!("unknown, fetched {} ago", ago(Some(item.fetched_at))),
+        },
+    ));
+    facts.push(("provenance", join(&item.provenance)));
+    if let Some(lang) = &item.lang {
+        facts.push(("lang", lang.clone()));
+    }
+
+    let width = facts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    for (key, value) in &facts {
+        println!("{key:width$}  {value}");
+    }
+
+    // The extract stage fills `content`; without it a feed's own summary is all
+    // there is. Showing whichever exists beats an empty screen.
+    if let Some(body) = item.content.as_deref().or(item.summary.as_deref()) {
+        println!();
+        println!("{body}");
+    }
+}
+
+/// Per-domain totals, joined on the feed's `domain` id.
+///
+/// Matching on the host appearing in the feed URL looks equivalent and is not:
+/// `example.com` would swallow `notexample.com`, and a feed whose URL is a
+/// redirect target would land under the wrong host entirely. The id is the join
+/// key the store already maintains.
+fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<Vec<String>> {
+    domains
+        .iter()
+        .map(|d| {
+            let owned: Vec<&Feed> = feeds.iter().filter(|f| f.domain == d.id.as_str()).collect();
+            let items: u64 = owned.iter().map(|f| f.item_count).sum();
+            let failing = owned
+                .iter()
+                .filter(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
+                .count();
+
+            vec![
+                d.host.clone(),
+                owned.len().to_string(),
+                items.to_string(),
+                if failing > 0 {
+                    failing.to_string()
+                } else {
+                    "-".to_string()
+                },
+            ]
+        })
+        .collect()
+}
+
+pub fn print_domains(domains: &[Domain], feeds: &[Feed]) {
+    if domains.is_empty() {
+        println!("No domains. Discover one with `rssa domain scan <host>`.");
+        return;
+    }
+
+    table(
+        &["HOST", "FEEDS", "ITEMS", "FAILING"],
+        &domain_rows(domains, feeds),
+    );
+}
+
 pub fn print_runs(runs: &[Run]) {
     if runs.is_empty() {
         println!("No runs recorded yet.");
@@ -328,5 +435,110 @@ mod tests {
     #[test]
     fn empty_lists_render_nothing_rather_than_a_bare_header() {
         table(&["A", "B"], &[]);
+    }
+
+    fn domain(id: &str, host: &str) -> Domain {
+        Domain {
+            id: id.into(),
+            host: host.to_string(),
+            title: None,
+            enabled: true,
+            tags: Vec::new(),
+            created_at: Utc::now(),
+        }
+    }
+
+    fn feed(id: &str, domain: &str, url: &str, status: SourceStatus, items: u64) -> Feed {
+        Feed {
+            id: id.to_string(),
+            url: url.to_string(),
+            domain: domain.to_string(),
+            parent: None,
+            title: None,
+            downloaders: vec!["feed".into()],
+            schedules: vec!["@hourly".into()],
+            enabled: true,
+            status,
+            last_run: None,
+            next_run: None,
+            last_error: None,
+            failure_count: 0,
+            backoff_until: None,
+            item_count: items,
+        }
+    }
+
+    #[test]
+    fn domain_totals_sum_the_feeds_that_belong_to_the_domain() {
+        let domains = [domain("d1", "example.com")];
+        let feeds = [
+            feed(
+                "s1",
+                "d1",
+                "https://example.com/a.xml",
+                SourceStatus::Ok,
+                10,
+            ),
+            feed(
+                "s2",
+                "d1",
+                "https://example.com/b.xml",
+                SourceStatus::Error,
+                5,
+            ),
+        ];
+
+        let rows = domain_rows(&domains, &feeds);
+        assert_eq!(rows, vec![vec!["example.com", "2", "15", "1"]]);
+    }
+
+    #[test]
+    fn domains_are_joined_by_id_not_by_the_host_appearing_in_a_url() {
+        // `notexample.com` contains `example.com`, so a substring join would
+        // credit this feed to both domains. The id join credits it to one.
+        let domains = [domain("d1", "example.com"), domain("d2", "notexample.com")];
+        let feeds = [feed(
+            "s1",
+            "d2",
+            "https://notexample.com/feed.xml",
+            SourceStatus::Ok,
+            7,
+        )];
+
+        let rows = domain_rows(&domains, &feeds);
+        assert_eq!(rows[0], vec!["example.com", "0", "0", "-"]);
+        assert_eq!(rows[1], vec!["notexample.com", "1", "7", "-"]);
+    }
+
+    #[test]
+    fn a_domain_counts_both_failing_states_and_dashes_when_healthy() {
+        let domains = [domain("d1", "example.com")];
+        let feeds = [
+            feed(
+                "s1",
+                "d1",
+                "https://example.com/a",
+                SourceStatus::Backoff,
+                0,
+            ),
+            feed("s2", "d1", "https://example.com/b", SourceStatus::Error, 0),
+            feed(
+                "s3",
+                "d1",
+                "https://example.com/c",
+                SourceStatus::Disabled,
+                0,
+            ),
+        ];
+        assert_eq!(domain_rows(&domains, &feeds)[0][3], "2");
+
+        let healthy = [feed(
+            "s1",
+            "d1",
+            "https://example.com/a",
+            SourceStatus::New,
+            0,
+        )];
+        assert_eq!(domain_rows(&domains, &healthy)[0][3], "-");
     }
 }

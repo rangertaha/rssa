@@ -54,6 +54,10 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
     match command {
         Command::Feed(command) => cli::feed::run(client, command, json).await,
 
+        Command::Domain(command) => cli::domain::run(client, command, json).await,
+
+        Command::Item(command) => cli::item::run(client, command, json).await,
+
         Command::Topic(command) => cli::topic::run(client, command, json).await,
 
         Command::Search {
