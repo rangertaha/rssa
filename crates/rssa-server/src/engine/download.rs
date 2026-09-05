@@ -10,11 +10,9 @@
 
 use rssa_core::bus::{Channels, DownloadError, DownloadResult, Event, FetchJob};
 use rssa_core::config::SchedulerConfig;
-use rssa_core::model::{Domain, Trigger};
 use rssa_core::plugin::{FetchCtx, HttpClientRef, PluginConfig, Target};
 use rssa_core::registry::Registry;
 use rssa_core::Error;
-use rssa_store::repo::DomainKey;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex, Semaphore};
@@ -73,7 +71,6 @@ pub async fn run(
     pool: Arc<Pool>,
     mut jobs: mpsc::Receiver<FetchJob>,
     channels: Channels,
-    domains: Arc<Mutex<HashMap<rssa_core::model::SourceId, Domain>>>,
     cancel: CancellationToken,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
@@ -91,10 +88,9 @@ pub async fn run(
                 let Some(job) = job else { break };
                 let pool = pool.clone();
                 let channels = channels.clone();
-                let domains = domains.clone();
                 let cancel = cancel.clone();
                 tasks.spawn(async move {
-                    run_job(pool, job, channels, domains, cancel).await;
+                    run_job(pool, job, channels, cancel).await;
                 });
             }
         }
@@ -105,13 +101,7 @@ pub async fn run(
 }
 
 /// Run every downloader a source names, concurrently, reporting each separately.
-async fn run_job(
-    pool: Arc<Pool>,
-    job: FetchJob,
-    channels: Channels,
-    domains: Arc<Mutex<HashMap<rssa_core::model::SourceId, Domain>>>,
-    cancel: CancellationToken,
-) {
+async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: CancellationToken) {
     let source = job.source.clone();
 
     let names: Vec<String> = if source.downloaders.is_empty() {
@@ -133,30 +123,6 @@ async fn run_job(
         at: chrono::Utc::now(),
     });
 
-    // A source registers its domain when it is created, so the map is normally
-    // a hit. The stand-in covers the gap between a source appearing and its
-    // registration being seen; its host comes from `DomainKey` rather than from
-    // `host_str()` so that a stand-in for `host:8099` is not stamped onto items
-    // as plain `host`, which would file them under a different domain than the
-    // record the source actually belongs to.
-    let domain = domains
-        .lock()
-        .await
-        .get(&source.id)
-        .cloned()
-        .unwrap_or_else(|| Domain {
-            id: source.domain.clone(),
-            host: DomainKey::of(&source.url)
-                .map(|key| key.to_string())
-                .unwrap_or_default(),
-            title: None,
-            enabled: true,
-            tags: Vec::new(),
-            created_at: chrono::Utc::now(),
-        });
-
-    // Politeness is owed to the machine answering, so this limit is keyed on
-    // the host alone: two ports on one server are still one server.
     let host = source.url.host_str().unwrap_or_default().to_string();
     let host_sem = pool.host_semaphore(&host).await;
     let expected = names.len();
@@ -165,7 +131,6 @@ async fn run_job(
     for name in names {
         let pool = pool.clone();
         let source = source.clone();
-        let domain = domain.clone();
         let host_sem = host_sem.clone();
         let results = channels.results.clone();
         let cancel = cancel.clone();
@@ -183,8 +148,7 @@ async fn run_job(
                 Err(_) => return,
             };
 
-            let started = std::time::Instant::now();
-            let outcome = fetch_one(&pool, &name, &source, &domain, run_id, cancel).await;
+            let outcome = fetch_one(&pool, &name, &source, run_id, cancel).await;
 
             let _ = results
                 .send(DownloadResult {
@@ -194,7 +158,6 @@ async fn run_job(
                     downloader: name,
                     expected,
                     outcome: outcome.map_err(|e| DownloadError::from(&e)),
-                    elapsed: started.elapsed(),
                 })
                 .await;
         });
@@ -208,7 +171,6 @@ async fn fetch_one(
     pool: &Pool,
     name: &str,
     source: &Arc<rssa_core::model::Source>,
-    domain: &Domain,
     run_id: uuid::Uuid,
     cancel: CancellationToken,
 ) -> rssa_core::Result<rssa_core::plugin::Fetched> {
@@ -232,7 +194,6 @@ async fn fetch_one(
     };
     let target = Target {
         source,
-        domain,
         url: &source.url,
     };
 
@@ -252,9 +213,4 @@ async fn fetch_one(
             )),
         },
     }
-}
-
-/// Whether a trigger came from a person, for logging.
-pub fn is_manual(trigger: Trigger) -> bool {
-    matches!(trigger, Trigger::Manual)
 }

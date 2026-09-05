@@ -95,7 +95,6 @@ pub struct DownloadResult {
     /// How many results the merge task should wait for on this run.
     pub expected: usize,
     pub outcome: Result<Fetched, DownloadError>,
-    pub elapsed: std::time::Duration,
 }
 
 /// A downloader failure, flattened for transport across the channel.

@@ -213,10 +213,6 @@ pub async fn create(
 
     state
         .engine
-        .register_domain(source.id.clone(), domain)
-        .await;
-    state
-        .engine
         .notify(SchedulerCmd::Upsert(source.id.clone()))
         .await;
     if request.fetch_now {

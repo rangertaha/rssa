@@ -4,7 +4,7 @@
 //! the fake HTTP client, so a change to feed parsing is caught here rather than
 //! at the first live fetch.
 
-use rssa_core::model::{Domain, DomainId, MediaKind, Source, SourceId, SourceStatus};
+use rssa_core::model::{DomainId, MediaKind, Source, SourceId, SourceStatus};
 use rssa_core::plugin::*;
 use rssa_core::registry::Registry;
 use rssa_plugins::http::FakeHttpClient;
@@ -41,17 +41,6 @@ fn source(url: &str) -> Source {
     }
 }
 
-fn domain() -> Domain {
-    Domain {
-        id: DomainId::new("d1"),
-        host: "example.com".into(),
-        title: None,
-        enabled: true,
-        tags: vec![],
-        created_at: chrono::Utc::now(),
-    }
-}
-
 fn registry() -> Registry {
     Registry::builder()
         .downloaders(rssa_plugins::downloaders::builtin())
@@ -79,10 +68,8 @@ async fn try_fetch(
         cancel: Default::default(),
     };
     let src = source(url);
-    let dom = domain();
     let target = Target {
         source: &src,
-        domain: &dom,
         url: &src.url,
     };
     downloader.fetch(&ctx, &target).await
@@ -436,10 +423,8 @@ async fn jsonapi_sends_the_configured_headers() {
         cancel: Default::default(),
     };
     let src = source(url);
-    let dom = domain();
     let target = Target {
         source: &src,
-        domain: &dom,
         url: &src.url,
     };
     downloader.fetch(&ctx, &target).await.unwrap();
@@ -496,10 +481,8 @@ async fn try_fetch_polite(
         cancel: Default::default(),
     };
     let src = source(url);
-    let dom = domain();
     let target = Target {
         source: &src,
-        domain: &dom,
         url: &src.url,
     };
     downloader.fetch(&ctx, &target).await

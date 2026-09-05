@@ -18,7 +18,7 @@ pub mod scheduler;
 
 use rssa_core::bus::{self, Channels, EventBus, Metrics, SchedulerCmd};
 use rssa_core::config::Config;
-use rssa_core::model::{Domain, DomainId, SourceId, Topic};
+use rssa_core::model::Topic;
 use rssa_core::plugin::HttpClientRef;
 use rssa_core::registry::Registry;
 use rssa_core::{Error, Result};
@@ -26,7 +26,7 @@ use rssa_plugins::http::ReqwestClient;
 use rssa_store::Store;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex, RwLock};
+use tokio::sync::{mpsc, RwLock};
 use tokio_util::sync::CancellationToken;
 
 /// A running engine. Cloneable handle; the API holds one.
@@ -38,7 +38,6 @@ pub struct Engine {
     pub events: EventBus,
     commands: mpsc::Sender<SchedulerCmd>,
     topics: Arc<RwLock<Arc<Vec<Topic>>>>,
-    domains: Arc<Mutex<HashMap<SourceId, Domain>>>,
     pool: Arc<download::Pool>,
     /// The exporter instances the engine is actually running.
     ///
@@ -131,10 +130,6 @@ impl Engine {
         }
         let exporters = Arc::new(exporters);
 
-        // Downloaders are handed the full `Domain` record; sources created
-        // later register theirs through `register_domain`.
-        let domains = Arc::new(Mutex::new(build_domain_map(&store).await?));
-
         tracing::info!(
             stages = ?pipeline.stage_names(),
             exporters = ?exporters.iter().map(|e| &e.name).collect::<Vec<_>>(),
@@ -155,7 +150,6 @@ impl Engine {
             pool.clone(),
             receivers.jobs,
             channels.clone(),
-            domains.clone(),
             cancel.clone(),
         ));
 
@@ -165,7 +159,6 @@ impl Engine {
             channels.commands.clone(),
             channels.events.clone(),
             store.clone(),
-            domains.clone(),
         ));
 
         tasks.spawn(pipeline::run(
@@ -200,7 +193,6 @@ impl Engine {
             events: channels.events.clone(),
             commands: channels.commands.clone(),
             topics,
-            domains,
             pool: pool.clone(),
             exporters: exporters.clone(),
             stages: pipeline.clone(),
@@ -238,11 +230,6 @@ impl Engine {
         let topics = self.store.topics().list().await?;
         *self.topics.write().await = Arc::new(topics);
         Ok(())
-    }
-
-    /// Register a source's domain so items get stamped correctly.
-    pub async fn register_domain(&self, source: SourceId, domain: Domain) {
-        self.domains.lock().await.insert(source, domain);
     }
 
     pub fn uptime(&self) -> std::time::Duration {
@@ -348,25 +335,6 @@ fn validate_plugin_names(config: &Config, registry: &Registry) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// Which `Domain` record each source belongs to, for stamping onto fetches.
-async fn build_domain_map(store: &Store) -> Result<HashMap<SourceId, Domain>> {
-    let by_id: HashMap<DomainId, Domain> = store
-        .domains()
-        .list()
-        .await?
-        .into_iter()
-        .map(|d| (d.id.clone(), d))
-        .collect();
-
-    Ok(store
-        .sources()
-        .list()
-        .await?
-        .into_iter()
-        .filter_map(|source| by_id.get(&source.domain).map(|d| (source.id, d.clone())))
-        .collect())
 }
 
 async fn scheduler_lane(

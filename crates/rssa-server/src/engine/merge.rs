@@ -17,11 +17,10 @@
 
 use chrono::Utc;
 use rssa_core::bus::{DownloadResult, Event, EventBus, SchedulerCmd};
-use rssa_core::model::{Domain, DomainId, Item, RawItem, RunStatus, SourceId};
+use rssa_core::model::{DomainId, Item, RawItem, RunStatus, SourceId};
 use rssa_core::plugin::{Batch, BatchStats};
 use std::collections::HashMap;
-use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::mpsc;
 use uuid::Uuid;
 
 /// Results accumulated for one run, until every downloader has reported.
@@ -60,7 +59,6 @@ pub async fn run(
     commands: mpsc::Sender<SchedulerCmd>,
     events: EventBus,
     store: rssa_store::Store,
-    domains: Arc<Mutex<HashMap<SourceId, Domain>>>,
 ) {
     let mut pending: HashMap<Uuid, Pending> = HashMap::new();
 
@@ -142,7 +140,6 @@ pub async fn run(
                         &store,
                         &commands,
                         &events,
-                        &domains,
                         &result.source,
                         &fetched.discovered,
                     )
@@ -268,7 +265,6 @@ async fn register_discovered(
     store: &rssa_store::Store,
     commands: &mpsc::Sender<SchedulerCmd>,
     events: &EventBus,
-    domains: &Arc<Mutex<HashMap<SourceId, Domain>>>,
     parent_id: &SourceId,
     discovered: &[url::Url],
 ) {
@@ -304,10 +300,6 @@ async fn register_discovered(
         match created {
             Ok(source) => {
                 tracing::info!(%url, parent = %parent_id, "discovered a new URI");
-                domains
-                    .lock()
-                    .await
-                    .insert(source.id.clone(), domain.clone());
                 events.publish(Event::SourceDiscovered {
                     source: source.id.clone(),
                     parent: Some(parent_id.clone()),
@@ -491,7 +483,6 @@ mod tests {
             channels.commands.clone(),
             channels.events.clone(),
             store,
-            Arc::new(Mutex::new(HashMap::new())),
         ));
 
         for result in results {
@@ -531,7 +522,6 @@ mod tests {
             downloader: downloader.to_string(),
             expected,
             outcome,
-            elapsed: std::time::Duration::from_millis(1),
         }
     }
 

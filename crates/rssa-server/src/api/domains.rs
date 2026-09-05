@@ -212,10 +212,6 @@ pub async fn scan(
 
     state
         .engine
-        .register_domain(source.id.clone(), domain.clone())
-        .await;
-    state
-        .engine
         .notify(SchedulerCmd::Upsert(source.id.clone()))
         .await;
     state

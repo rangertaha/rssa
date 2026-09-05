@@ -54,10 +54,6 @@ pub struct Config {
     /// Per-exporter options, keyed by plugin name: `[exporters.nats]`.
     pub exporters: BTreeMap<String, PluginSection>,
     pub log: LogConfig,
-
-    /// Where this config was loaded from. Filled in by the loader, never written.
-    #[serde(skip)]
-    pub source_path: Option<PathBuf>,
 }
 
 impl Default for Config {
@@ -73,7 +69,6 @@ impl Default for Config {
             downloaders: default_downloaders(),
             exporters: default_exporters(),
             log: LogConfig::default(),
-            source_path: None,
         }
     }
 }
@@ -424,7 +419,7 @@ impl Config {
     /// Load from already-resolved paths, without touching the filesystem to
     /// find them. Useful in tests.
     pub fn load_from(paths: &Paths) -> Result<(Config, Paths)> {
-        let mut config: Config = Figment::from(Serialized::defaults(Config::default()))
+        let config: Config = Figment::from(Serialized::defaults(Config::default()))
             .merge(Toml::file(&paths.config_file))
             .merge(
                 Env::prefixed("RSSA_")
@@ -437,7 +432,6 @@ impl Config {
             .extract()
             .map_err(|e| Error::config(format!("{}: {e}", paths.config_file.display())))?;
 
-        config.source_path = Some(paths.config_file.clone());
         config.validate()?;
         Ok((config, paths.clone()))
     }

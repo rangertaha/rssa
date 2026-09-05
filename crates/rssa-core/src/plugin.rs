@@ -53,7 +53,7 @@
 //! from `config.toml` as `[exporters.echo] enabled = true`.
 
 use crate::error::{Error, Result};
-use crate::model::{Domain, Item, RawItem, Source, SourceId, Topic};
+use crate::model::{Item, RawItem, Source, SourceId, Topic};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -219,7 +219,6 @@ impl HttpResponse {
 /// What a downloader is pointed at.
 pub struct Target<'a> {
     pub source: &'a Source,
-    pub domain: &'a Domain,
     pub url: &'a Url,
 }
 
