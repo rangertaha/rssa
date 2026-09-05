@@ -51,6 +51,23 @@ Two limits, for two different reasons:
 Both permits are held for the whole fetch, and each downloader runs under
 `scheduler.timeout`, so one hung connection cannot occupy a slot indefinitely.
 
+**The per-host permit is taken first.** Taking the global one first meant a task
+could hold it while queuing for a host permit, so twenty feeds on one publisher
+took the whole global budget while two fetches were actually on the wire —
+head-of-line blocking for every unrelated host, and a TUI meter reading full
+while the engine was idle, since that counts global permits. Waiting for the
+cheap, contended limit before claiming the scarce one is what makes the two
+numbers mean what they say.
+
+Each downloader's result is sent from the lane's **join loop**, not from inside
+its task. A task that ends without reporting — a panic, an early return —
+leaves merge waiting for a report that will never come, and merge completes a
+run by counting reports: no `RunFinished`, a `run` row stuck at `running` until
+retention removes it, and one more permanent entry in the pending map on every
+poll that panics. Reporting from the join loop makes "every downloader reports
+exactly once" a property of the structure rather than of every path through the
+task body.
+
 ## Shutdown
 
 **Two things watch the cancellation token, and both of them are things that

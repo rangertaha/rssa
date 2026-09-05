@@ -21,6 +21,8 @@ GET|PATCH|DELETE /api/v1/domains/{id}      PATCH {enabled} switches the whole
 POST   /api/v1/domains/{id}/scan           discovery
 
 GET    /api/v1/feeds?domain=&status=&q=    POST /api/v1/feeds
+       status= matches what is SHOWN: a feed with enabled=false
+       reads `disabled`, whatever the stored column says
 GET|PATCH|DELETE /api/v1/feeds/{id}
 POST   /api/v1/feeds/{id}/fetch            run now
 GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
