@@ -53,7 +53,7 @@
     </marker>
   </defs>
   <title id="t">The tokio channel topology</title>
-  <desc id="d">Lanes are separate tasks joined by bounded mpsc channels, with a broadcast bus for events. Only the scheduler watches cancellation; every lane downstream lives as long as its input.</desc>
+  <desc id="d">Lanes are separate tasks joined by bounded mpsc channels, with a broadcast bus for events. The scheduler and the downloader lane watch cancellation; every lane after them lives as long as its input.</desc>
 
   <text class="lane" x="24" y="132">MPSC — WORK</text>
 
@@ -126,9 +126,9 @@
   <line class="dash" fill="none" stroke="#8c959f" stroke-width="1.5" stroke-dasharray="6 4" x1="24" y1="392" x2="896" y2="392"/>
   <text class="lane" x="24" y="416">SHUTDOWN</text>
 
-  <text class="xs" x="24" y="436">Only the Scheduler watches the cancellation token. Every lane after it lives exactly as long as its INPUT: the scheduler stops,</text>
-  <text class="xs" x="24" y="450">drops its sender, and the closure cascades downstream, so work already in flight is finished rather than discarded. The download</text>
-  <text class="xs" x="24" y="464">lane waits for its outstanding fetches before returning — which is why merge must not leave on the token, or their results arrive</text>
-  <text class="xs" x="24" y="478">at a lane that has gone. The Bookkeeper waits on a separate signal that serve() sends only once the lanes have drained, so the run</text>
-  <text class="xs" x="24" y="492">records they close on the way out are written rather than dropped with the task.</text>
+  <text class="xs" x="24" y="436">The Scheduler and the Downloader lane watch the cancellation token — the two that START work. Every lane after them lives</text>
+  <text class="xs" x="24" y="450">exactly as long as its INPUT: the scheduler stops, drops its sender, and the closure cascades downstream, so work already in</text>
+  <text class="xs" x="24" y="464">flight is finished rather than discarded. Three lanes have left on the token instead, and each lost the last batch of a shutdown.</text>
+  <text class="xs" x="24" y="478">What bounds shutdown is a budget on the WORK, not on the loop: stages get a token live until cancellation and 3s after it. The</text>
+  <text class="xs" x="24" y="492">Bookkeeper waits on a separate signal that serve() sends only once the lanes have drained, so the runs they close are written.</text>
 </svg>
