@@ -324,18 +324,28 @@ impl<'a> Items<'a> {
     }
 
     /// Remove items older than a cutoff, for retention policies.
+    ///
+    /// Returns how many rows this delete removed. The count comes from the
+    /// delete itself — `RETURN BEFORE` hands back the rows it took — rather
+    /// than from the difference between two whole-table counts. The retention
+    /// sweep shares a process with the ingest pipeline, so rows land while it
+    /// runs: a sweep that deleted forty rows while the pipeline stored
+    /// forty-five used to report zero, and the caller, matching on `Ok(0)`,
+    /// logged nothing at all.
+    ///
+    /// `RETURN BEFORE` materializes the deleted rows, which is why the sweep
+    /// is scheduled on a long interval rather than run against a backlog of
+    /// millions in one go.
     pub async fn prune_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<u64> {
-        let before = self.count().await?;
-        self.store
+        let mut res = self
+            .store
             .db()
-            .query("DELETE item WHERE fetched_at < $cutoff AND starred = false")
+            .query("DELETE item WHERE fetched_at < $cutoff AND starred = false RETURN BEFORE")
             .bind(("cutoff", Datetime::from(cutoff)))
             .await
-            .map_err(|e| db_err("pruning items", e))?
-            .check()
             .map_err(|e| db_err("pruning items", e))?;
-        let after = self.count().await?;
-        Ok(before.saturating_sub(after))
+        let deleted: Vec<Value> = res.take(0).map_err(|e| db_err("pruning items", e))?;
+        Ok(deleted.len() as u64)
     }
 }
 

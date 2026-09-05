@@ -582,3 +582,155 @@ async fn scanning_an_empty_table_terminates() {
     let store = store().await;
     assert!(store.items().scan(0, 100).await.unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn updating_the_config_replaces_it_instead_of_merging_into_it() {
+    let store = store().await;
+    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
+
+    let source = store
+        .sources()
+        .create(
+            &domain,
+            &url("https://example.com/blog"),
+            vec!["html".into()],
+            vec![],
+            None,
+            table_config("html", "article_selector", "article.post"),
+        )
+        .await
+        .unwrap();
+
+    // Retargeting a source at its feed replaces the config; the html scraper's
+    // stale selector must not be left behind for the plugin loader to find.
+    let updated = store
+        .sources()
+        .update(
+            &source.id,
+            SourceUpdate {
+                config: Some(table_config("feed", "timeout_ms", "5000")),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        updated.config["feed"]["timeout_ms"].as_str(),
+        Some("5000"),
+        "the new config is stored"
+    );
+    assert!(
+        !updated.config.contains_key("html"),
+        "the replaced config's keys are gone, not merged with the new ones"
+    );
+
+    // And an empty config clears it, rather than being a silent no-op.
+    let cleared = store
+        .sources()
+        .update(
+            &source.id,
+            SourceUpdate {
+                config: Some(BTreeMap::new()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        cleared.config.is_empty(),
+        "an empty config clears the field"
+    );
+
+    // The other fields are still merged, not replaced.
+    assert_eq!(cleared.downloaders, vec!["html"]);
+    assert_eq!(cleared.url, source.url);
+}
+
+/// A one-key config table, the shape `[source.config.<section>]` takes in TOML.
+fn table_config(section: &str, key: &str, value: &str) -> BTreeMap<String, toml::Value> {
+    BTreeMap::from_iter([(
+        section.to_string(),
+        toml::Value::Table(toml::map::Map::from_iter([(
+            key.to_string(),
+            toml::Value::String(value.into()),
+        )])),
+    )])
+}
+
+#[tokio::test]
+async fn an_enclosure_length_too_large_for_i64_keeps_the_other_media() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    // feed-rs passes `<enclosure length="...">` through verbatim, so a feed can
+    // hand us any `u64`. One absurd value must not cost the item its other
+    // enclosures.
+    let huge = u64::MAX;
+    let mut it = item(&source, "fp-media", "Podcast episode");
+    it.media = vec![
+        Media {
+            url: "https://example.com/ep.mp3".into(),
+            mime: Some("audio/mpeg".into()),
+            length: Some(huge),
+            kind: MediaKind::Audio,
+        },
+        Media {
+            url: "https://example.com/cover.png".into(),
+            mime: Some("image/png".into()),
+            length: Some(4096),
+            kind: MediaKind::Image,
+        },
+    ];
+    let id = store.items().insert(&it).await.unwrap().unwrap();
+
+    let read_back = store.items().get(&id).await.unwrap().unwrap();
+    assert_eq!(
+        read_back.media.len(),
+        2,
+        "an unrepresentable length must not empty the whole media array"
+    );
+    assert_eq!(read_back.media[1].length, Some(4096));
+    assert_eq!(read_back.media[1].kind, MediaKind::Image);
+    assert_eq!(
+        read_back.media[0].length,
+        Some(huge),
+        "and the large length itself survives the round trip"
+    );
+}
+
+#[tokio::test]
+async fn pruning_counts_what_it_deleted_not_the_change_in_table_size() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    let old = chrono::Utc::now() - chrono::Duration::days(90);
+    for i in 0..3 {
+        let mut it = item(&source, &format!("old-{i}"), "Old");
+        it.fetched_at = old;
+        store.items().insert(&it).await.unwrap();
+    }
+
+    // The retention sweep shares a process with the ingest pipeline, so rows
+    // land while it runs. The count it reports is about its own deletes and
+    // must not be perturbed by them.
+    let cutoff = chrono::Utc::now() - chrono::Duration::days(30);
+    let items = store.items();
+    let (pruned, _) = tokio::join!(items.prune_before(cutoff), async {
+        for i in 0..40 {
+            let it = item(&source, &format!("fresh-{i}"), "Fresh");
+            store.items().insert(&it).await.unwrap();
+        }
+    });
+
+    assert_eq!(
+        pruned.unwrap(),
+        3,
+        "three aged rows matched, so three is the answer whatever else was written"
+    );
+    assert_eq!(
+        store.items().count().await.unwrap(),
+        40,
+        "and only the aged rows went"
+    );
+}

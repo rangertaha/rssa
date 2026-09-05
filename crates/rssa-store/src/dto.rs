@@ -6,8 +6,9 @@
 
 use rssa_core::model::*;
 use rssa_core::{Error, Result};
+use std::collections::BTreeMap;
 use surrealdb::types::{
-    Datetime, Number, Object, RecordId, RecordIdKey, SurrealValue, ToSql, Value,
+    Datetime, Decimal, Number, Object, RecordId, RecordIdKey, SurrealValue, ToSql, Value,
 };
 
 /// Table names, in one place so a typo cannot diverge between queries.
@@ -192,15 +193,11 @@ impl From<ItemRow> for Item {
             fetched_at: from_dt(r.fetched_at),
             categories: r.categories,
             topics: r.topics.iter().map(|t| TopicId::new(key_of(t))).collect(),
-            media: value_to_json(r.media)
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            media: decode_array(r.media, "item.media"),
             provenance: r.provenance,
             read: r.read,
             starred: r.starred,
-            extra: value_to_json(r.extra)
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            extra: decode_extra(r.extra),
         }
     }
 }
@@ -222,9 +219,7 @@ impl From<TopicRow> for Topic {
             id: TopicId::new(key_of(&r.id)),
             name: r.name,
             slug: r.slug,
-            rules: value_to_json(r.rules)
-                .and_then(|v| serde_json::from_value(v).ok())
-                .unwrap_or_default(),
+            rules: decode_array(r.rules, "topic.rules"),
             created_at: from_dt(r.created_at),
         }
     }
@@ -314,6 +309,16 @@ pub fn json_to_value(j: &serde_json::Value) -> Value {
         serde_json::Value::Number(n) => {
             if let Some(i) = n.as_i64() {
                 Value::Number(Number::Int(i))
+            } else if let Some(u) = n.as_u64() {
+                // A `u64` past `i64::MAX`. `Media.length` is a `u64` and
+                // feed-rs hands `<enclosure length="...">` straight through, so
+                // a feed can put one here. Falling through to `Float` would
+                // round it and, worse, make the value undecodable on the way
+                // back — a float is not a `u64` to serde, which used to cost
+                // the item every one of its enclosures. `Decimal` holds it
+                // exactly, and `value_to_json` reads whole decimals back as
+                // integers.
+                Value::Number(Number::Decimal(Decimal::from(u)))
             } else if let Some(f) = n.as_f64() {
                 Value::Number(Number::Float(f))
             } else {
@@ -347,7 +352,10 @@ pub fn value_to_json(v: Value) -> Option<serde_json::Value> {
         Value::Number(Number::Float(f)) => serde_json::Number::from_f64(f)
             .map(serde_json::Value::Number)
             .unwrap_or(serde_json::Value::Null),
-        Value::Number(Number::Decimal(d)) => serde_json::Value::String(d.to_string()),
+        // A whole decimal is a number that outgrew `i64`, not a string: read it
+        // back as one so the `u64` that `json_to_value` widened round-trips.
+        // Anything with a fraction keeps its exact text, which `f64` would not.
+        Value::Number(Number::Decimal(d)) => decimal_to_json(d),
         Value::String(s) => serde_json::Value::String(s),
         Value::Array(a) => {
             serde_json::Value::Array(a.into_iter().filter_map(value_to_json).collect())
@@ -363,6 +371,65 @@ pub fn value_to_json(v: Value) -> Option<serde_json::Value> {
         Value::RecordId(r) => serde_json::Value::String(ToSql::to_sql(&r)),
         other => serde_json::Value::String(ToSql::to_sql(&other)),
     })
+}
+
+fn decimal_to_json(d: Decimal) -> serde_json::Value {
+    // Via the decimal's own text, which is exact — going through `f64` would
+    // undo the precision the decimal was chosen for.
+    let s = d.to_string();
+    if let Ok(i) = s.parse::<i64>() {
+        serde_json::Value::from(i)
+    } else if let Ok(u) = s.parse::<u64>() {
+        serde_json::Value::from(u)
+    } else {
+        serde_json::Value::String(s)
+    }
+}
+
+/// Decode a loosely-typed array column one element at a time.
+///
+/// The whole column used to be `unwrap_or_default()`ed, so a single element
+/// this build could not decode returned an empty `Vec` — every enclosure on an
+/// item gone because one of them had an odd length, or a topic silently
+/// matching nothing because one of its rules was unreadable, with nothing in
+/// the log either way. That is the opposite of what `parse_status` does for
+/// the same forward-compatibility problem: degrade the one field, keep the
+/// rest. Element-wise decoding brings arrays in line, and says out loud what it
+/// dropped.
+fn decode_array<T: serde::de::DeserializeOwned>(v: Value, column: &str) -> Vec<T> {
+    let json = match value_to_json(v) {
+        Some(serde_json::Value::Array(elems)) => elems,
+        Some(serde_json::Value::Null) | None => return Vec::new(),
+        Some(other) => {
+            tracing::warn!("stored `{column}` is {other} rather than an array; ignoring it");
+            return Vec::new();
+        }
+    };
+
+    let mut out = Vec::with_capacity(json.len());
+    for (i, elem) in json.into_iter().enumerate() {
+        match serde_json::from_value(elem) {
+            Ok(decoded) => out.push(decoded),
+            Err(e) => tracing::warn!("dropping unreadable `{column}[{i}]`: {e}"),
+        }
+    }
+    out
+}
+
+/// Decode an item's `extra` bag.
+///
+/// Its values are already `serde_json::Value`, so no individual entry can fail
+/// to decode; only a column that is not an object at all can, and that is worth
+/// a line in the log rather than a silent empty map.
+fn decode_extra(v: Value) -> BTreeMap<String, serde_json::Value> {
+    match value_to_json(v) {
+        Some(serde_json::Value::Object(map)) => map.into_iter().collect(),
+        Some(serde_json::Value::Null) | None => BTreeMap::new(),
+        Some(other) => {
+            tracing::warn!("stored `item.extra` is {other} rather than an object; ignoring it");
+            BTreeMap::new()
+        }
+    }
 }
 
 /// Per-source plugin config, stored as an object of TOML values.

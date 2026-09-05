@@ -19,6 +19,10 @@ pub struct SourceUpdate {
     pub downloaders: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub title: Option<String>,
+    /// Replaces the whole config, like the fields above — retargeting a source
+    /// from the `html` scraper to `feed` must not leave the scraper's selectors
+    /// behind for the plugin loader to pick up. An empty map therefore clears
+    /// the config rather than meaning "change nothing".
     pub config: Option<BTreeMap<String, toml::Value>>,
 }
 
@@ -163,7 +167,18 @@ impl<'a> Sources<'a> {
             .and_then(Source::try_from)
     }
 
-    /// Apply a partial update. Absent fields are left as they are.
+    /// Apply a partial update. Absent fields are left as they are, and a field
+    /// that is present replaces that field's whole value.
+    ///
+    /// Written with `SET` rather than `MERGE` because `MERGE` recurses: where
+    /// the stored and incoming values at a path are both objects it descends
+    /// and overwrites only the leaves. `schedules` and `downloaders` are arrays,
+    /// which `MERGE` treats as leaves, so they replaced correctly and hid the
+    /// problem — but `config` is a nested object, so merging left the previous
+    /// plugin's settings behind forever and made `config = {}` a no-op with no
+    /// way to clear a source's config at all. `SET` assigns each named field
+    /// outright and leaves the unnamed ones alone, which is the documented
+    /// contract.
     pub async fn update(&self, id: &SourceId, update: SourceUpdate) -> Result<Source> {
         if update.is_empty() {
             return self
@@ -181,14 +196,13 @@ impl<'a> Sources<'a> {
             .store
             .db()
             .query(
-                "UPDATE type::record($tb, $id) MERGE {
-                     schedules:   IF $schedules   = NONE THEN schedules   ELSE $schedules   END,
-                     downloaders: IF $downloaders = NONE THEN downloaders ELSE $downloaders END,
-                     enabled:     IF $enabled     = NONE THEN enabled     ELSE $enabled     END,
-                     title:       IF $title       = NONE THEN title       ELSE $title       END,
-                     config:      IF $config      = NONE THEN config      ELSE $config      END,
-                     updated_at:  $now
-                 }",
+                "UPDATE type::record($tb, $id) SET
+                     schedules   = IF $schedules   = NONE THEN schedules   ELSE $schedules   END,
+                     downloaders = IF $downloaders = NONE THEN downloaders ELSE $downloaders END,
+                     enabled     = IF $enabled     = NONE THEN enabled     ELSE $enabled     END,
+                     title       = IF $title       = NONE THEN title       ELSE $title       END,
+                     config      = IF $config      = NONE THEN config      ELSE $config      END,
+                     updated_at  = $now",
             )
             .bind(("tb", table::SOURCE))
             .bind(("id", id.0.clone()))
