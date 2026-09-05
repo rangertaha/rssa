@@ -45,6 +45,10 @@ struct Pending {
     /// Whether every failure so far was transient. A run is only treated as
     /// permanently broken when nothing that failed might succeed next time.
     all_transient: bool,
+    /// Whether every failure so far was ours rather than the publisher's — a
+    /// downloader that panicked, not a publisher that refused us. Only a
+    /// publisher's fault reaches the source's health and its backoff.
+    all_ours: bool,
     /// Set when at least one downloader answered 304.
     any_not_modified: bool,
     started: std::time::Instant,
@@ -90,6 +94,7 @@ pub async fn run(
             errors: Vec::new(),
             all_cancelled: true,
             all_transient: true,
+            all_ours: true,
             any_not_modified: false,
             started: std::time::Instant::now(),
         });
@@ -160,6 +165,7 @@ pub async fn run(
                 // failed might succeed next time.
                 entry.all_cancelled &= e.cancelled;
                 entry.all_transient &= e.transient;
+                entry.all_ours &= e.fault == rssa_core::bus::Fault::Ours;
                 entry
                     .errors
                     .push(format!("{}: {}", result.downloader, e.message));
@@ -177,6 +183,7 @@ pub async fn run(
             errors,
             all_cancelled,
             all_transient,
+            all_ours,
             any_not_modified,
             started,
             ..
@@ -213,9 +220,15 @@ pub async fn run(
                 },
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 error: (!errors.is_empty()).then(|| errors.join("; ")),
-                // A downloader failing is the publisher's business: a 404, a
-                // refused connection, a document that is not a feed.
-                fault: rssa_core::bus::Fault::Publisher,
+                // A downloader failing is usually the publisher's business: a
+                // 404, a refused connection, a document that is not a feed.
+                // Not when every failure was ours — a downloader that panicked
+                // — which the bookkeeper must not charge to the source.
+                fault: if all_ours {
+                    rssa_core::bus::Fault::Ours
+                } else {
+                    rssa_core::bus::Fault::Publisher
+                },
                 transient: all_transient,
                 at: Utc::now(),
             });
@@ -284,6 +297,7 @@ async fn adopt_title(
         .update(
             source,
             rssa_store::repo::SourceUpdate {
+                clear_title: false,
                 title: Some(cleaned),
                 ..Default::default()
             },
@@ -594,6 +608,7 @@ mod tests {
                     message: "not a parseable feed".into(),
                     transient: false,
                     cancelled: false,
+                    fault: Default::default(),
                 }),
             ),
             result(run_id, "html", 2, Ok(working)),
@@ -633,6 +648,7 @@ mod tests {
                     message: "cancelled".into(),
                     transient: true,
                     cancelled: true,
+                    fault: Default::default(),
                 }),
             ),
             result(run_id, "html", 2, Ok(working)),
@@ -688,6 +704,7 @@ mod tests {
                 message: "connection refused".into(),
                 transient: true,
                 cancelled: false,
+                fault: Default::default(),
             }),
         )])
         .await;

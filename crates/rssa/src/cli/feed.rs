@@ -177,6 +177,7 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
                 enabled: enable.then_some(true).or(disable.then_some(false)),
                 title: None,
                 extract_rules: None,
+                config: None,
             };
 
             if request.schedules.is_none()

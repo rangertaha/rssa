@@ -88,9 +88,83 @@ pub fn drain_budget(cancel: &CancellationToken, budget: Duration) -> Cancellatio
     token
 }
 
+/// Await a plugin's future without letting its panic take the lane with it.
+///
+/// # The rule
+///
+/// **A lane never awaits a plugin's future directly.** Wrap it here, or spawn
+/// it and read the `JoinError` — which is what the downloader lane does.
+///
+/// # Why
+///
+/// A panic inside an exporter or a stage propagated out of the lane's task and
+/// killed it. What followed was silent and total: the export lane dying drops
+/// the `exported` receiver, so the pipeline's send fails and it returns, which
+/// drops merge's receiver, so merge returns — and the downloader lane does not
+/// check its send at all, so from that moment every fetch report was discarded.
+/// The scheduler kept firing, `RunStarted` kept being published, the
+/// bookkeeper's open-run map grew by an entry per fetch that nothing would ever
+/// remove, and every `run` row stayed `running` until retention deleted it a
+/// month later. The API stayed up and answered `/stats`; every source went on
+/// reporting `ok`. One malformed item, and the daemon stored nothing ever again
+/// with no error anywhere. Only a restart recovered it.
+///
+/// The engine already had this right in one place — `run_job` spawns each
+/// downloader into a `JoinSet` and turns a panic into a `DownloadError`, with a
+/// test — and the protection simply stopped at that lane. It is the same class
+/// as every other in this codebase: a rule held on one path out of four.
+///
+/// A panicking plugin leaves its own state unknown, so the batch is failed and
+/// reported rather than retried. That is the point: a batch lost loudly is a
+/// bug someone fixes, and a daemon that quietly stops storing is not.
+pub async fn guarded<T>(
+    what: &str,
+    fut: impl std::future::Future<Output = rssa_core::Result<T>>,
+) -> rssa_core::Result<T> {
+    use futures::FutureExt;
+
+    match std::panic::AssertUnwindSafe(fut).catch_unwind().await {
+        Ok(result) => result,
+        Err(payload) => {
+            let detail = payload
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "no message".to_string());
+            tracing::error!(plugin = what, "a plugin panicked: {detail}");
+            Err(rssa_core::Error::transient(
+                what.to_string(),
+                anyhow::anyhow!("panicked: {detail}"),
+            ))
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_panicking_plugin_becomes_an_error_instead_of_a_dead_lane() {
+        let caught = guarded::<()>("exploder", async {
+            panic!("malformed item");
+        })
+        .await;
+
+        let err = caught.expect_err("a panic must surface as an error");
+        assert!(
+            err.to_string().contains("malformed item"),
+            "the message must carry what happened: {err}"
+        );
+        assert!(
+            err.is_transient(),
+            "our plugin failing is not the publisher's fault"
+        );
+
+        // And the task carrying it is still alive to say so.
+        let fine = guarded("fine", async { Ok(7) }).await.unwrap();
+        assert_eq!(fine, 7);
+    }
 
     #[tokio::test(start_paused = true)]
     async fn the_budget_outlives_cancellation_and_then_expires() {

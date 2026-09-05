@@ -41,16 +41,8 @@ pub async fn create(
 pub struct UpdateRequest {
     /// The new description. `null` clears it; an absent field leaves it alone,
     /// which is the difference `Option<Option<_>>` exists to carry.
-    #[serde(default, deserialize_with = "some_option")]
+    #[serde(default, deserialize_with = "super::some_option")]
     pub description: Option<Option<String>>,
-}
-
-/// Distinguish "the caller sent null" from "the caller sent nothing".
-fn some_option<'de, D>(deserializer: D) -> std::result::Result<Option<Option<String>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 pub async fn update(

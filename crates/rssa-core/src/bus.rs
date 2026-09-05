@@ -111,6 +111,19 @@ pub struct DownloadError {
     /// a restart loop walked perfectly healthy feeds up the curve.
     #[serde(default)]
     pub cancelled: bool,
+    /// Whose failure it was.
+    ///
+    /// A downloader returning an error is the publisher's business — a 404, a
+    /// refused connection, a document that is not a feed — and that is the
+    /// default. A downloader that *panics* is ours, and marking it so is what
+    /// keeps it off the source's record: `transient` alone does not, since the
+    /// bookkeeper still calls `record_failure` for a transient fault. Without
+    /// this, a parser bug on one publisher's document raised that feed's
+    /// failure count and its backoff on every poll until it saturated at six
+    /// hours — a healthy publisher progressively stopped from being polled
+    /// because of a bug in our own plugin.
+    #[serde(default)]
+    pub fault: Fault,
 }
 
 impl From<&crate::Error> for DownloadError {
@@ -119,6 +132,7 @@ impl From<&crate::Error> for DownloadError {
             message: e.to_string(),
             transient: e.is_transient(),
             cancelled: e.is_cancelled(),
+            fault: Fault::Publisher,
         }
     }
 }
@@ -285,12 +299,17 @@ pub struct Metrics {
 #[derive(Clone)]
 pub struct EventBus {
     tx: broadcast::Sender<Event>,
+    /// How many *outside* observers are attached — see [`EventBus::watch`].
+    watchers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl EventBus {
     pub fn new(capacity: usize) -> Self {
         let (tx, _) = broadcast::channel(capacity);
-        Self { tx }
+        Self {
+            tx,
+            watchers: Default::default(),
+        }
     }
 
     /// Publish an event. Deliberately infallible: with no subscribers, or with a
@@ -306,6 +325,73 @@ impl EventBus {
 
     pub fn subscriber_count(&self) -> usize {
         self.tx.receiver_count()
+    }
+
+    /// Subscribe as an observer from *outside* the engine — an SSE client, a
+    /// test watching for an event.
+    ///
+    /// The returned [`Watch`] counts while it is alive, and [`watchers`] is
+    /// what the metrics sampler asks before doing any work.
+    ///
+    /// The distinction exists because "is anyone listening?" cannot be answered
+    /// by `subscriber_count`: the bookkeeper subscribes for the life of the
+    /// engine, so that count is never zero and the metrics sampler's
+    /// `== 0` skip was dead code. A daemon with two thousand feeds and nothing
+    /// attached still listed the whole source table, counted the items and
+    /// polled every exporter's health, every two seconds, for ever.
+    ///
+    /// [`watchers`]: Self::watchers
+    pub fn watch(&self) -> Watch {
+        self.watchers
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Watch {
+            rx: self.tx.subscribe(),
+            guard: WatchGuard {
+                watchers: self.watchers.clone(),
+            },
+        }
+    }
+
+    /// How many outside observers are attached. See [`watch`](Self::watch).
+    pub fn watchers(&self) -> usize {
+        self.watchers.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A subscription that counts, for as long as it is held.
+///
+/// Take the receiver with [`into_parts`](Self::into_parts) when something else
+/// needs to own it — the guard must be kept alive alongside it, or the count
+/// drops while the stream is still running.
+#[derive(Debug)]
+pub struct Watch {
+    rx: broadcast::Receiver<Event>,
+    /// The count is held by the guard, so handing the receiver away without it
+    /// is a visible act rather than an accident.
+    guard: WatchGuard,
+}
+
+impl Watch {
+    /// The receiver, and the guard that must be kept alive alongside it.
+    pub fn into_parts(self) -> (broadcast::Receiver<Event>, WatchGuard) {
+        (self.rx, self.guard)
+    }
+
+    pub async fn recv(&mut self) -> std::result::Result<Event, broadcast::error::RecvError> {
+        self.rx.recv().await
+    }
+}
+
+/// Keeps an observer counted. Dropping it says the observer has gone.
+#[derive(Debug)]
+pub struct WatchGuard {
+    watchers: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Drop for WatchGuard {
+    fn drop(&mut self) {
+        self.watchers
+            .fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -434,6 +520,44 @@ mod tests {
             at: Utc::now(),
         });
         assert_eq!(bus.subscriber_count(), 0);
+    }
+
+    /// "Is anyone watching?" must not be answered by the subscriber count.
+    ///
+    /// The bookkeeper subscribes for the life of the engine, so
+    /// `subscriber_count()` is never zero — which made the metrics sampler's
+    /// `== 0` skip dead code, and a daemon with nothing attached listed its
+    /// whole source table every two seconds for ever.
+    #[tokio::test]
+    async fn only_outside_observers_count_as_watchers() {
+        let bus = EventBus::new(8);
+        let _engine_internal = bus.subscribe();
+        assert_eq!(
+            bus.watchers(),
+            0,
+            "an engine lane subscribing is not somebody watching"
+        );
+
+        let watch = bus.watch();
+        assert_eq!(bus.watchers(), 1);
+
+        // Handing the receiver to a stream keeps the count, as long as the
+        // guard goes with it.
+        let (rx, guard) = watch.into_parts();
+        assert_eq!(bus.watchers(), 1, "splitting must not lose the count");
+        drop(rx);
+        assert_eq!(
+            bus.watchers(),
+            1,
+            "the guard is what counts, not the receiver"
+        );
+
+        drop(guard);
+        assert_eq!(
+            bus.watchers(),
+            0,
+            "and dropping it says the client has gone"
+        );
     }
 
     #[tokio::test]

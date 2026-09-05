@@ -102,6 +102,10 @@ pub struct Feed {
     /// How to pull fields out of this source's documents. Usually empty.
     #[serde(default)]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
+    /// Per-plugin options for this feed. Defaulted so an older server that does
+    /// not send it still deserializes.
+    #[serde(default)]
+    pub config: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -119,14 +123,25 @@ pub struct UpdateFeed {
     /// Replaces the whole rule tree.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extract_rules: Option<Vec<rssa_core::model::ExtractRule>>,
+    /// Replaces the whole config. An empty map clears it.
+    ///
+    /// `CreateFeed` had this and `UpdateFeed` did not, so the config a feed was
+    /// created with could never be changed from the CLI, the TUI or MCP — only
+    /// with `curl`, against an endpoint the documentation already described.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<BTreeMap<String, toml::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedules: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub downloaders: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// The feed's name. `Some(None)` sends an explicit `null`, which CLEARS
+    /// the stored title and lets the publisher's be adopted again; `None`
+    /// leaves it alone. A plain `Option<String>` could not say the difference,
+    /// so a title could be set and never removed.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
+    pub title: Option<Option<String>>,
 }
 
 /// A search hit: the item plus its BM25 score.

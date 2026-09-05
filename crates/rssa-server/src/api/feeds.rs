@@ -33,6 +33,15 @@ pub struct FeedView {
     /// How to pull fields out of this source's documents. Usually empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
+    /// Per-plugin options for this feed, keyed by plugin name.
+    ///
+    /// Shown because a `PATCH` replaces it whole: without being able to read it
+    /// back, a caller could neither see what was stored nor confirm what
+    /// landed, and `docs/api.md` walked through exactly that PATCH annotating a
+    /// result nothing could observe. Write-only state is state nobody can
+    /// safely edit.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub config: std::collections::BTreeMap<String, toml::Value>,
 }
 
 impl From<Source> for FeedView {
@@ -64,6 +73,7 @@ impl From<Source> for FeedView {
             backoff_until: s.backoff_until,
             item_count: s.item_count,
             extract_rules: s.extract_rules,
+            config: s.config,
         }
     }
 }
@@ -246,6 +256,24 @@ pub async fn create(
             .await;
     }
 
+    // Tell anyone watching that a feed now exists.
+    //
+    // Updating and deleting both published and creating did not, so a feed
+    // added from one terminal took up to thirty seconds to appear in a TUI
+    // attached in another — while a delete of the same feed removed the row at
+    // once. The engine's own discovery path publishes this; the API was the
+    // only creator that was silent, and the TUI has a branch for a feed it has
+    // never seen that nothing could reach.
+    state
+        .engine
+        .events
+        .publish(rssa_core::bus::Event::SourceDiscovered {
+            source: source.id.clone(),
+            parent: source.parent.clone(),
+            url: source.url.to_string(),
+            at: chrono::Utc::now(),
+        });
+
     Ok(Json(source.into()))
 }
 
@@ -277,7 +305,10 @@ pub struct UpdateRequest {
     pub schedules: Option<Vec<String>>,
     pub downloaders: Option<Vec<String>>,
     pub enabled: Option<bool>,
-    pub title: Option<String>,
+    /// The feed's own name for it. `null` clears it, which lets the
+    /// publisher's title be adopted again; an absent field leaves it alone.
+    #[serde(default, deserialize_with = "super::some_option")]
+    pub title: Option<Option<String>>,
     pub config: Option<BTreeMap<String, toml::Value>>,
     /// Replaces the whole tree. A merge of two rule trees has no answer a user
     /// could predict, so this sets what you give it.
@@ -343,7 +374,8 @@ pub async fn update(
                 schedules: request.schedules,
                 downloaders: request.downloaders,
                 enabled: request.enabled,
-                title: request.title,
+                title: request.title.clone().flatten(),
+                clear_title: matches!(request.title, Some(None)),
                 config: request.config,
             },
         )

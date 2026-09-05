@@ -223,7 +223,14 @@ impl Engine {
     pub async fn exporter_health(&self) -> Vec<(String, rssa_core::plugin::Health)> {
         let mut out = Vec::new();
         for named in self.exporters.iter() {
-            out.push((named.name.clone(), named.exporter.health().await));
+            // Guarded: this runs on the metrics lane, and a plugin panicking
+            // there would stop the header meters for the life of the process.
+            let health = lane::guarded(&named.name, async { Ok(named.exporter.health().await) })
+                .await
+                .unwrap_or_else(|e| rssa_core::plugin::Health::Degraded {
+                    reason: e.to_string(),
+                });
+            out.push((named.name.clone(), health));
         }
         out
     }
@@ -478,6 +485,12 @@ async fn metrics_lane(engine: Engine, events: EventBus, cancel: CancellationToke
     // tick — or on every request, as an earlier version did — filled the TUI's
     // log with the same line forever.
     let mut last: HashMap<String, rssa_core::plugin::Health> = HashMap::new();
+    // Whether this is the first tick that looked at health at all. Read from
+    // `last.is_empty()` inside the loop, it stopped being true as soon as the
+    // FIRST exporter was inserted — so with two healthy exporters the second
+    // one published a spurious health event on startup, which is the noise the
+    // suppression exists to prevent.
+    let mut first_look = true;
 
     loop {
         tokio::select! {
@@ -485,29 +498,111 @@ async fn metrics_lane(engine: Engine, events: EventBus, cancel: CancellationToke
             _ = cancel.cancelled() => break,
             _ = ticker.tick() => {
                 // Nobody is watching; skip the queries entirely.
-                if events.subscriber_count() == 0 {
+                //
+                // `watchers()`, not `subscriber_count()`: the bookkeeper
+                // subscribes for the life of the engine, so the subscriber
+                // count is never zero and this skip never fired. A daemon with
+                // two thousand feeds and no client attached listed the whole
+                // source table, counted its items and polled every exporter's
+                // health every two seconds, for ever.
+                if events.watchers() == 0 {
                     continue;
                 }
                 events.publish(rssa_core::bus::Event::Metrics(engine.metrics().await));
 
-                for (name, health) in engine.exporter_health().await {
-                    if last.get(&name) == Some(&health) {
-                        continue;
-                    }
-                    // Skip the first observation of a healthy plugin: starting
-                    // up well is not news.
-                    if !(last.is_empty() && matches!(health, rssa_core::plugin::Health::Ok)) {
-                        events.publish(rssa_core::bus::Event::PluginHealth {
-                            kind: rssa_core::plugin::PluginKind::Exporter,
-                            name: name.clone(),
-                            health: health.clone(),
-                            at: chrono::Utc::now(),
-                        });
-                    }
-                    last.insert(name, health);
+                let health_now = engine.exporter_health().await;
+                for (name, health) in health_changes(&mut last, &mut first_look, health_now) {
+                    events.publish(rssa_core::bus::Event::PluginHealth {
+                        kind: rssa_core::plugin::PluginKind::Exporter,
+                        name,
+                        health,
+                        at: chrono::Utc::now(),
+                    });
                 }
             }
         }
+    }
+}
+
+/// Which health readings are worth an event, updating what we last saw.
+///
+/// Only transitions: publishing the current state every tick filled the TUI's
+/// log with the same line for ever. And not the first healthy reading of all —
+/// starting up well is not news.
+///
+/// It is a function rather than four lines in the loop because the "first
+/// reading" test was `last.is_empty()` *inside* the loop, and `last` is
+/// inserted into by that same loop: with two healthy exporters the first was
+/// suppressed, the second published a startup health event that had not
+/// happened, and nothing could observe the difference from outside the lane.
+fn health_changes(
+    last: &mut HashMap<String, rssa_core::plugin::Health>,
+    first_look: &mut bool,
+    now: Vec<(String, rssa_core::plugin::Health)>,
+) -> Vec<(String, rssa_core::plugin::Health)> {
+    let starting_up = std::mem::take(first_look);
+    let mut out = Vec::new();
+
+    for (name, health) in now {
+        if last.get(&name) == Some(&health) {
+            continue;
+        }
+        if !(starting_up && matches!(health, rssa_core::plugin::Health::Ok)) {
+            out.push((name.clone(), health.clone()));
+        }
+        last.insert(name, health);
+    }
+
+    out
+}
+
+#[cfg(test)]
+mod health_change_tests {
+    use super::health_changes;
+    use rssa_core::plugin::Health;
+    use std::collections::HashMap;
+
+    fn ok(name: &str) -> (String, Health) {
+        (name.to_string(), Health::Ok)
+    }
+
+    #[test]
+    fn every_plugin_that_starts_up_healthy_is_silent_not_just_the_first() {
+        let mut last = HashMap::new();
+        let mut first = true;
+
+        let reported = health_changes(&mut last, &mut first, vec![ok("store"), ok("nats")]);
+        assert!(
+            reported.is_empty(),
+            "starting up well is not news, for either of them: {reported:?}"
+        );
+        assert_eq!(last.len(), 2, "but both are remembered");
+    }
+
+    #[test]
+    fn a_change_after_startup_is_reported_once() {
+        let mut last = HashMap::new();
+        let mut first = true;
+        health_changes(&mut last, &mut first, vec![ok("store"), ok("nats")]);
+
+        let degraded = (
+            "nats".to_string(),
+            Health::Degraded {
+                reason: "disconnected".into(),
+            },
+        );
+        let reported = health_changes(&mut last, &mut first, vec![ok("store"), degraded.clone()]);
+        assert_eq!(reported, vec![degraded.clone()], "the transition is news");
+
+        let again = health_changes(&mut last, &mut first, vec![ok("store"), degraded]);
+        assert!(again.is_empty(), "and saying it again is not");
+
+        let recovered = health_changes(&mut last, &mut first, vec![ok("store"), ok("nats")]);
+        assert_eq!(
+            recovered,
+            vec![ok("nats")],
+            "recovery after a failure IS news, unlike recovery from nothing"
+        );
     }
 }
 

@@ -74,6 +74,11 @@ not leave the scraper's selectors behind for the plugin loader to keep reading,
 and `{"config": {}}` has to be a way to clear a feed's config rather than a
 no-op. Send the whole config you want, not the delta.
 
+A field that is nullable takes `null` to mean **clear it**, which is different
+from leaving it out: `PATCH {"title": null}` removes a feed's stored title and
+lets the publisher's be adopted again, while a body with no `title` key leaves
+it alone. `""` is not a way to clear anything — it stores an empty value.
+
 `extract_rules` works the same way: the array replaces the stored set, and `[]`
 clears it. Every expression in it is compiled before anything is stored — an
 unparseable selector, XPath or pattern is a `400`, and so is a rule with neither

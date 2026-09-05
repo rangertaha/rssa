@@ -254,3 +254,77 @@ async fn the_export_lane_still_takes_a_batch_that_arrives_after_cancellation() {
         .expect("the lane must return once its input closes")
         .unwrap();
 }
+
+/// An exporter that panics must not take the lane — and the engine — with it.
+///
+/// The panic used to propagate out of `export_batch` and kill the export lane's
+/// task. That dropped the pipeline's output channel, so the pipeline returned,
+/// which dropped merge's, so merge returned; the downloader lane never checks
+/// its send, so from that moment every fetch report went nowhere. The scheduler
+/// kept firing, the bookkeeper's open-run map grew by an entry per fetch, every
+/// `run` row stayed `running`, and every source went on reporting `ok`. One
+/// malformed item and the daemon stored nothing again until a restart.
+#[tokio::test]
+async fn an_exporter_that_panics_does_not_kill_the_lane() {
+    use rssa_core::plugin::{ExportReport, Exporter};
+
+    struct Exploding;
+
+    #[async_trait::async_trait]
+    impl Exporter for Exploding {
+        async fn export(&self, _batch: &Batch) -> rssa_core::Result<ExportReport> {
+            panic!("an item this exporter could not survive");
+        }
+    }
+
+    let store = rssa_store::Store::connect("memory", &rssa_core::config::DatabaseConfig::default())
+        .await
+        .unwrap();
+
+    let (input_tx, input_rx) = mpsc::channel(8);
+    let events = EventBus::new(64);
+    let mut seen = events.subscribe();
+
+    let exporters = Arc::new(vec![export::Named {
+        name: "exploding".into(),
+        exporter: Arc::new(Exploding),
+        is_primary: true,
+    }]);
+    let lane = tokio::spawn(export::run(exporters, input_rx, events.clone(), store));
+
+    // Two batches, so the second proves the lane survived the first.
+    for _ in 0..2 {
+        let (run_id, batch) = a_batch();
+        input_tx
+            .send(batch)
+            .await
+            .expect("the lane must still be listening after a plugin panicked");
+
+        let reported = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(Event::RunFinished {
+                    run_id: id, error, ..
+                }) = seen.recv().await
+                {
+                    if id == run_id {
+                        return error;
+                    }
+                }
+            }
+        })
+        .await
+        .expect("the run must be closed rather than left open for ever");
+
+        assert!(
+            reported.is_some_and(|e| e.contains("panicked")),
+            "the batch must fail loudly: a batch lost with a message is a bug \
+             someone fixes, and a daemon that quietly stops storing is not"
+        );
+    }
+
+    drop(input_tx);
+    tokio::time::timeout(Duration::from_secs(5), lane)
+        .await
+        .expect("the lane must return once its input closes")
+        .unwrap();
+}

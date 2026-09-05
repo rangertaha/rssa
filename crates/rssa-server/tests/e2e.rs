@@ -1141,7 +1141,7 @@ async fn a_title_the_user_chose_is_not_overwritten_by_the_publisher() {
         .update_feed(
             &feed.id,
             &UpdateFeed {
-                title: Some("My name for it".into()),
+                title: Some(Some("My name for it".into())),
                 ..Default::default()
             },
         )
@@ -1797,4 +1797,202 @@ async fn an_extraction_rule_that_cannot_compile_is_refused() {
         unchanged.extract_rules.is_empty(),
         "a refused set must not be half applied"
     );
+}
+
+/// A title the user set can be taken off again.
+///
+/// `PATCH {"title": null}` used to return 200 having ignored the field: a plain
+/// `Option<String>` cannot say the difference between "sent null" and "not
+/// sent". `{"title": ""}` was no escape either — it stored an empty title, and
+/// `adopt_title` refuses to replace a title that is `Some`, so the feed stayed
+/// permanently unnamed and unfindable by `?q=`.
+#[tokio::test]
+async fn a_title_can_be_cleared_and_the_publishers_adopted_again() {
+    let h = Harness::start().await;
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let named = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                title: Some(Some("My name for it".into())),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(named.title.as_deref(), Some("My name for it"));
+
+    let cleared = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                title: Some(None),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        cleared.title, None,
+        "an explicit null must remove the title, not be ignored"
+    );
+
+    // And the publisher's title is adopted on the next fetch, which is what
+    // clearing it is for.
+    h.client.fetch_feed(&feed.id).await.unwrap();
+    eventually("the publisher's title to be adopted", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| f.title.is_some())
+    })
+    .await;
+}
+
+/// A feed's per-plugin config can be read back, and changed.
+///
+/// `PATCH` replaces `config` whole, so a caller that cannot read it can neither
+/// see what is stored nor confirm what landed — and `UpdateFeed` had no
+/// `config` field at all, so the documented PATCH was reachable only with
+/// `curl`.
+#[tokio::test]
+async fn a_feeds_config_is_readable_and_replaceable() {
+    let h = Harness::start().await;
+    let mut config = std::collections::BTreeMap::new();
+    config.insert(
+        "feed".to_string(),
+        toml::Value::Table(toml::map::Map::from_iter([(
+            "timeout_ms".to_string(),
+            toml::Value::Integer(5000),
+        )])),
+    );
+
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            config: config.clone(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        feed.config, config,
+        "what was stored must come back: write-only state is state nobody can \
+         safely edit"
+    );
+
+    let replaced = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                config: Some(Default::default()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        replaced.config.is_empty(),
+        "an empty map clears the config, as `docs/api.md` says: {:?}",
+        replaced.config
+    );
+}
+
+/// A scan of a non-http URL is refused, whichever door it comes in by.
+///
+/// `POST /domains/{id}/scan` with an explicit `url` parsed it directly instead
+/// of through `scan_url`, so it skipped the scheme check the other two doors
+/// apply: an `ftp://` source was created with a 200 and then failed on every
+/// poll for ever, backing itself off.
+#[tokio::test]
+async fn a_scan_of_a_non_http_url_is_refused_by_every_door() {
+    let h = Harness::start().await;
+
+    // Through the body's `url`, which is the door the typed client does not
+    // use and the one that skipped the check. `docs/api.md` documents it.
+    let response = reqwest::Client::new()
+        .post(format!("{}/api/v1/domains/example.com/scan", h.base))
+        .json(&serde_json::json!({ "url": "ftp://example.com/pub" }))
+        .send()
+        .await
+        .expect("the request should reach the server");
+    assert_eq!(
+        response.status(),
+        400,
+        "an ftp URL is a 400 through every door, not a source that can never \
+         be fetched"
+    );
+
+    // And by the door that always checked, so this test fails if the check
+    // moves rather than merely if it is skipped.
+    let err = h
+        .client
+        .scan("ftp://example.com/pub", &[])
+        .await
+        .expect_err("a non-http URL must be refused");
+    assert!(
+        err.to_string().contains("http(s)"),
+        "the message must say what is wrong: {err}"
+    );
+
+    assert!(
+        h.client.feeds().await.unwrap().is_empty(),
+        "and nothing must have been created"
+    );
+}
+
+/// Creating a feed tells everyone watching, as updating and deleting do.
+///
+/// A feed added from one terminal used to take up to thirty seconds to appear
+/// in a TUI attached in another, while a delete of the same feed removed the
+/// row at once. The engine's own discovery path published this event; the API
+/// was the only creator that was silent.
+#[tokio::test]
+async fn creating_a_feed_is_announced_on_the_event_stream() {
+    use futures::StreamExt;
+
+    let h = Harness::start().await;
+    let mut events = h.client.events().await.expect("the event stream");
+
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let announced = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        while let Some(event) = events.next().await {
+            if let rssa_core::bus::Event::SourceDiscovered { source, .. } = event {
+                if source.0 == feed.id {
+                    return true;
+                }
+            }
+        }
+        false
+    })
+    .await
+    .expect("an event must arrive");
+
+    assert!(announced, "the new feed must be announced");
 }

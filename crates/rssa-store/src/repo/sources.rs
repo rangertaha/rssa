@@ -19,6 +19,14 @@ pub struct SourceUpdate {
     pub downloaders: Option<Vec<String>>,
     pub enabled: Option<bool>,
     pub title: Option<String>,
+    /// Remove the stored title, letting the publisher's be adopted again.
+    ///
+    /// Separate from `title` because `Option<String>` has no spelling for
+    /// "clear it": `None` already means "leave it alone". A title could be set
+    /// and never removed — `PATCH {"title": null}` returned 200 and changed
+    /// nothing, and `""` stored an empty title that `adopt_title` then refused
+    /// to replace, so the feed stayed permanently unnamed and unsearchable.
+    pub clear_title: bool,
     /// Replaces the whole config, like the fields above — retargeting a source
     /// from the `html` scraper to `feed` must not leave the scraper's selectors
     /// behind for the plugin loader to pick up. An empty map therefore clears
@@ -32,6 +40,7 @@ impl SourceUpdate {
             && self.downloaders.is_none()
             && self.enabled.is_none()
             && self.title.is_none()
+            && !self.clear_title
             && self.config.is_none()
     }
 }
@@ -226,7 +235,9 @@ impl<'a> Sources<'a> {
                      schedules   = IF $schedules   = NONE THEN schedules   ELSE $schedules   END,
                      downloaders = IF $downloaders = NONE THEN downloaders ELSE $downloaders END,
                      enabled     = IF $enabled     = NONE THEN enabled     ELSE $enabled     END,
-                     title       = IF $title       = NONE THEN title       ELSE $title       END,
+                     title       = IF $clear_title THEN NONE
+                                   ELSE IF $title = NONE THEN title
+                                   ELSE $title END,
                      config      = IF $config      = NONE THEN config      ELSE $config      END,
                      updated_at  = $now",
             )
@@ -236,6 +247,7 @@ impl<'a> Sources<'a> {
             .bind(("downloaders", update.downloaders))
             .bind(("enabled", update.enabled))
             .bind(("title", update.title))
+            .bind(("clear_title", update.clear_title))
             .bind(("config", config_json))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await

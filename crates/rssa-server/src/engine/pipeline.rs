@@ -27,7 +27,13 @@ impl Pipeline {
     pub async fn health(&self) -> Vec<(String, rssa_core::plugin::Health)> {
         let mut out = Vec::new();
         for stage in &self.stages {
-            out.push((stage.meta().name.to_string(), stage.health().await));
+            let name = stage.meta().name;
+            let health = super::lane::guarded(name, async { Ok(stage.health().await) })
+                .await
+                .unwrap_or_else(|e| rssa_core::plugin::Health::Degraded {
+                    reason: e.to_string(),
+                });
+            out.push((name.to_string(), health));
         }
         out
     }
@@ -63,10 +69,14 @@ impl Pipeline {
 
             let name = stage.meta().name;
             let run_id = batch.run_id;
-            batch = stage.process(&ctx, batch).await.map_err(|e| {
-                tracing::warn!(stage = name, run = %run_id, "stage failed: {e}");
-                e
-            })?;
+            // Through `lane::guarded`: a stage that panics used to take this
+            // lane's task with it, and the export lane, and merge, silently.
+            batch = super::lane::guarded(name, stage.process(&ctx, batch))
+                .await
+                .map_err(|e| {
+                    tracing::warn!(stage = name, run = %run_id, "stage failed: {e}");
+                    e
+                })?;
         }
 
         Ok(batch)

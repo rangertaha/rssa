@@ -40,7 +40,7 @@ pub async fn run(
 
     // Buffering exporters must be given the chance to write out.
     for named in exporters.iter() {
-        if let Err(e) = named.exporter.flush().await {
+        if let Err(e) = super::lane::guarded(&named.name, named.exporter.flush()).await {
             tracing::warn!(exporter = %named.name, "flush failed: {e}");
         }
     }
@@ -56,11 +56,15 @@ async fn export_batch(
     let mut stats = batch.stats.clone();
     let mut primary_error: Option<String> = None;
 
-    let results = futures::future::join_all(
-        exporters
-            .iter()
-            .map(|named| async move { (named, named.exporter.export(batch).await) }),
-    )
+    // Each call through `lane::guarded`: an exporter that panicked used to kill
+    // this task, and killing it silently stopped the whole engine storing
+    // anything — see `lane::guarded` for the cascade.
+    let results = futures::future::join_all(exporters.iter().map(|named| async move {
+        (
+            named,
+            super::lane::guarded(&named.name, named.exporter.export(batch)).await,
+        )
+    }))
     .await;
 
     for (named, result) in results {

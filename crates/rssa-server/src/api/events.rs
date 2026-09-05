@@ -16,7 +16,11 @@ use tokio_stream::StreamExt;
 pub async fn stream(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
-    let receiver = state.engine.events.subscribe();
+    // `watch`, not `subscribe`: this is an observer from outside the engine, and
+    // the metrics sampler only does its work when there is one. The guard is
+    // moved into the stream below so the count lasts exactly as long as the
+    // connection.
+    let (receiver, watching) = state.engine.events.watch().into_parts();
     let cancel = state.engine.cancel_token();
 
     let stream = BroadcastStream::new(receiver).filter_map(|result| match result {
@@ -52,6 +56,14 @@ pub async fn stream(
     // indefinitely, so one attached TUI meant the process had to be SIGKILLed.
     let stream =
         futures::stream::StreamExt::take_until(stream, async move { cancel.cancelled().await });
+
+    // Carry the watch guard for the life of the stream. Without this the count
+    // would drop the moment this function returned, and the metrics sampler
+    // would go quiet with a client attached.
+    let stream = stream.map(move |item| {
+        let _watching = &watching;
+        item
+    });
 
     // A comment every 15s keeps proxies from closing an idle stream.
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))

@@ -1257,6 +1257,7 @@ mod render_tests {
             backoff_until: None,
             item_count: items,
             extract_rules: Vec::new(),
+            config: Default::default(),
         }
     }
 

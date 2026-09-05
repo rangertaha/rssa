@@ -4,6 +4,29 @@
 //! hold no logic and never touch the database. `GET /api/v1/events` is the live
 //! stream the TUI's meters run on.
 
+/// Distinguish "the caller sent null" from "the caller sent nothing".
+///
+/// A `PATCH` body names only what it wants to change, so a plain
+/// `Option<T>` cannot express "clear this field": `None` already means "not
+/// sent". `Option<Option<T>>` with this deserializer does — `None` is absent,
+/// `Some(None)` is an explicit null, `Some(Some(v))` is a value.
+///
+/// It lives here because it is needed by more than one resource. Topics had it
+/// and feeds did not, so a feed's title could be set but never cleared: sending
+/// `null` returned 200 and silently changed nothing, and `""` stored an empty
+/// title that `adopt_title` would then refuse to replace, leaving the feed
+/// permanently unnamed. Use this for every nullable field a PATCH accepts.
+pub(crate) fn some_option<'de, D, T>(
+    deserializer: D,
+) -> std::result::Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    use serde::Deserialize;
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 mod domains;
 mod events;
 mod feeds;

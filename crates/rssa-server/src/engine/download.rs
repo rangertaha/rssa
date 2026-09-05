@@ -181,8 +181,14 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
                 let id = e.id();
                 // A panic in a downloader is our bug or a malformed document it
                 // could not survive — either way not the publisher refusing us,
-                // so it is transient and the source is not driven up the
+                // so it is `Fault::Ours` and the source is not driven up the
                 // backoff curve for it.
+                //
+                // `transient: true` alone did NOT achieve that: it only skips
+                // the permanent head start, and the bookkeeper still recorded a
+                // failure and a backoff. A parser bug on one publisher's
+                // document therefore walked that feed to the six-hour maximum,
+                // one poll at a time, for a fault of ours.
                 tracing::error!(run = %job.run_id, "a downloader task ended abnormally: {e}");
                 (
                     id,
@@ -190,6 +196,7 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
                         message: format!("the downloader task ended abnormally: {e}"),
                         transient: true,
                         cancelled: false,
+                        fault: rssa_core::bus::Fault::Ours,
                     }),
                 )
             }
@@ -360,11 +367,16 @@ mod tests {
         assert_eq!(report.run_id, run_id);
         assert_eq!(report.expected, 1, "merge waits for exactly this many");
         let err = report.outcome.expect_err("the downloader panicked");
-        assert!(
-            err.transient,
+        assert!(err.transient, "a panic might succeed on the next document");
+        assert_eq!(
+            err.fault,
+            rssa_core::bus::Fault::Ours,
             "a panic is our bug or a document we could not survive, not the \
-             publisher refusing us — it must not drive the source up the \
-             backoff curve"
+             publisher refusing us — and only `Fault::Ours` keeps it off the \
+             source's record. This assertion used to be on `transient` alone, \
+             which does NOT spare the source: the bookkeeper records a failure \
+             and a backoff for a transient fault too, so a parser bug walked a \
+             healthy feed to the six-hour maximum one poll at a time."
         );
     }
 }

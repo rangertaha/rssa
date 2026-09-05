@@ -66,6 +66,7 @@ fn every_download_result_field_is_consumed() {
             message: String::new(),
             transient: true,
             cancelled: false,
+            fault: Default::default(),
         }),
     };
 
@@ -104,10 +105,16 @@ fn every_download_error_field_is_consumed() {
         // this, a systemd restart gave every feed mid-fetch a failure, and a
         // restart loop walked healthy sources up the curve.
         cancelled: _,
+        // merge.rs — `all_ours` folds this into `RunFinished.fault`, and the
+        // bookkeeper charges only `Publisher` to the source. A downloader that
+        // panics is ours; `transient` alone did not spare the source, so a
+        // parser bug walked a healthy feed up the backoff curve.
+        fault: _,
     } = DownloadError {
         message: String::new(),
         transient: true,
         cancelled: false,
+        fault: Default::default(),
     };
 }
 

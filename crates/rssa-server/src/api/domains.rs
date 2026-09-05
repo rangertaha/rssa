@@ -74,6 +74,7 @@ pub async fn update(
                 .update(
                     &source.id,
                     rssa_store::repo::SourceUpdate {
+                        clear_title: false,
                         enabled: Some(enabled),
                         ..Default::default()
                     },
@@ -177,9 +178,12 @@ pub async fn scan(
     // as `example.com` and `ensure` created a SECOND record for one origin —
     // the exact defect DomainKey exists to prevent.
     let (url, existing) = if let Some(explicit) = &request.url {
-        let url = Url::parse(explicit)
-            .map_err(|e| ApiError::bad_request(format!("`{explicit}`: {e}")))?;
-        (url, None)
+        // Through `scan_url`, like the other branch: parsing it here directly
+        // skipped the http(s) check, so `{"url": "ftp://example.com/pub"}` was
+        // answered 200 and created a source the transport can never fetch —
+        // one that then failed on every poll and backed itself off. The same
+        // string is a 400 through every other door into the API.
+        (scan_url(explicit)?, None)
     } else if let Some(domain) = state
         .engine
         .store
@@ -248,6 +252,18 @@ pub async fn scan(
         .engine
         .notify(SchedulerCmd::FetchNow(source.id.clone()))
         .await;
+
+    // Same reason as `feeds::create`: a client watching the event stream must
+    // learn about a new feed now, not at its next 30-second resync.
+    state
+        .engine
+        .events
+        .publish(rssa_core::bus::Event::SourceDiscovered {
+            source: source.id.clone(),
+            parent: None,
+            url: source.url.to_string(),
+            at: chrono::Utc::now(),
+        });
 
     Ok(Json(serde_json::json!({
         "domain": domain.id.0,
