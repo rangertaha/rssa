@@ -547,6 +547,7 @@ mod tests {
             downloaders: vec!["feed".into()],
             schedules: schedules.iter().map(|s| s.to_string()).collect(),
             config: Default::default(),
+            extract_rules: Vec::new(),
             enabled: true,
             stored_status: SourceStatus::Ok,
             etag: None,

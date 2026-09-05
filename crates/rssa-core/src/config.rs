@@ -298,7 +298,7 @@ pub struct PipelineConfig {
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
-            stages: ["normalize", "fingerprint", "dedupe", "language"]
+            stages: ["fields", "normalize", "fingerprint", "dedupe", "language"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),

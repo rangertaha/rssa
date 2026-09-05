@@ -152,7 +152,8 @@ impl<'a> Sources<'a> {
                      parent = IF $pid = NONE THEN NONE ELSE type::record($stb, $pid) END,
                      url = $url, title = NONE,
                      downloaders = $downloaders, schedules = $schedules,
-                     config = $config, enabled = $enabled, status = 'new',
+                     config = $config, extract_rules = [],
+                     enabled = $enabled, status = 'new',
                      etag = NONE, last_modified = NONE,
                      last_run = NONE, next_run = NONE, last_error = NONE,
                      failure_count = 0, backoff_until = NONE, item_count = 0,
@@ -320,6 +321,34 @@ impl<'a> Sources<'a> {
             .check()
             .map_err(|e| db_err("recording a successful run", e))?;
         Ok(())
+    }
+
+    /// Replace a source's extraction rules.
+    ///
+    /// Whole-list replacement rather than a merge: the rules are a tree, and
+    /// "merge two trees" has no answer a user could predict. `rssa feed rules`
+    /// shows what is stored and sets what you give it.
+    pub async fn set_extract_rules(
+        &self,
+        id: &SourceId,
+        rules: &[rssa_core::model::ExtractRule],
+    ) -> Result<Source> {
+        let value = json_to_value(&serde_json::to_value(rules).unwrap_or_default());
+        let mut res = self
+            .store
+            .db()
+            .query("UPDATE type::record($tb, $id) MERGE { extract_rules: $rules }")
+            .bind(("tb", table::SOURCE))
+            .bind(("id", id.0.clone()))
+            .bind(("rules", value))
+            .await
+            .map_err(|e| db_err("setting extraction rules", e))?;
+        let row: Option<SourceRow> = res
+            .take(0)
+            .map_err(|e| db_err("setting extraction rules", e))?;
+        row.map(Source::try_from)
+            .transpose()?
+            .ok_or_else(|| Error::NotFound(format!("source {id}")))
     }
 
     /// Record a failure, returning the source's new failure count.

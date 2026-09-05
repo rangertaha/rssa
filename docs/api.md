@@ -23,7 +23,8 @@ POST   /api/v1/domains/{id}/scan           discovery
 GET    /api/v1/feeds?domain=&status=&q=    POST /api/v1/feeds
        status= matches what is SHOWN: a feed with enabled=false
        reads `disabled`, whatever the stored column says
-GET|PATCH|DELETE /api/v1/feeds/{id}
+GET|PATCH|DELETE /api/v1/feeds/{id}     PATCH {schedules, downloaders,
+                                           enabled, title, config, extract_rules}
 POST   /api/v1/feeds/{id}/fetch            run now
 GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
 
@@ -72,6 +73,12 @@ That is deliberate. Retargeting a feed from the `html` scraper to `feed` must
 not leave the scraper's selectors behind for the plugin loader to keep reading,
 and `{"config": {}}` has to be a way to clear a feed's config rather than a
 no-op. Send the whole config you want, not the delta.
+
+`extract_rules` works the same way: the array replaces the stored set, and `[]`
+clears it. Every expression in it is compiled before anything is stored — an
+unparseable selector, XPath or pattern is a `400`, and so is a rule with neither
+a field to assign nor children to run, which could only ever do nothing. See
+[the `fields` stage](pipeline.md) for what the rules mean.
 
 ## Errors
 

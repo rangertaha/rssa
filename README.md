@@ -46,6 +46,9 @@ rssa feed remove http://example.com/feed
 rssa feed scan   http://example.com      -s '@hourly'
 rssa feed fetch  http://example.com/feed             # fetch once, now
 rssa feed runs   http://example.com/feed --limit 20  # recent run history
+rssa feed rules  http://example.com/feed             # show extraction rules
+rssa feed rules  http://example.com/feed --from rules.toml
+rssa feed rules  http://example.com/feed --clear
 
 rssa domain list
 rssa domain scan example.com -s '@hourly'

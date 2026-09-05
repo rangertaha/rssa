@@ -1645,3 +1645,156 @@ async fn the_event_stream_ends_when_the_server_goes_away() {
          spinning: the reconnect depends on seeing `None`"
     );
 }
+
+/// A source's extraction rules decide what its items' fields say.
+///
+/// The whole feature end to end: the feed puts the headline and the byline
+/// inside the HTML of its `<description>` and its own `<title>` is a
+/// pipe-joined site/section/headline, so every field a reader sees is wrong
+/// until the source says where the values really are. Nesting matters here for
+/// the reason it exists — a bare `h1` finds the promo box.
+#[tokio::test]
+async fn a_sources_extraction_rules_decide_what_its_items_say() {
+    use rssa_core::model::{ExtractRule, ItemField, RuleKind};
+
+    let h = Harness::start().await;
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/html-fields.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: false,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let rules = vec![ExtractRule {
+        field: None,
+        kind: RuleKind::Css,
+        value: "div.article".into(),
+        rules: vec![
+            ExtractRule {
+                field: Some(ItemField::Title),
+                kind: RuleKind::Css,
+                value: "h1".into(),
+                rules: Vec::new(),
+            },
+            ExtractRule {
+                field: Some(ItemField::Author),
+                kind: RuleKind::Css,
+                value: "p.byline".into(),
+                rules: Vec::new(),
+            },
+        ],
+    }];
+
+    let updated = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                extract_rules: Some(rules),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated.extract_rules.len(), 1, "the rules are stored");
+    assert_eq!(
+        updated.schedules, feed.schedules,
+        "untouched fields survive"
+    );
+
+    h.client.fetch_feed(&feed.id).await.unwrap();
+    eventually("the item to be stored", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| f.item_count == 1)
+    })
+    .await;
+
+    let items = h
+        .client
+        .items(&ItemQuery {
+            feed: Some(feed.id.clone()),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+    let item = items.first().expect("one item");
+
+    assert_eq!(
+        item.title, "Ada writes a compiler",
+        "the title came from inside the article, not from the feed's own \
+         `Example News | World | …`"
+    );
+    assert_eq!(
+        item.author.as_deref(),
+        Some("Ada Lovelace"),
+        "a field the feed never sent at all"
+    );
+}
+
+/// A rule the server cannot compile is refused when it is typed.
+///
+/// The stage skips what it cannot compile, so a stored-but-invalid rule looks
+/// exactly like a rule that is merely wrong — an afternoon on a selector that
+/// was never going to run. The check is the `fields` stage's own, so it cannot
+/// disagree with what happens at fetch time.
+#[tokio::test]
+async fn an_extraction_rule_that_cannot_compile_is_refused() {
+    use rssa_core::model::{ExtractRule, ItemField, RuleKind};
+
+    let h = Harness::start().await;
+    let feed = tracked_feed(&h).await;
+
+    let bad = |rule: ExtractRule| {
+        let id = feed.id.clone();
+        let client = h.client.clone();
+        async move {
+            client
+                .update_feed(
+                    &id,
+                    &UpdateFeed {
+                        extract_rules: Some(vec![rule]),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .expect_err("the rule must be refused")
+                .to_string()
+        }
+    };
+
+    let err = bad(ExtractRule {
+        field: Some(ItemField::Title),
+        kind: RuleKind::Regex,
+        value: "(unclosed".into(),
+        rules: Vec::new(),
+    })
+    .await;
+    assert!(
+        err.contains("regex"),
+        "the message must say what is wrong: {err}"
+    );
+
+    // Neither a field to assign nor children to run: storable, and incapable of
+    // ever doing anything.
+    let err = bad(ExtractRule {
+        field: None,
+        kind: RuleKind::Css,
+        value: "h1".into(),
+        rules: Vec::new(),
+    })
+    .await;
+    assert!(err.contains("nothing"), "the message must say why: {err}");
+
+    let unchanged = h.client.feed(&feed.id).await.unwrap();
+    assert!(
+        unchanged.extract_rules.is_empty(),
+        "a refused set must not be half applied"
+    );
+}

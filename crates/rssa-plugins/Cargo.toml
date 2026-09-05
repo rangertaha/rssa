@@ -40,6 +40,8 @@ whatlang = "0.18"
 texting_robots = { workspace = true }
 regex = "1.11"
 async-nats = { version = "0.50", optional = true }
+sxd-xpath = "0.4.2"
+sxd_html = "0.1.2"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }

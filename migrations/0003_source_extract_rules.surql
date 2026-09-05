@@ -1,0 +1,12 @@
+-- Per-source extraction rules.
+--
+-- A feed's own field values are often HTML with the real value somewhere
+-- inside — a `<description>` wrapping a share widget around two sentences of
+-- summary, a `<title>` carrying the site name and the section as well as the
+-- headline. A rule says where the value actually is: a CSS selector, an XPath
+-- expression or a regex, per field, and nested when the data is.
+--
+-- FLEXIBLE because the rule tree's shape belongs to the extractor, and because
+-- it nests: SCHEMAFULL cannot describe a recursive object and there is nothing
+-- gained by pretending otherwise.
+DEFINE FIELD IF NOT EXISTS extract_rules ON source TYPE array<object> FLEXIBLE DEFAULT [];

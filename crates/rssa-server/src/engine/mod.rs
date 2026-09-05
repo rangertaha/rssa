@@ -332,6 +332,32 @@ pub fn validate_stage_order(stages: &[String]) -> Result<()> {
         }
     }
 
+    // `fields` reads HTML and `normalize` strips it, so the wrong order makes
+    // every extraction rule match nothing — silently, which is the failure
+    // shape this project keeps designing out. Fatal, not a warning: a rule that
+    // never fires looks exactly like a rule that is wrong, and an operator
+    // would spend an afternoon on the selector.
+    //
+    // Unless `extract` runs in between. `extract` replaces `content` with the
+    // HTML of the article it fetched, so after it there is markup to select on
+    // again — that is the documented way to pull structured data out of a page
+    // rather than out of the feed's own fields, and refusing it would make a
+    // supported configuration unstartable.
+    let fields = rssa_plugins::stages::fields::NAME;
+    let normalize = rssa_plugins::stages::normalize::NAME;
+    let extract = rssa_plugins::stages::extract::NAME;
+    if let (Some(at_fields), Some(at_normalize)) = (position(fields), position(normalize)) {
+        let refetched = position(extract).is_some_and(|at| at > at_normalize && at < at_fields);
+        if at_fields > at_normalize && !refetched {
+            return Err(Error::config(format!(
+                "pipeline.stages puts `{fields}` after `{normalize}`, which cannot work: \
+                 `{fields}` reads the HTML that `{normalize}` removes, so every \
+                 extraction rule would match nothing. Put `{fields}` first, or put \
+                 `{extract}` between them so there is a fetched page to read."
+            )));
+        }
+    }
+
     // `extract` before `dedupe` is a COST, not a fault: it fetches an article
     // per item, including items about to be recognised as already stored. A
     // warning, because refusing to start would turn a wasteful-but-working
@@ -595,6 +621,12 @@ mod preflight_tests {
                 "dedupe",
             ),
             (
+                "fields after normalize, with nothing to put the markup back",
+                r#"[pipeline]
+                   stages = ["normalize", "fields", "fingerprint", "dedupe"]"#,
+                "fields",
+            ),
+            (
                 "an enabled exporter missing an option its constructor requires",
                 r#"[exporters.webhook]
                    enabled = true"#,
@@ -619,6 +651,24 @@ mod preflight_tests {
                 "the message for `{what}` must name `{expected}`: {err}"
             );
         }
+    }
+
+    /// Extraction against a fetched page is a supported arrangement.
+    ///
+    /// `extract` replaces `content` with the article's HTML, so `fields` after
+    /// it has markup to read even though `normalize` has already run. The
+    /// ordering rule exists to catch rules that would silently match nothing;
+    /// applied without this exception it would refuse a configuration
+    /// `docs/pipeline.md` tells people to use.
+    #[tokio::test]
+    async fn preflight_allows_fields_after_normalize_when_extract_refetches() {
+        let config: Config = toml::from_str(
+            r#"[pipeline]
+               stages = ["normalize", "fingerprint", "dedupe", "extract", "fields", "language"]"#,
+        )
+        .expect("valid TOML");
+        preflight(&config, &registry().await)
+            .expect("extract puts markup back, so fields after it must be allowed");
     }
 
     #[tokio::test]

@@ -85,6 +85,24 @@ pub enum FeedCommand {
         url: String,
     },
 
+    /// Show or set a feed's extraction rules.
+    ///
+    /// Rules say where a field's real value is when the feed's own is HTML —
+    /// a CSS selector, an XPath expression or a regex, per field, nested when
+    /// the data is. See `docs/pipeline.md`.
+    Rules {
+        /// The feed's URL or id.
+        url: String,
+
+        /// Read the rules from a TOML file, replacing whatever is stored.
+        #[arg(long, value_name = "FILE")]
+        from: Option<std::path::PathBuf>,
+
+        /// Remove every rule.
+        #[arg(long, conflicts_with = "from")]
+        clear: bool,
+    },
+
     /// Show recent fetches of a feed.
     Runs {
         /// The feed URL, or its id.
@@ -158,6 +176,7 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
                 downloaders: (!downloader.is_empty()).then_some(downloader),
                 enabled: enable.then_some(true).or(disable.then_some(false)),
                 title: None,
+                extract_rules: None,
             };
 
             if request.schedules.is_none()
@@ -220,6 +239,39 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
             }
         }
 
+        FeedCommand::Rules { url, from, clear } => {
+            // No `--from` and no `--clear` is a read. That is the common case,
+            // and making it the default means the rules can be inspected
+            // without a flag that could be mistyped into a write.
+            let replacement = match (&from, clear) {
+                (Some(path), _) => Some(read_rules(path)?),
+                (None, true) => Some(Vec::new()),
+                (None, false) => None,
+            };
+
+            let feed = match replacement {
+                Some(rules) => {
+                    client
+                        .update_feed(
+                            &url,
+                            &UpdateFeed {
+                                extract_rules: Some(rules),
+                                ..Default::default()
+                            },
+                        )
+                        .await?
+                }
+                None => client.feed(&url).await?,
+            };
+
+            if json {
+                format::print_json(&feed.extract_rules)?;
+            } else {
+                println!("{}", feed.url);
+                format::print_extract_rules(&feed.extract_rules);
+            }
+        }
+
         FeedCommand::Runs { url, limit } => {
             let runs = client.feed_runs(&url, limit).await?;
             if json {
@@ -231,4 +283,43 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
     }
 
     Ok(())
+}
+
+/// The rules in a TOML file.
+///
+/// The file is a list of rules, each `field`, `type` and `value`, with `rules`
+/// for the ones asked of what this one matched:
+///
+/// ```toml
+/// [[rules]]
+/// field = "title"
+/// type  = "css"
+/// value = "article.post h1"
+///
+/// # A rule with children narrows and assigns nothing itself.
+/// [[rules]]
+/// type  = "css"
+/// value = "article.post"
+///
+///   [[rules.rules]]
+///   field = "author"
+///   type  = "css"
+///   value = ".byline"
+/// ```
+#[derive(Debug, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulesFile {
+    /// `rule` is accepted too, because `[[rule]]` is the spelling people reach
+    /// for first and a silently empty rule set is the worst answer available.
+    #[serde(default, alias = "rule")]
+    rules: Vec<rssa_core::model::ExtractRule>,
+}
+
+fn read_rules(path: &std::path::Path) -> Result<Vec<rssa_core::model::ExtractRule>> {
+    use anyhow::Context;
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+    let file: RulesFile =
+        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+    Ok(file.rules)
 }

@@ -34,6 +34,8 @@ DEFINE FIELD IF NOT EXISTS downloaders   ON source TYPE array<string> DEFAULT []
 -- Cron expressions or @macros; a repeatable -s on the CLI lands here.
 DEFINE FIELD IF NOT EXISTS schedules     ON source TYPE array<string> DEFAULT [];
 DEFINE FIELD IF NOT EXISTS config        ON source TYPE object FLEXIBLE DEFAULT {};
+-- How to pull fields out of this source's documents; see `ExtractRule`.
+DEFINE FIELD IF NOT EXISTS extract_rules ON source TYPE array<object> FLEXIBLE DEFAULT [];
 DEFINE FIELD IF NOT EXISTS enabled       ON source TYPE bool DEFAULT true;
 DEFINE FIELD IF NOT EXISTS status        ON source TYPE string DEFAULT "new";
 DEFINE FIELD IF NOT EXISTS etag          ON source TYPE option<string>;

@@ -99,6 +99,9 @@ pub struct Feed {
     #[serde(default)]
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
     pub item_count: u64,
+    /// How to pull fields out of this source's documents. Usually empty.
+    #[serde(default)]
+    pub extract_rules: Vec<rssa_core::model::ExtractRule>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -113,6 +116,9 @@ pub struct CreateFeed {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct UpdateFeed {
+    /// Replaces the whole rule tree.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extract_rules: Option<Vec<rssa_core::model::ExtractRule>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub schedules: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

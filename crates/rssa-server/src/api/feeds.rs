@@ -30,6 +30,9 @@ pub struct FeedView {
     /// When a failing feed will next be tried. `None` unless it is in backoff.
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
     pub item_count: u64,
+    /// How to pull fields out of this source's documents. Usually empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extract_rules: Vec<rssa_core::model::ExtractRule>,
 }
 
 impl From<Source> for FeedView {
@@ -60,6 +63,7 @@ impl From<Source> for FeedView {
             failure_count: s.failure_count,
             backoff_until: s.backoff_until,
             item_count: s.item_count,
+            extract_rules: s.extract_rules,
         }
     }
 }
@@ -275,6 +279,24 @@ pub struct UpdateRequest {
     pub enabled: Option<bool>,
     pub title: Option<String>,
     pub config: Option<BTreeMap<String, toml::Value>>,
+    /// Replaces the whole tree. A merge of two rule trees has no answer a user
+    /// could predict, so this sets what you give it.
+    pub extract_rules: Option<Vec<rssa_core::model::ExtractRule>>,
+}
+
+/// Refuse a rule that cannot work, at the moment it is written.
+///
+/// A bad selector or an unparseable pattern otherwise fails silently on every
+/// poll for ever — the extractor deliberately leaves the feed's own value
+/// alone when a rule matches nothing, and "wrong" and "matched nothing" look
+/// identical from the outside. The place to tell someone is here.
+/// The API's wrapper over the stage's own validator.
+///
+/// The rules are stored so the `fields` stage can run them; asking that stage's
+/// crate whether they are usable is the only way the answer cannot drift from
+/// what actually happens at runtime.
+fn validate_rules(rules: &[rssa_core::model::ExtractRule]) -> ApiResult<()> {
+    rssa_plugins::stages::fields::validate(rules).map_err(ApiError::bad_request)
 }
 
 pub async fn update(
@@ -297,6 +319,18 @@ pub async fn update(
                 )));
             }
         }
+    }
+
+    // Set before the rest, so a request that changes both leaves nothing half
+    // applied if the rules are refused.
+    if let Some(rules) = &request.extract_rules {
+        validate_rules(rules)?;
+        state
+            .engine
+            .store
+            .sources()
+            .set_extract_rules(&existing.id, rules)
+            .await?;
     }
 
     let updated = state

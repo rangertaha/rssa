@@ -35,7 +35,10 @@ downloader reports first.
 Stages run in the order `[pipeline].stages` lists. The default order is not
 arbitrary:
 
-1. **`normalize`** — canonicalize the URL (strip `utm_*` and friends, lowercase
+1. **`fields`** — apply the source's own extraction rules, pulling each field's
+   real value out of the HTML the feed put it in. Nothing to do for a source
+   with no rules, which is most of them.
+2. **`normalize`** — canonicalize the URL (strip `utm_*` and friends, lowercase
    the host, drop the fragment and trailing slash), strip markup, decode
    entities, sanity-check dates. Title, summary, author, categories **and the
    body** are all cleaned: a feed's `<content:encoded>` is raw HTML while
@@ -43,10 +46,14 @@ arbitrary:
    markup or prose depending on where it came from, and both `extract` and
    `language` then measured the wrong thing. Fingerprints do not include the
    body, so this changes no item's identity.
-2. **`fingerprint`** — hash the normalized identity with blake3.
-3. **`dedupe`** — drop what is already stored, in one query per batch.
-4. **`language`** — detect the language.
+3. **`fingerprint`** — hash the normalized identity with blake3.
+4. **`dedupe`** — drop what is already stored, in one query per batch.
+5. **`language`** — detect the language.
 
+`fields` must come **before** `normalize`, because the rules read HTML and
+`normalize` is what strips it out; running it after would hand every selector a
+document with no tags in it and every rule would quietly match nothing. That is
+not left to this paragraph — `engine::preflight` refuses the order at startup.
 `fingerprint` must follow `normalize`, or one story reached by two spellings of
 its URL would hash to two different values and be stored twice. `dedupe` must
 follow `fingerprint`, since that is what it compares. `language`
@@ -115,6 +122,85 @@ whichever you reach for is the one that works.
 An item whose language could not be determined is **kept**, not dropped.
 Filtering it out would silently discard exactly the short headlines that are
 most likely to be in the language being asked for.
+
+## `fields`: extraction rules, per source
+
+A feed's `<description>` is often a slab of HTML with the real summary somewhere
+inside it, next to a share widget and a tracking pixel; a `<title>` sometimes
+carries the site name, the section and the headline joined by pipes. A source
+can say where its fields actually are:
+
+```
+$ rssa feed rules https://example.com/feed
+https://example.com/feed
+FIELD     TYPE   VALUE
+title     css    article.post h1
+·         css    article.post
+  author  css    .byline
+  summary xpath  //div[@class='body']/p[1]
+```
+
+Three columns, which is the whole model: the **field** to assign
+(`title`, `summary`, `content`, `author`, `url`, `lang`), the **type** of
+expression (`css`, `xpath`, `regex`), and the **value** — the selector, the
+XPath expression or the pattern. A regex takes its first capturing group, or
+the whole match when the pattern has none.
+
+Rules **nest**. A rule with children assigns nothing itself: it narrows the
+document, and its children are asked of what it matched. That is what the blank
+field column above means. Nesting is not decoration — `h1` on its own finds the
+site name in the page's nav, and selecting the article first turns each child
+rule into a local question that stays right when the page around it changes.
+
+A rule that matches nothing leaves the field as the feed sent it. A selector
+written for a layout the publisher has since changed degrades to the feed's own
+value rather than blanking the field, and an invalid expression is skipped
+rather than failing the batch.
+
+Rules are set from a TOML file, and replaced as a set:
+
+```toml rules
+[[rules]]
+field = "title"
+type  = "css"
+value = "article.post h1"
+
+# A rule with children narrows and assigns nothing itself.
+[[rules]]
+type  = "css"
+value = "article.post"
+
+  [[rules.rules]]
+  field = "author"
+  type  = "css"
+  value = ".byline"
+```
+
+```bash
+rssa feed rules https://example.com/feed --from rules.toml
+rssa feed rules https://example.com/feed --clear
+```
+
+The server compiles every expression before storing it, so a typo is a `400`
+rather than a rule that silently never matches.
+
+### Reading pages, not just feed fields
+
+What a rule sees is the item's own markup: `content` when the feed sent any,
+otherwise `summary`. Put `extract` **before** `fields` and the rules run against
+the fetched article instead — `extract` puts the page it fetched into `content`
+— which is how the same three columns pull structured data out of an HTML page:
+
+```toml
+[pipeline]
+stages = ["normalize", "fingerprint", "dedupe", "extract", "fields", "language"]
+```
+
+That ordering costs the `fields` stage its place ahead of `normalize`, so it is
+the one arrangement where `normalize` runs on the feed's HTML rather than on the
+extracted values. It is a legitimate configuration and preflight allows it;
+`extract` before `fingerprint` is the one it warns about, and `dedupe` before
+`fingerprint` the one it refuses.
 
 ## `extract`: recovering a truncated body
 

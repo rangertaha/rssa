@@ -81,6 +81,32 @@ impl Origin {
                         )
                     }),
                 )
+                // A feed that puts the real fields inside the HTML of its
+                // description — the case per-source extraction rules exist for.
+                // Its <title> is the site, the section and the headline joined
+                // by pipes, which is exactly what a feed reader should not show.
+                .route(
+                    "/html-fields.xml",
+                    get(move || async move {
+                        let body = "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel>\
+                             <title>Fields</title><link>http://example.com</link>\
+                             <item>\
+                             <title>Example News | World | Ada writes a compiler</title>\
+                             <link>http://example.com/compiler</link>\
+                             <description><![CDATA[\
+                               <div class=\"promo\"><h1>Subscribe today</h1></div>\
+                               <div class=\"article\">\
+                                 <h1>Ada writes a compiler</h1>\
+                                 <p class=\"byline\">Ada Lovelace</p>\
+                                 <p>She did, and it worked.</p>\
+                               </div>]]></description>\
+                             </item></channel></rss>";
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "application/rss+xml")],
+                            body,
+                        )
+                    }),
+                )
                 // A URL that always fails, for exercising the failure path.
                 .route(
                     "/broken",

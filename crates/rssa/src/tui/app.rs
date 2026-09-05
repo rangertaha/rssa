@@ -857,6 +857,7 @@ mod tests {
             failure_count: 0,
             backoff_until: None,
             item_count: items,
+            extract_rules: Vec::new(),
         }
     }
 

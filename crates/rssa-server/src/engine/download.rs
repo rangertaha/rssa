@@ -304,6 +304,7 @@ mod tests {
             downloaders: vec!["panicky".into()],
             schedules: vec!["@hourly".into()],
             config: Default::default(),
+            extract_rules: Vec::new(),
             enabled: true,
             stored_status: SourceStatus::Ok,
             etag: None,

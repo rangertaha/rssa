@@ -26,6 +26,7 @@ fn source(url: &str) -> Source {
         downloaders: vec![],
         schedules: vec![],
         config: Default::default(),
+        extract_rules: Vec::new(),
         enabled: true,
         stored_status: SourceStatus::Ok,
         etag: None,

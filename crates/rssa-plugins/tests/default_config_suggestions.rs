@@ -85,8 +85,15 @@ async fn registry(store: Store) -> Registry {
         .expect("the built-in registry")
 }
 
-/// Every ```toml block in the documentation, as `(file, line, source)`.
-fn documented_toml_blocks() -> Vec<(String, usize, String)> {
+/// Every ```toml block in the documentation, as `(file, line, info, source)`.
+///
+/// `info` is what follows the fence's `toml`, and it names the schema the block
+/// is written against — empty for a configuration file, `rules` for a
+/// `rssa feed rules --from` file. Without it the checker had one schema and
+/// assumed every TOML block in `docs/` was a config; the first block that
+/// wasn't would have had to be either deleted or exempted, and an exemption
+/// list is how a guard stops guarding.
+fn documented_toml_blocks() -> Vec<(String, usize, String, String)> {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(2)
@@ -114,16 +121,22 @@ fn documented_toml_blocks() -> Vec<(String, usize, String)> {
             .to_string_lossy()
             .into_owned();
 
-        let mut block: Option<(usize, String)> = None;
+        let mut block: Option<(usize, String, String)> = None;
         for (i, line) in text.lines().enumerate() {
             match &mut block {
                 None if line.trim_start().starts_with("```toml") => {
-                    block = Some((i + 1, String::new()));
+                    let info = line.trim_start().trim_start_matches("```toml").trim();
+                    block = Some((i + 1, info.to_string(), String::new()));
                 }
                 None => {}
-                Some((start, body)) => {
+                Some((start, info, body)) => {
                     if line.trim_start().starts_with("```") {
-                        out.push((name.clone(), *start, std::mem::take(body)));
+                        out.push((
+                            name.clone(),
+                            *start,
+                            std::mem::take(info),
+                            std::mem::take(body),
+                        ));
                         block = None;
                     } else {
                         body.push_str(line);
@@ -134,6 +147,15 @@ fn documented_toml_blocks() -> Vec<(String, usize, String)> {
         }
     }
     out
+}
+
+/// The shape `rssa feed rules --from` reads, so the documented example is
+/// checked against the same keys the CLI accepts.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulesFile {
+    #[serde(default, alias = "rule")]
+    rules: Vec<rssa_core::model::ExtractRule>,
 }
 
 #[tokio::test]
@@ -150,7 +172,25 @@ async fn every_toml_block_in_the_documentation_is_valid_and_real() {
     let registry = registry(store).await;
     let mut failures = Vec::new();
 
-    for (file, line, body) in blocks {
+    for (file, line, info, body) in blocks {
+        // A rules file is checked against the thing that runs it, not against
+        // `Config` — which is the point of the fence's label.
+        if info == "rules" {
+            match toml::from_str::<RulesFile>(&body) {
+                Ok(file_rules) => {
+                    if let Err(e) = rssa_plugins::stages::fields::validate(&file_rules.rules) {
+                        failures.push(format!("{file}:{line} — {e}"));
+                    } else if file_rules.rules.is_empty() {
+                        failures.push(format!(
+                            "{file}:{line} — a documented rules file with no rules in it"
+                        ));
+                    }
+                }
+                Err(e) => failures.push(format!("{file}:{line} — {e}")),
+            }
+            continue;
+        }
+
         let config: Config = match toml::from_str(&body) {
             Ok(c) => c,
             Err(e) => {

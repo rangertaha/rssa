@@ -6,7 +6,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rssa_client::{Feed, PluginInfo, SearchHit};
-use rssa_core::model::{display_status, Domain, Item, Run, SourceStatus, Topic};
+use rssa_core::model::{display_status, Domain, ExtractRule, Item, Run, SourceStatus, Topic};
 use std::io::Write;
 
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
@@ -228,6 +228,35 @@ pub fn print_topics(topics: &[Topic]) {
         .collect();
 
     table(&["NAME", "SLUG", "DESCRIPTION"], &rows);
+}
+
+/// A feed's extraction rules, as the three columns they are written in.
+///
+/// Nesting is shown by indenting the `FIELD` column, because that is where a
+/// child rule differs from a sibling: it is asked of what its parent matched,
+/// not of the whole document. A rule with children has no field of its own —
+/// it narrows, and the blank says so.
+pub fn print_extract_rules(rules: &[ExtractRule]) {
+    if rules.is_empty() {
+        println!("No extraction rules. Set some with `rssa feed rules <url> --from rules.toml`.");
+        return;
+    }
+
+    let mut rows = Vec::new();
+    flatten_rules(rules, 0, &mut rows);
+    table(&["FIELD", "TYPE", "VALUE"], &rows);
+}
+
+fn flatten_rules(rules: &[ExtractRule], depth: usize, rows: &mut Vec<[String; 3]>) {
+    for rule in rules {
+        let indent = "  ".repeat(depth);
+        rows.push([
+            format!("{indent}{}", rule.field.map(|f| f.as_str()).unwrap_or("·")),
+            rule.kind.as_str().to_string(),
+            truncate(&rule.value, 60),
+        ]);
+        flatten_rules(&rule.rules, depth + 1, rows);
+    }
 }
 
 pub fn print_search(hits: &[SearchHit]) {
@@ -524,6 +553,7 @@ mod tests {
             failure_count: 0,
             backoff_until: None,
             item_count: items,
+            extract_rules: Vec::new(),
         }
     }
 

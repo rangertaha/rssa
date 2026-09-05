@@ -29,6 +29,11 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "topics_are_just_tags",
         sql: include_str!("../../../migrations/0002_topics_are_just_tags.surql"),
     },
+    Migration {
+        version: 3,
+        name: "source_extract_rules",
+        sql: include_str!("../../../migrations/0003_source_extract_rules.surql"),
+    },
 ];
 
 #[derive(Debug, SurrealValue)]

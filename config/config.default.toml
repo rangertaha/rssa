@@ -114,6 +114,7 @@ scheduler_cmds = 64
 # Stage plugins, applied in this order. Reordering this list reorders the
 # pipeline. Every name must be a registered stage - see `rssa plugin list`.
 #
+#   fields       apply the source's extraction rules (see `rssa feed rules`)
 #   normalize    canonicalize URLs, clean text, parse dates
 #   fingerprint  compute the stable content hash used for dedup and merge
 #   dedupe       drop items already in the database
@@ -122,7 +123,7 @@ scheduler_cmds = 64
 #                one per new item. Put it after dedupe so it never fetches an
 #                article that is already stored.)
 #   language     detect the item's language
-stages = ["normalize", "fingerprint", "dedupe", "language"]
+stages = ["fields", "normalize", "fingerprint", "dedupe", "language"]
 
 
 # Downloaders produce items from a URI. A source names the ones it wants; when

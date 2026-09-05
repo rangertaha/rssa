@@ -93,6 +93,10 @@ pub struct Source {
     /// Per-source plugin options, keyed by plugin name.
     #[serde(default)]
     pub config: BTreeMap<String, toml::Value>,
+    /// How to pull fields out of this source's documents, when the feed's own
+    /// values need it. Empty for the overwhelming majority of feeds.
+    #[serde(default)]
+    pub extract_rules: Vec<ExtractRule>,
     pub enabled: bool,
     /// The column as stored. **Read [`Source::status`] instead**, unless you are
     /// the code that writes this row.
@@ -159,6 +163,102 @@ impl Source {
     pub fn is_runnable(&self, now: DateTime<Utc>) -> bool {
         self.status() != SourceStatus::Disabled
             && self.backoff_until.is_none_or(|until| now >= until)
+    }
+}
+
+/// How to pull one field out of a document.
+///
+/// Feeds are inconsistent about what they put in a field. A `<description>` is
+/// often a slab of HTML with the real summary somewhere inside it, next to a
+/// share widget and a tracking pixel; a `<title>` sometimes carries the site
+/// name, the section and the headline joined by pipes. A rule says where the
+/// value actually is.
+///
+/// Rules **nest**. A rule with children does not assign anything itself: it
+/// narrows the document, and its children run against what it matched. That is
+/// what makes a page with the data spread around it tractable — select the
+/// article, then pull the headline, the byline and the date out of that, rather
+/// than writing three selectors that each have to be right about the whole
+/// page.
+///
+/// ```toml
+/// [[extract_rules]]                 # narrow to the article
+/// type = "css"
+/// value = "article.post"
+///
+///   [[extract_rules.rules]]         # and inside it:
+///   field = "title"
+///   type = "css"
+///   value = "h1"
+///
+///   [[extract_rules.rules]]
+///   field = "author"
+///   type = "regex"
+///   value = "by ([^<]+)"
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtractRule {
+    /// Which field to assign the match to. Absent on a rule that only narrows —
+    /// that is, one with children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<ItemField>,
+    /// How `value` is interpreted.
+    #[serde(rename = "type")]
+    pub kind: RuleKind,
+    /// The selector, the XPath expression, or the pattern.
+    pub value: String,
+    /// Rules applied to what this one matched, rather than to the whole
+    /// document.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<ExtractRule>,
+}
+
+/// The item fields a rule may assign.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemField {
+    Title,
+    Summary,
+    Content,
+    Author,
+    Url,
+    Lang,
+}
+
+impl ItemField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ItemField::Title => "title",
+            ItemField::Summary => "summary",
+            ItemField::Content => "content",
+            ItemField::Author => "author",
+            ItemField::Url => "url",
+            ItemField::Lang => "lang",
+        }
+    }
+}
+
+/// How a rule's `value` is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleKind {
+    /// A CSS selector, as the `html` downloader uses.
+    Css,
+    /// An XPath expression, evaluated against the HTML parsed as a document.
+    #[serde(rename = "xpath")]
+    XPath,
+    /// A regular expression. The first capturing group is the value, or the
+    /// whole match when the pattern has no groups.
+    Regex,
+}
+
+impl RuleKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            RuleKind::Css => "css",
+            RuleKind::XPath => "xpath",
+            RuleKind::Regex => "regex",
+        }
     }
 }
 
