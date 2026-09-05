@@ -48,10 +48,30 @@ impl PartialOrd for Entry {
     }
 }
 
-/// A source as the scheduler tracks it: the record plus its parsed schedules.
+/// What the planner keeps for one source: its parsed schedules, and nothing
+/// else.
+///
+/// Deliberately NOT the `Source` record. The planner used to hold an
+/// `Arc<Source>` snapshotted at startup and refreshed only when the API said
+/// so — but the bookkeeper, which is the sole author of `status`,
+/// `failure_count` and `backoff_until`, has no way to tell the scheduler
+/// anything. So a feed put into backoff kept being fetched on schedule
+/// forever: the backoff was computed, persisted and displayed, and had no
+/// effect. Stored ETags went the same way, so scheduled fetches were never
+/// conditional.
+///
+/// Keeping only timing here makes that staleness unexpressible rather than
+/// merely fixed. Anything about a source that can change while it is tracked
+/// is read from the store at the moment it is needed.
 struct Tracked {
-    source: Arc<Source>,
     schedules: Vec<Schedule>,
+}
+
+/// A timer that has come due: which source, and which of its schedules fired.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    pub source: SourceId,
+    pub schedule: String,
 }
 
 /// Computes fire times and emits [`FetchJob`]s. Pure with respect to the clock,
@@ -75,7 +95,7 @@ impl Planner {
     ///
     /// Unparseable expressions are skipped with a warning rather than rejected:
     /// one bad expression must not stop a source's other schedules from running.
-    pub fn upsert(&mut self, source: Arc<Source>, now: DateTime<Utc>) {
+    pub fn upsert(&mut self, source: &Source, now: DateTime<Utc>) {
         let id = source.id.clone();
         self.remove(&id);
 
@@ -106,7 +126,7 @@ impl Planner {
             }
         }
 
-        self.tracked.insert(id, Tracked { source, schedules });
+        self.tracked.insert(id, Tracked { schedules });
     }
 
     pub fn remove(&mut self, id: &SourceId) {
@@ -139,12 +159,14 @@ impl Planner {
             .min()
     }
 
-    /// Take every timer due at `now`, reschedule each, and return the jobs.
+    /// Take every timer due at `now` and reschedule each.
     ///
-    /// A source in backoff is rescheduled but produces no job, so a failing
-    /// feed stops being fetched without losing its place in the rotation.
-    pub fn take_due(&mut self, now: DateTime<Utc>) -> Vec<FetchJob> {
-        let mut jobs = Vec::new();
+    /// Returns which timers fired, not what to do about them. Whether a source
+    /// is actually fetched depends on its current `enabled`/`backoff_until`,
+    /// which the caller reads from the store — see [`Tracked`] for why this
+    /// type refuses to remember them.
+    pub fn take_due(&mut self, now: DateTime<Utc>) -> Vec<Due> {
+        let mut due = Vec::new();
 
         while let Some(Reverse(entry)) = self.heap.peek().cloned() {
             if entry.at > now {
@@ -158,6 +180,7 @@ impl Planner {
             let Some(schedule) = tracked.schedules.get(entry.slot) else {
                 continue; // schedules changed under us
             };
+            let expr = schedule.expr().to_string();
 
             // Reschedule from the planned time, not from `now`, so a late tick
             // does not make every subsequent fire drift later.
@@ -168,26 +191,13 @@ impl Planner {
                 }));
             }
 
-            let source = tracked.source.clone();
-            if !source.is_runnable(now) {
-                continue;
-            }
-
-            jobs.push(FetchJob::new(
-                source,
-                Trigger::Schedule,
-                Some(schedule.expr().to_string()),
-            ));
+            due.push(Due {
+                source: entry.source.clone(),
+                schedule: expr,
+            });
         }
 
-        jobs
-    }
-
-    /// Build a job for a source regardless of its schedule or backoff, for
-    /// `rssa feed fetch` and the TUI's F7.
-    pub fn manual_job(&self, id: &SourceId) -> Option<FetchJob> {
-        let tracked = self.tracked.get(id)?;
-        Some(FetchJob::new(tracked.source.clone(), Trigger::Manual, None))
+        due
     }
 
     /// The next fire time, offset by this source's stable jitter.
@@ -218,8 +228,6 @@ pub async fn run(
     let sources = store.sources().list().await?;
     let mut startup_jobs = Vec::new();
     for source in sources {
-        let source = Arc::new(source);
-
         // A source whose schedule elapsed while the daemon was stopped is run
         // once immediately, rather than waiting for the next occurrence — which
         // for an `@daily` feed could be most of a day away.
@@ -227,10 +235,14 @@ pub async fn run(
             && source.is_runnable(now)
             && source.next_run.is_some_and(|next| next <= now)
         {
-            startup_jobs.push(FetchJob::new(source.clone(), Trigger::Startup, None));
+            startup_jobs.push(FetchJob::new(
+                Arc::new(source.clone()),
+                Trigger::Startup,
+                None,
+            ));
         }
 
-        planner.upsert(source, now);
+        planner.upsert(&source, now);
     }
 
     tracing::info!(
@@ -264,8 +276,8 @@ pub async fn run(
 
             _ = sleep_until(deadline) => {
                 let now = Utc::now();
-                for job in planner.take_due(now) {
-                    dispatch(&channels, job).await;
+                for due in planner.take_due(now) {
+                    dispatch_due(&store, &channels, due, now).await;
                 }
                 persist_next_runs(&store, &planner).await;
             }
@@ -285,6 +297,33 @@ async fn sleep_until(deadline: Option<DateTime<Utc>>) {
         }
         None => std::future::pending::<()>().await,
     }
+}
+
+/// Load a due source and dispatch it, if it is still worth fetching.
+///
+/// Reading the source here rather than from a cached copy is what makes
+/// backoff and stored ETags actually apply to scheduled runs — see
+/// [`Tracked`]. It costs one point read per fire, which is nothing beside the
+/// HTTP request it is deciding about.
+async fn dispatch_due(store: &Store, channels: &Channels, due: Due, now: DateTime<Utc>) {
+    let source = match store.sources().get(&due.source).await {
+        Ok(Some(source)) => source,
+        // Deleted between the timer being planned and firing.
+        Ok(None) => return,
+        Err(e) => {
+            tracing::error!(source = %due.source, "could not load a due source: {e}");
+            return;
+        }
+    };
+
+    // Disabled, or still inside a backoff window earned by earlier failures.
+    if !source.is_runnable(now) {
+        tracing::debug!(source = %due.source, "skipping: not runnable");
+        return;
+    }
+
+    let job = FetchJob::new(Arc::new(source), Trigger::Schedule, Some(due.schedule));
+    dispatch(channels, job).await;
 }
 
 /// Hand a job to the downloader pool.
@@ -318,7 +357,7 @@ async fn handle_command(
     match cmd {
         SchedulerCmd::Upsert(id) => match store.sources().get(&id).await {
             Ok(Some(source)) => {
-                planner.upsert(Arc::new(source), Utc::now());
+                planner.upsert(&source, Utc::now());
                 persist_next_runs(store, planner).await;
             }
             Ok(None) => planner.remove(&id),
@@ -344,8 +383,8 @@ async fn handle_command(
             Ok(sources) => {
                 let now = Utc::now();
                 *planner = Planner::new(planner.config.clone());
-                for source in sources {
-                    planner.upsert(Arc::new(source), now);
+                for source in &sources {
+                    planner.upsert(source, now);
                 }
                 persist_next_runs(store, planner).await;
                 tracing::info!(sources = planner.tracked_count(), "scheduler reloaded");
@@ -376,8 +415,8 @@ mod tests {
         DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
     }
 
-    fn source(id: &str, schedules: &[&str]) -> Arc<Source> {
-        Arc::new(Source {
+    fn source(id: &str, schedules: &[&str]) -> Source {
+        Source {
             id: SourceId::new(id),
             domain: DomainId::new("d1"),
             parent: None,
@@ -398,7 +437,7 @@ mod tests {
             item_count: 0,
             created_at: Utc::now(),
             updated_at: Utc::now(),
-        })
+        }
     }
 
     /// No jitter, so fire times are exact and assertions can be precise.
@@ -414,19 +453,19 @@ mod tests {
         // The `-s '@hourly' -s '@daily'` case from the README.
         let mut p = planner();
         let now = at("2026-09-04T10:17:00Z");
-        p.upsert(source("s1", &["@hourly", "@daily"]), now);
+        p.upsert(&source("s1", &["@hourly", "@daily"]), now);
 
         // The hourly one is next.
         assert_eq!(p.next_deadline(), Some(at("2026-09-04T11:00:00Z")));
 
-        let jobs = p.take_due(at("2026-09-04T11:00:00Z"));
-        assert_eq!(jobs.len(), 1, "only the hourly schedule is due");
+        let due = p.take_due(at("2026-09-04T11:00:00Z"));
+        assert_eq!(due.len(), 1, "only the hourly schedule is due");
 
         // ...and the daily one is still pending, unaffected.
         assert_eq!(p.next_deadline(), Some(at("2026-09-04T12:00:00Z")));
-        let jobs = p.take_due(at("2026-09-05T00:00:00Z"));
+        let due = p.take_due(at("2026-09-05T00:00:00Z"));
         assert!(
-            jobs.len() >= 2,
+            due.len() >= 2,
             "both schedules have fired by the next midnight"
         );
     }
@@ -435,12 +474,12 @@ mod tests {
     fn both_schedules_firing_at_once_yield_two_jobs() {
         let mut p = planner();
         p.upsert(
-            source("s1", &["@hourly", "0 * * * *"]),
+            &source("s1", &["@hourly", "0 * * * *"]),
             at("2026-09-04T10:17:00Z"),
         );
-        let jobs = p.take_due(at("2026-09-04T11:00:00Z"));
+        let due = p.take_due(at("2026-09-04T11:00:00Z"));
         assert_eq!(
-            jobs.len(),
+            due.len(),
             2,
             "identical expressions still get independent timers"
         );
@@ -449,41 +488,40 @@ mod tests {
     #[test]
     fn rescheduling_is_anchored_to_the_planned_time_so_it_does_not_drift() {
         let mut p = planner();
-        p.upsert(source("s1", &["@hourly"]), at("2026-09-04T10:00:00Z"));
+        p.upsert(&source("s1", &["@hourly"]), at("2026-09-04T10:00:00Z"));
 
         // The tick arrives late, at 11:00:45 rather than 11:00:00.
-        let jobs = p.take_due(at("2026-09-04T11:00:45Z"));
-        assert_eq!(jobs.len(), 1);
+        let due = p.take_due(at("2026-09-04T11:00:45Z"));
+        assert_eq!(due.len(), 1);
         // The next fire is still on the hour, not 45 seconds past it.
         assert_eq!(p.next_deadline(), Some(at("2026-09-04T12:00:00Z")));
     }
 
     #[test]
-    fn a_source_in_backoff_is_rescheduled_but_not_fetched() {
+    fn a_backed_off_source_keeps_its_place_in_the_rotation() {
+        // The planner deliberately knows nothing about backoff: it reports that
+        // a timer fired, and the fire path reads the source's CURRENT state to
+        // decide whether to fetch. The previous version of this test seeded
+        // `backoff_until` into the copy handed to `upsert` and asserted no job
+        // came out — which passed against a cached snapshot production never
+        // reached, while real backoff had no effect at all. Suppression is now
+        // asserted end-to-end in `a_backed_off_feed_is_not_fetched_on_schedule`.
         let mut p = planner();
-        let mut s = (*source("s1", &["@hourly"])).clone();
+        let mut s = source("s1", &["@hourly"]);
         s.backoff_until = Some(at("2026-09-04T18:00:00Z"));
         s.status = SourceStatus::Backoff;
-        p.upsert(Arc::new(s), at("2026-09-04T10:00:00Z"));
+        p.upsert(&s, at("2026-09-04T10:00:00Z"));
 
-        let jobs = p.take_due(at("2026-09-04T11:00:00Z"));
-        assert!(jobs.is_empty(), "backoff suppresses the fetch");
-        assert!(
-            p.next_deadline().is_some(),
-            "but the source keeps its place in the rotation"
-        );
-
-        // Once the backoff expires it runs again.
-        let jobs = p.take_due(at("2026-09-04T19:00:00Z"));
-        assert_eq!(jobs.len(), 1);
+        assert_eq!(p.take_due(at("2026-09-04T11:00:00Z")).len(), 1);
+        assert!(p.next_deadline().is_some(), "the source keeps its place");
     }
 
     #[test]
     fn a_disabled_source_is_not_tracked_at_all() {
         let mut p = planner();
-        let mut s = (*source("s1", &["@hourly"])).clone();
+        let mut s = source("s1", &["@hourly"]);
         s.enabled = false;
-        p.upsert(Arc::new(s), at("2026-09-04T10:00:00Z"));
+        p.upsert(&s, at("2026-09-04T10:00:00Z"));
         assert_eq!(p.tracked_count(), 0);
         assert_eq!(p.next_deadline(), None);
     }
@@ -492,8 +530,8 @@ mod tests {
     fn upsert_replaces_a_sources_timers_rather_than_adding_to_them() {
         let mut p = planner();
         let now = at("2026-09-04T10:00:00Z");
-        p.upsert(source("s1", &["@hourly"]), now);
-        p.upsert(source("s1", &["@daily"]), now);
+        p.upsert(&source("s1", &["@hourly"]), now);
+        p.upsert(&source("s1", &["@daily"]), now);
 
         assert_eq!(p.tracked_count(), 1);
         // The hourly timer is gone; only the daily one remains.
@@ -503,7 +541,7 @@ mod tests {
     #[test]
     fn removing_a_source_drops_its_timers() {
         let mut p = planner();
-        p.upsert(source("s1", &["@hourly"]), at("2026-09-04T10:00:00Z"));
+        p.upsert(&source("s1", &["@hourly"]), at("2026-09-04T10:00:00Z"));
         p.remove(&SourceId::new("s1"));
 
         assert_eq!(p.tracked_count(), 0);
@@ -515,7 +553,7 @@ mod tests {
     fn one_bad_expression_does_not_disable_the_others() {
         let mut p = planner();
         p.upsert(
-            source("s1", &["@nonsense", "@hourly"]),
+            &source("s1", &["@nonsense", "@hourly"]),
             at("2026-09-04T10:00:00Z"),
         );
         assert_eq!(p.tracked_count(), 1);
@@ -525,7 +563,7 @@ mod tests {
     #[test]
     fn a_source_whose_every_expression_is_bad_is_not_tracked() {
         let mut p = planner();
-        p.upsert(source("s1", &["@nonsense"]), at("2026-09-04T10:00:00Z"));
+        p.upsert(&source("s1", &["@nonsense"]), at("2026-09-04T10:00:00Z"));
         assert_eq!(p.tracked_count(), 0);
     }
 
@@ -536,8 +574,8 @@ mod tests {
             ..Default::default()
         });
         let now = at("2026-09-04T10:00:00Z");
-        p.upsert(source("s1", &["@hourly"]), now);
-        p.upsert(source("s2", &["@hourly"]), now);
+        p.upsert(&source("s1", &["@hourly"]), now);
+        p.upsert(&source("s2", &["@hourly"]), now);
 
         let a = p.next_run_of(&SourceId::new("s1")).unwrap();
         let b = p.next_run_of(&SourceId::new("s2")).unwrap();
@@ -551,16 +589,18 @@ mod tests {
     }
 
     #[test]
-    fn a_manual_job_ignores_both_schedule_and_backoff() {
+    fn a_due_timer_names_which_schedule_fired() {
+        // The fire path needs this to record which expression triggered a run.
         let mut p = planner();
-        let mut s = (*source("s1", &["@daily"])).clone();
-        s.backoff_until = Some(at("2030-01-01T00:00:00Z"));
-        p.upsert(Arc::new(s), at("2026-09-04T10:00:00Z"));
+        p.upsert(
+            &source("s1", &["@hourly", "@daily"]),
+            at("2026-09-04T10:17:00Z"),
+        );
 
-        let job = p.manual_job(&SourceId::new("s1")).expect("a manual job");
-        assert_eq!(job.trigger, Trigger::Manual);
-        assert!(job.schedule.is_none());
-        assert!(p.manual_job(&SourceId::new("missing")).is_none());
+        let due = p.take_due(at("2026-09-04T11:00:00Z"));
+        assert_eq!(due.len(), 1);
+        assert_eq!(due[0].source, SourceId::new("s1"));
+        assert_eq!(due[0].schedule, "@hourly");
     }
 
     #[test]

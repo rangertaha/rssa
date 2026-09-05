@@ -5,3 +5,6 @@
 # Local run artifacts
 /data/
 *.jsonl
+
+# Agent worktrees
+.claude/worktrees/

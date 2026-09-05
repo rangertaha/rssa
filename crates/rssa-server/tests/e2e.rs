@@ -613,3 +613,73 @@ async fn a_permanently_broken_feed_backs_off_further_than_a_transient_one() {
         "a permanent failure should not be retried within minutes, got {wait}"
     );
 }
+
+#[tokio::test]
+async fn a_backed_off_feed_is_not_fetched_on_schedule() {
+    // The regression test for the bug this suite previously missed.
+    //
+    // The scheduler used to hold an `Arc<Source>` snapshotted when the API last
+    // touched it. The bookkeeper — the only writer of `backoff_until` — has no
+    // way to notify the scheduler, so the cached copy said "runnable" forever:
+    // backoff was computed, persisted, and shown by `feed list`, while the feed
+    // kept being fetched on schedule. The old unit test passed because it seeded
+    // backoff into the snapshot by hand.
+    //
+    // This asserts the property that actually matters: once a feed is backed
+    // off, the origin stops being asked.
+    let h = Harness::start().await;
+
+    // Fire every second so a scheduled run is guaranteed within the test.
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@every 1s".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    eventually("the first fetch to land", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| f.item_count == 2)
+    })
+    .await;
+
+    // Put it into a long backoff directly, as a run of failures would.
+    h.store
+        .sources()
+        .record_failure(&rssa_core::model::SourceId::new(&feed.id), "forced", None)
+        .await
+        .unwrap();
+    h.store
+        .sources()
+        .record_failure_backoff(
+            &rssa_core::model::SourceId::new(&feed.id),
+            chrono::Utc::now() + chrono::Duration::hours(6),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.client.feed(&feed.id).await.unwrap().status,
+        SourceStatus::Backoff
+    );
+
+    // Let several `@every 1s` timers fire, then check the origin was left alone.
+    let hits_before = h.origin.feed_hits();
+    tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    let hits_after = h.origin.feed_hits();
+
+    assert_eq!(
+        hits_after,
+        hits_before,
+        "a backed-off feed must not be fetched on schedule \
+         ({} scheduled fetches slipped through)",
+        hits_after - hits_before
+    );
+}

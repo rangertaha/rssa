@@ -85,6 +85,12 @@ impl Origin {
 pub struct Harness {
     pub client: Client,
     pub origin: Origin,
+    /// The server's own store.
+    ///
+    /// Exposed so a test can force a state the engine would otherwise take
+    /// hours of real time to reach — a long backoff window, an aged item — and
+    /// then assert on behaviour through the public API as usual.
+    pub store: rssa_store::Store,
     cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -108,6 +114,7 @@ impl Harness {
             .expect("the test server must bind");
         let addr = server.local_addr().unwrap();
         let cancel = server.engine.cancel_token();
+        let store = server.engine.store.clone();
 
         tokio::spawn(async move {
             server.serve(std::future::pending::<()>()).await.ok();
@@ -127,6 +134,7 @@ impl Harness {
         Harness {
             client,
             origin,
+            store,
             cancel,
         }
     }
