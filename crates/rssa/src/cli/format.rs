@@ -85,17 +85,24 @@ pub fn status_label(status: SourceStatus) -> &'static str {
 }
 
 /// Render rows under headers, each column as wide as its widest cell.
-pub fn table(headers: &[&str], rows: &[Vec<String>]) {
+///
+/// `N` is the column count, and it is a const parameter rather than a
+/// convention so that a header list and a row that disagree is a **compile
+/// error**. It was a convention once, and `print_plugins` promptly built
+/// six-cell rows under five headers: `ENABLED` sat over the `yes`/`no` column,
+/// `DESCRIPTION` over the plugin's health, and the actual description ran off
+/// into an unlabelled sixth column. Nothing failed — the padding loop skipped
+/// the extra cell — so the health column that a whole feature had been added to
+/// surface was silently mislabelled.
+pub fn table<const N: usize>(headers: &[&str; N], rows: &[[String; N]]) {
     if rows.is_empty() {
         return;
     }
 
-    let mut widths: Vec<usize> = headers.iter().map(|h| h.chars().count()).collect();
+    let mut widths: [usize; N] = headers.map(|h| h.chars().count());
     for row in rows {
         for (i, cell) in row.iter().enumerate() {
-            if i < widths.len() {
-                widths[i] = widths[i].max(cell.chars().count());
-            }
+            widths[i] = widths[i].max(cell.chars().count());
         }
     }
 
@@ -115,7 +122,7 @@ pub fn table(headers: &[&str], rows: &[Vec<String>]) {
         println!("{}", line.join("  ").trim_end());
     };
 
-    render(&headers.iter().map(|h| h.to_string()).collect::<Vec<_>>());
+    render(&headers.map(|h| h.to_string()));
     for row in rows {
         render(row);
     }
@@ -127,10 +134,10 @@ pub fn print_feeds(feeds: &[Feed]) {
         return;
     }
 
-    let rows: Vec<Vec<String>> = feeds
+    let rows: Vec<[String; _]> = feeds
         .iter()
         .map(|f| {
-            vec![
+            [
                 f.id.clone(),
                 f.url.clone(),
                 join(&f.schedules),
@@ -174,7 +181,7 @@ pub fn print_topics(topics: &[Topic]) {
         return;
     }
 
-    let rows: Vec<Vec<String>> = topics
+    let rows: Vec<[String; _]> = topics
         .iter()
         .map(|t| {
             let rules = if t.rules.is_empty() {
@@ -193,7 +200,7 @@ pub fn print_topics(topics: &[Topic]) {
                     .collect::<Vec<_>>()
                     .join(", ")
             };
-            vec![t.name.clone(), t.slug.clone(), rules]
+            [t.name.clone(), t.slug.clone(), rules]
         })
         .collect();
 
@@ -206,10 +213,10 @@ pub fn print_search(hits: &[SearchHit]) {
         return;
     }
 
-    let rows: Vec<Vec<String>> = hits
+    let rows: Vec<[String; _]> = hits
         .iter()
         .map(|h| {
-            vec![
+            [
                 format!("{:.2}", h.score),
                 ago(h.item.published_at.or(Some(h.item.fetched_at))),
                 truncate(&h.item.title, 70),
@@ -232,10 +239,10 @@ pub fn print_items(items: &[Item]) {
         return;
     }
 
-    let rows: Vec<Vec<String>> = items
+    let rows: Vec<[String; _]> = items
         .iter()
         .map(|i| {
-            vec![
+            [
                 ago(i.published_at.or(Some(i.fetched_at))),
                 truncate(&i.title, 70),
                 i.url.clone(),
@@ -291,7 +298,7 @@ pub fn print_item(item: &Item) {
 /// `example.com` would swallow `notexample.com`, and a feed whose URL is a
 /// redirect target would land under the wrong host entirely. The id is the join
 /// key the store already maintains.
-fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<Vec<String>> {
+fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<[String; 4]> {
     domains
         .iter()
         .map(|d| {
@@ -302,7 +309,7 @@ fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<Vec<String>> {
                 .filter(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
                 .count();
 
-            vec![
+            [
                 d.host.clone(),
                 owned.len().to_string(),
                 items.to_string(),
@@ -334,10 +341,10 @@ pub fn print_runs(runs: &[Run]) {
         return;
     }
 
-    let rows: Vec<Vec<String>> = runs
+    let rows: Vec<[String; _]> = runs
         .iter()
         .map(|r| {
-            vec![
+            [
                 ago(Some(r.started_at)),
                 format!("{:?}", r.status).to_lowercase(),
                 format!("{:?}", r.trigger).to_lowercase(),
@@ -355,10 +362,10 @@ pub fn print_runs(runs: &[Run]) {
 }
 
 pub fn print_plugins(plugins: &[PluginInfo]) {
-    let rows: Vec<Vec<String>> = plugins
+    let rows: Vec<[String; _]> = plugins
         .iter()
         .map(|p| {
-            vec![
+            [
                 p.kind.as_str().to_string(),
                 p.name.clone(),
                 p.version.clone(),
@@ -370,7 +377,14 @@ pub fn print_plugins(plugins: &[PluginInfo]) {
         .collect();
 
     table(
-        &["KIND", "NAME", "VERSION", "ENABLED", "DESCRIPTION"],
+        &[
+            "KIND",
+            "NAME",
+            "VERSION",
+            "ENABLED",
+            "HEALTH",
+            "DESCRIPTION",
+        ],
         &rows,
     );
 }
@@ -511,7 +525,7 @@ mod tests {
         ];
 
         let rows = domain_rows(&domains, &feeds);
-        assert_eq!(rows, vec![vec!["example.com", "2", "15", "1"]]);
+        assert_eq!(rows, [["example.com", "2", "15", "1"]]);
     }
 
     #[test]
@@ -528,8 +542,8 @@ mod tests {
         )];
 
         let rows = domain_rows(&domains, &feeds);
-        assert_eq!(rows[0], vec!["example.com", "0", "0", "-"]);
-        assert_eq!(rows[1], vec!["notexample.com", "1", "7", "-"]);
+        assert_eq!(rows[0], ["example.com", "0", "0", "-"]);
+        assert_eq!(rows[1], ["notexample.com", "1", "7", "-"]);
     }
 
     #[test]

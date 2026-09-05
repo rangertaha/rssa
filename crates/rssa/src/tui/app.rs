@@ -99,8 +99,14 @@ pub enum Mode {
     Searching,
     /// The help overlay.
     Help,
-    /// Reading one item.
-    Reading,
+    /// Reading one item, pinned by its id.
+    ///
+    /// The id, not the cursor. The overlay used to re-resolve the article from
+    /// `selected` on every frame, and the item list is reloaded underneath it —
+    /// by `ItemsStored` from the event stream, and by the 30-second refresh. Two
+    /// new items arriving while you read meant the pane silently switched to a
+    /// different story, and `*` and `o` then starred and opened that one.
+    Reading(String),
     /// Awaiting y/n for a destructive action.
     Confirming(Confirm),
 }
@@ -428,14 +434,30 @@ impl App {
     }
 
     pub fn log(&mut self, level: LogLevel, text: String) {
-        if self.log.len() >= 256 {
+        // Follow the tail while the cursor is on the newest line, and hold
+        // position when the reader has scrolled back to look at something.
+        let following = self.view != View::Log || self.selected + 1 >= self.log.len();
+
+        let dropped = if self.log.len() >= 256 {
             self.log.pop_front();
-        }
+            1
+        } else {
+            0
+        };
         self.log.push_back(LogLine {
             at: chrono::Utc::now(),
             text,
             level,
         });
+
+        if self.view == View::Log {
+            self.selected = if following {
+                self.log.len().saturating_sub(1)
+            } else {
+                // The window slid: keep the cursor on the same line.
+                self.selected.saturating_sub(dropped)
+            };
+        }
     }
 
     pub fn set_status(&mut self, text: impl Into<String>) {
@@ -596,6 +618,18 @@ impl App {
         }
     }
 
+    /// Where the cursor sits when a view is opened.
+    ///
+    /// The top, except in the Log, where the interesting line is the newest one
+    /// — and where leaving the cursor at the top would show the oldest screenful
+    /// of a 256-line buffer.
+    pub fn select_default(&mut self) {
+        self.selected = match self.view {
+            View::Log => self.log.len().saturating_sub(1),
+            _ => 0,
+        };
+    }
+
     pub fn select_next(&mut self) {
         let count = self.row_count();
         if count > 0 {
@@ -662,6 +696,23 @@ impl App {
         self.visible_items()
             .get(self.selected)
             .map(|i| (*i).clone())
+    }
+
+    /// The item an action applies to: the one being read if the reader is open,
+    /// and otherwise the one under the cursor.
+    ///
+    /// Every item action goes through this rather than through
+    /// [`selected_item`](Self::selected_item), so an action taken while reading
+    /// cannot land on a different article than the one on screen.
+    pub fn focused_item(&self) -> Option<Item> {
+        match &self.mode {
+            Mode::Reading(id) => self
+                .items
+                .iter()
+                .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == id))
+                .cloned(),
+            _ => self.selected_item(),
+        }
     }
 }
 
@@ -744,6 +795,31 @@ mod tests {
         f
     }
 
+    fn item(id: &str, title: &str) -> Item {
+        Item {
+            id: Some(rssa_core::model::ItemId::new(id)),
+            source: rssa_core::model::SourceId::new("1"),
+            domain: rssa_core::model::DomainId::new("d1"),
+            url: format!("https://example.com/{id}"),
+            guid: None,
+            fingerprint: id.into(),
+            title: title.into(),
+            summary: None,
+            content: None,
+            author: None,
+            lang: None,
+            published_at: None,
+            fetched_at: chrono::Utc::now(),
+            categories: Vec::new(),
+            topics: Vec::new(),
+            media: Vec::new(),
+            provenance: Vec::new(),
+            read: false,
+            starred: false,
+            extra: Default::default(),
+        }
+    }
+
     fn domain(id: &str, host: &str) -> Domain {
         Domain {
             id: id.into(),
@@ -815,6 +891,85 @@ mod tests {
             "a completed run must account for itself even when it stored \
              nothing: {line:?}"
         );
+    }
+
+    #[test]
+    fn the_reader_stays_on_the_article_it_opened() {
+        // The list is reloaded under the reader constantly — by `ItemsStored`
+        // from the event stream and by the 30-second refresh — and it is
+        // newest-first, so two new stories shift every row down by two. The
+        // overlay used to re-resolve the article from the cursor on each frame,
+        // which silently swapped what you were reading; `*` and `o` then
+        // starred and opened the new occupant of that row.
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "First"), item("i2", "Second")];
+        app.selected = 1;
+
+        let opened = app.selected_item().unwrap();
+        assert_eq!(opened.title, "Second");
+        app.mode = Mode::Reading("i2".into());
+
+        // Two newer stories arrive and the list is reloaded newest-first.
+        app.items = vec![
+            item("i3", "Newest"),
+            item("i4", "Newer"),
+            item("i1", "First"),
+            item("i2", "Second"),
+        ];
+
+        assert_eq!(
+            app.selected_item().map(|i| i.title),
+            Some("Newer".to_string()),
+            "the cursor really does now point at a different story"
+        );
+        assert_eq!(
+            app.focused_item().map(|i| i.title),
+            Some("Second".to_string()),
+            "but the reader, and every action taken from it, must still be on \
+             the article that was opened"
+        );
+    }
+
+    #[test]
+    fn the_log_follows_new_lines_but_holds_still_once_you_scroll_back() {
+        // The Log view drew its tail unconditionally while `row_count` reported
+        // `log.len()`, so every movement key moved a cursor that was neither
+        // shown nor used and most of the 256-line buffer was unreachable — with
+        // the help overlay advertising those keys for every view.
+        let mut app = app();
+        app.view = View::Log;
+        for i in 0..10 {
+            app.log(LogLevel::Info, format!("line {i}"));
+        }
+        assert_eq!(
+            app.selected, 9,
+            "with the cursor at the end, new lines carry it along"
+        );
+
+        // Scroll back to look at something.
+        app.select_previous();
+        app.select_previous();
+        assert_eq!(app.selected, 7);
+        app.log(LogLevel::Info, "line 10".into());
+        assert_eq!(
+            app.selected, 7,
+            "a line arriving while you are reading must not yank the view away"
+        );
+
+        // And the cursor stays on the same LINE as the buffer slides.
+        for i in 0..256 {
+            app.log(LogLevel::Info, format!("filler {i}"));
+        }
+        assert!(
+            app.selected < app.log.len(),
+            "the cursor must stay inside the buffer as the front is dropped"
+        );
+
+        // Opening the view puts you at the newest line, not the oldest.
+        app.selected = 0;
+        app.select_default();
+        assert_eq!(app.selected, app.log.len() - 1);
     }
 
     #[test]

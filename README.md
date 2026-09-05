@@ -32,13 +32,20 @@ cargo build --release && ./target/release/rssa --help
 # Run the API server daemon. It writes /etc/rssa/config.toml on first run,
 # or ~/.config/rssa/config.toml when /etc is not writable.
 rssa server
+rssa server --config ./rssa.toml --listen 0.0.0.0:8787
+rssa server --check                  # validate the config and exit
 
 # CLI API client
 rssa feed list
+rssa feed list --domain example.com --status error --filter rust
 rssa feed create http://example.com/feed -s '@hourly' -s '@daily'
+rssa feed create http://example.com/feed --now -d feed -d html
 rssa feed update http://example.com/feed -s '@hourly'
+rssa feed update http://example.com/feed --enable    # or --disable
 rssa feed remove http://example.com/feed
 rssa feed scan   http://example.com      -s '@hourly'
+rssa feed fetch  http://example.com/feed             # fetch once, now
+rssa feed runs   http://example.com/feed --limit 20  # recent run history
 
 rssa domain list
 rssa domain scan example.com -s '@hourly'
@@ -49,11 +56,15 @@ rssa item list --feed http://example.com/feed
 rssa item list --topic 'sports' --unread
 rssa item list --starred --limit 10
 rssa item show   <id>
-rssa item read   <id>        # also: unread, star, unstar
+rssa item read   <id>
+rssa item unread <id>
+rssa item star   <id>
+rssa item unstar <id>
 
 rssa topic list
 rssa topic create 'sports'
 rssa topic update 'sports' -r football -r goal
+rssa topic update 'sports' --clear   # drop every rule
 rssa topic rename 'sports' 'politics'
 rssa topic apply                     # tag already-stored items with topic rules
 rssa topic remove 'sports'
@@ -65,6 +76,9 @@ rssa plugin list
 
 # TUI API client
 rssa
+
+# Is the daemon up? Exit status only — for a container healthcheck.
+rssa health
 ```
 
 `-s` is repeatable: a feed can carry as many schedules as you like, and each

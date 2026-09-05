@@ -37,7 +37,11 @@ pub enum TopicCommand {
         regex: Vec<String>,
 
         /// Remove every rule, leaving the topic manual-only.
-        #[arg(long)]
+        ///
+        /// Refused alongside `-r`/`-e` rather than quietly winning over them:
+        /// `topic update sports --clear -r football` reads like "replace the
+        /// rules with this one" and used to discard the `-r` without a word.
+        #[arg(long, conflicts_with_all = ["rule", "regex"])]
         clear: bool,
     },
 

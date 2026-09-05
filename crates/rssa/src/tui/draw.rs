@@ -34,7 +34,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     match &app.mode {
         Mode::Help => help_overlay(frame, area),
-        Mode::Reading => read_overlay(frame, app, area),
+        Mode::Reading(_) => read_overlay(frame, app, area),
         Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
         _ => {}
     }
@@ -449,6 +449,20 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
 }
 
+/// A plugin's health as a short cell and the colour it should be drawn in.
+///
+/// The reason is not shown here — the column is ten characters wide — but a
+/// plugin that is not `ok` is coloured, which is what makes it findable on a
+/// screen of thirty. `rssa plugin list` prints the reason.
+fn health_cell(health: &rssa_core::plugin::Health) -> (&'static str, Color) {
+    use rssa_core::plugin::Health;
+    match health {
+        Health::Ok => ("ok", Color::Green),
+        Health::Degraded { .. } => ("degraded", Color::Yellow),
+        Health::Down { .. } => ("down", Color::Red),
+    }
+}
+
 fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows: Vec<Row> = app
         .plugins
@@ -465,6 +479,14 @@ fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
                         Color::DarkGray
                     },
                 )),
+                // Health belongs in the htop-shaped view above all others: a
+                // NATS exporter that cannot reach its broker is exactly what
+                // this screen is for. `PluginInfo::health` was carried all the
+                // way here from `Exporter::health()` and then not drawn.
+                {
+                    let (text, color) = health_cell(&p.health);
+                    Cell::from(text).style(Style::default().fg(color))
+                },
                 Cell::from(p.description.clone()).style(Style::default().fg(Color::Gray)),
             ])
         })
@@ -477,6 +499,7 @@ fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(14),
             Constraint::Length(8),
             Constraint::Length(4),
+            Constraint::Length(10),
             Constraint::Min(20),
         ],
     )
@@ -485,6 +508,7 @@ fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
         "NAME",
         "VERSION",
         "ON",
+        "HEALTH",
         "DESCRIPTION",
     ]))
     .block(table_block(format!(" Plugins ({}) ", app.plugins.len())))
@@ -517,13 +541,43 @@ fn log_view(frame: &mut Frame, app: &mut App, area: Rect) {
         })
         .collect();
 
-    // Show the tail: the newest lines are the interesting ones.
-    let height = area.height.saturating_sub(2) as usize;
-    let skip = lines.len().saturating_sub(height);
+    // A window around the cursor, not an unconditional tail.
+    //
+    // The tail was all this ever drew, while `row_count` reported `log.len()`
+    // — so j/k/g/G/PgUp all moved a selection that was neither shown nor used,
+    // and 250 of the 256 buffered lines were unreachable on a 24-row terminal.
+    // The help overlay advertises those keys for every view.
+    let height = (area.height.saturating_sub(2) as usize).max(1);
+    let skip = app
+        .selected
+        .saturating_sub(height - 1)
+        .min(lines.len().saturating_sub(height));
+
+    let cursor = app.selected.saturating_sub(skip);
+    let windowed: Vec<Line> = lines
+        .into_iter()
+        .skip(skip)
+        .take(height)
+        .enumerate()
+        .map(|(i, line)| {
+            if i == cursor {
+                line.style(
+                    Style::default()
+                        .bg(Color::Blue)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                line
+            }
+        })
+        .collect();
 
     frame.render_widget(
-        Paragraph::new(lines.into_iter().skip(skip).collect::<Vec<_>>())
-            .block(table_block(format!(" Log ({}) ", app.log.len()))),
+        Paragraph::new(windowed).block(table_block(format!(
+            " Log ({}/{}) ",
+            (app.selected + 1).min(app.log.len().max(1)),
+            app.log.len()
+        ))),
         area,
     );
 }
@@ -713,10 +767,20 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
 }
 
 fn read_overlay(frame: &mut Frame, app: &App, area: Rect) {
-    let Some(item) = app.selected_item() else {
+    let area = centered(area, 80, 80);
+    let Some(item) = app.focused_item() else {
+        // The item was pruned, or scrolled out of the loaded window, while it
+        // was open. Say so rather than rendering an empty box — and above all
+        // rather than quietly showing whatever article now occupies this row.
+        frame.render_widget(Clear, area);
+        frame.render_widget(
+            Paragraph::new("This item is no longer in the list.\n\nEsc to go back.")
+                .block(Block::default().borders(Borders::ALL).title(" Reader "))
+                .wrap(Wrap { trim: false }),
+            area,
+        );
         return;
     };
-    let area = centered(area, 80, 80);
     frame.render_widget(Clear, area);
 
     let mut text = vec![

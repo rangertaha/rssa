@@ -32,7 +32,7 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
             app.mode = Mode::Normal;
             Ok(false)
         }
-        Mode::Reading => reading(app, key).await,
+        Mode::Reading(_) => reading(app, key).await,
         Mode::Confirming(confirm) => confirming(app, key, confirm).await,
         Mode::Filtering => text_entry(app, key, false).await,
         Mode::Searching => text_entry(app, key, true).await,
@@ -48,11 +48,11 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
 
         KeyCode::Tab => {
             app.view = app.view.next();
-            app.selected = 0;
+            app.select_default();
         }
         KeyCode::BackTab => {
             app.view = app.view.previous();
-            app.selected = 0;
+            app.select_default();
         }
 
         KeyCode::Down | KeyCode::Char('j') => app.select_next(),
@@ -148,8 +148,13 @@ async fn enter(app: &mut App) {
                 }
             }
         }
-        View::Items if app.selected_item().is_some() => {
-            app.mode = Mode::Reading;
+        View::Items => {
+            // Pin the id now, so the reader survives the list being reloaded
+            // under it.
+            let Some(id) = app.selected_item().and_then(|i| i.id.clone()) else {
+                return;
+            };
+            app.mode = Mode::Reading(id.as_str().to_string());
             // Opening an item marks it read, as any reader would.
             mark_read(app, true).await;
         }
@@ -310,7 +315,7 @@ async fn toggle_read(app: &mut App) {
 }
 
 async fn mark_read(app: &mut App, read: bool) {
-    let Some(item) = app.selected_item() else {
+    let Some(item) = app.focused_item() else {
         return;
     };
     let Some(id) = item.id.as_ref() else { return };
@@ -327,7 +332,7 @@ async fn mark_read(app: &mut App, read: bool) {
 }
 
 async fn toggle_star(app: &mut App) {
-    let Some(item) = app.selected_item() else {
+    let Some(item) = app.focused_item() else {
         return;
     };
     let Some(id) = item.id.as_ref() else { return };
@@ -350,7 +355,7 @@ async fn toggle_star(app: &mut App) {
 
 /// Open the selected item in the user's browser.
 fn open_selected(app: &mut App) {
-    let Some(item) = app.selected_item() else {
+    let Some(item) = app.focused_item() else {
         return;
     };
     if item.url.is_empty() {

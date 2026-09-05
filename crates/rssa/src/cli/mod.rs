@@ -123,69 +123,126 @@ mod tests {
         Cli::command().debug_assert();
     }
 
-    /// Every invocation in README.md must parse. These are the documented
-    /// commands, verbatim — except that a `<id>` placeholder is filled in with
-    /// a sample id, since there is no real one to write in prose.
+    /// Every subcommand the binary offers must appear in README.md.
+    ///
+    /// The sibling test below checks the other direction — that everything the
+    /// README shows still parses — and having only that one is how eight verbs
+    /// and a dozen flags came to be undocumented. A one-directional parity
+    /// check reads exactly like a two-directional one, and CI is just as green.
+    #[test]
+    fn every_command_the_binary_offers_is_in_the_readme() {
+        let readme = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .expect("the workspace root is two levels up")
+                .join("README.md"),
+        )
+        .expect("README.md should be readable");
+
+        fn paths(cmd: &clap::Command, prefix: &str, out: &mut Vec<String>) {
+            for sub in cmd.get_subcommands() {
+                let name = sub.get_name();
+                if name == "help" {
+                    continue;
+                }
+                let path = format!("{prefix} {name}");
+                out.push(path.clone());
+                paths(sub, &path, out);
+            }
+        }
+
+        let mut all = Vec::new();
+        paths(&Cli::command(), "rssa", &mut all);
+        assert!(
+            all.len() > 10,
+            "the walk found only {} commands, so it is not walking the tree",
+            all.len()
+        );
+
+        let missing: Vec<&String> = all.iter().filter(|p| !readme.contains(*p)).collect();
+        assert!(
+            missing.is_empty(),
+            "these commands work and are not in README.md: {missing:#?}\n\n\
+             A command nobody can find is a command that does not exist. Add it \
+             to the `## Use` block."
+        );
+    }
+
+    /// Every `rssa …` line in README.md must parse.
+    ///
+    /// Read out of the README rather than copied into a list here. A copied
+    /// list drifts from the document it claims to check, and this one had: it
+    /// held commands the README no longer showed and missed lines it did.
     #[test]
     fn every_readme_invocation_parses() {
-        let documented: &[&[&str]] = &[
-            &["rssa", "server"],
-            &["rssa", "feed", "list"],
-            &[
-                "rssa",
-                "feed",
-                "create",
-                "http://example.com/feed",
-                "-s",
-                "@hourly",
-                "-s",
-                "@daily",
-            ],
-            &[
-                "rssa",
-                "feed",
-                "update",
-                "http://example.com/feed",
-                "-s",
-                "@hourly",
-            ],
-            &["rssa", "feed", "remove", "http://example.com/rsss"],
-            &[
-                "rssa",
-                "feed",
-                "scan",
-                "http://example.com",
-                "-s",
-                "@hourly",
-            ],
-            &["rssa", "domain", "list"],
-            &["rssa", "domain", "scan", "example.com", "-s", "@hourly"],
-            &["rssa", "domain", "remove", "example.com"],
-            &["rssa", "item", "list"],
-            &["rssa", "item", "list", "--feed", "http://example.com/feed"],
-            &["rssa", "item", "list", "--topic", "sports", "--unread"],
-            &["rssa", "item", "list", "--starred", "--limit", "10"],
-            &["rssa", "item", "show", "item:abc"],
-            &["rssa", "item", "read", "item:abc"],
-            &["rssa", "item", "unread", "item:abc"],
-            &["rssa", "item", "star", "item:abc"],
-            &["rssa", "item", "unstar", "item:abc"],
-            &["rssa", "topic", "list"],
-            &["rssa", "topic", "create", "sports"],
-            &["rssa", "topic", "update", "sports"],
-            &["rssa", "topic", "rename", "sports", "politics"],
-            &["rssa", "topic", "remove", "sports"],
-            &["rssa", "topic", "apply"],
-            &["rssa", "topic", "apply", "sports", "politics"],
-            &["rssa", "search", "btc news"],
-            &["rssa", "search", "btc", "--topic", "sports politics"],
-            &["rssa", "health"],
-        ];
-
-        for argv in documented {
-            Cli::try_parse_from(*argv)
-                .unwrap_or_else(|e| panic!("README command {argv:?} does not parse:\n{e}"));
+        for argv in readme_invocations() {
+            let args: Vec<&str> = argv.iter().map(String::as_str).collect();
+            Cli::try_parse_from(&args)
+                .unwrap_or_else(|e| panic!("README command {args:?} does not parse:\n{e}"));
         }
+    }
+
+    /// Every `rssa …` command line in the README, split into argv.
+    ///
+    /// `<id>` stands in for a real record id in prose, so it is replaced with
+    /// one. Single quotes are honoured, because the README uses them for
+    /// arguments with spaces, and a `#` starts a trailing comment.
+    fn readme_invocations() -> Vec<Vec<String>> {
+        let readme = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .expect("the workspace root is two levels up")
+                .join("README.md"),
+        )
+        .expect("README.md should be readable");
+
+        let mut out = Vec::new();
+        for line in readme.lines() {
+            let line = line.trim();
+            if !line.starts_with("rssa ") && line != "rssa" {
+                continue;
+            }
+            // Drop a trailing comment, but not a `#` inside quotes.
+            let mut argv: Vec<String> = Vec::new();
+            let mut current = String::new();
+            let mut quoted = false;
+            let mut started = false;
+            for c in line.chars() {
+                match c {
+                    '\'' => quoted = !quoted,
+                    '#' if !quoted => break,
+                    c if c.is_whitespace() && !quoted => {
+                        if started {
+                            argv.push(std::mem::take(&mut current));
+                            started = false;
+                        }
+                    }
+                    c => {
+                        current.push(c);
+                        started = true;
+                    }
+                }
+            }
+            if started {
+                argv.push(current);
+            }
+
+            out.push(
+                argv.into_iter()
+                    .map(|a| a.replace("<id>", "item:abc"))
+                    .collect(),
+            );
+        }
+
+        assert!(
+            out.len() > 20,
+            "found only {} invocations in the README, so the reader is broken \
+             and this test would pass against anything",
+            out.len()
+        );
+        out
     }
 
     #[test]
