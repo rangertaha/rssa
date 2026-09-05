@@ -683,3 +683,69 @@ async fn a_backed_off_feed_is_not_fetched_on_schedule() {
         hits_after - hits_before
     );
 }
+
+#[tokio::test]
+async fn the_retention_sweep_actually_runs() {
+    // This asserts the WIRING, not the sweep.
+    //
+    // `retention::run` was written, unit-tested and documented, and
+    // `Engine::start` never spawned it — the module's only reference in the
+    // whole workspace was its `pub mod` line. Its unit tests called `sweep()`
+    // directly, so they passed while the feature did nothing in production and
+    // the `run` table grew forever.
+    //
+    // A test that calls the function cannot see that. Only one that starts a
+    // real engine and waits for the timer can.
+    let h = Harness::with_config(|c| {
+        c.retention.items = std::time::Duration::from_secs(60);
+        c.retention.runs = std::time::Duration::from_secs(60);
+        c.retention.interval = std::time::Duration::from_secs(1);
+    })
+    .await;
+
+    let domain = h.store.domains().ensure("example.com").await.unwrap();
+    let source = h
+        .store
+        .sources()
+        .create(
+            &domain,
+            &url::Url::parse("https://example.com/old.xml").unwrap(),
+            vec!["feed".into()],
+            vec![],
+            None,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+
+    // An item well outside the retention window.
+    let stale = rssa_core::model::Item {
+        id: None,
+        source: source.id.clone(),
+        domain: domain.id.clone(),
+        url: "https://example.com/ancient".into(),
+        guid: None,
+        fingerprint: "fp-ancient".into(),
+        title: "Ancient".into(),
+        summary: None,
+        content: None,
+        author: None,
+        lang: None,
+        published_at: None,
+        fetched_at: chrono::Utc::now() - chrono::Duration::days(30),
+        categories: vec![],
+        topics: vec![],
+        media: vec![],
+        provenance: vec![],
+        read: false,
+        starred: false,
+        extra: Default::default(),
+    };
+    let id = h.store.items().insert(&stale).await.unwrap().unwrap();
+    assert!(h.store.items().get(&id).await.unwrap().is_some());
+
+    eventually("the retention lane to sweep the aged item", || async {
+        h.store.items().get(&id).await.unwrap().is_none()
+    })
+    .await;
+}

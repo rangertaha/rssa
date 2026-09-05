@@ -96,6 +96,15 @@ pub struct Harness {
 
 impl Harness {
     pub async fn start() -> Harness {
+        Harness::with_config(|_| {}).await
+    }
+
+    /// Start with the default test config, adjusted by `tweak`.
+    ///
+    /// For behaviour that only appears under a non-default setting — a short
+    /// retention window, a different pipeline — where asserting it any other
+    /// way would mean testing a function instead of the running system.
+    pub async fn with_config(tweak: impl FnOnce(&mut Config)) -> Harness {
         let origin = Origin::start().await;
 
         let mut config = Config::default();
@@ -106,6 +115,7 @@ impl Harness {
         config.scheduler.jitter = Duration::ZERO;
         config.scheduler.max_concurrent = 4;
         config.scheduler.catch_up_on_start = false;
+        tweak(&mut config);
         config.validate().expect("the test config must be valid");
 
         let data_dir = std::env::temp_dir();

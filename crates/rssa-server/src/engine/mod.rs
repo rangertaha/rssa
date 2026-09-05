@@ -187,6 +187,12 @@ impl Engine {
             jobs: channels.jobs.clone(),
         };
 
+        tasks.spawn(retention::run(
+            store.clone(),
+            config.retention.clone(),
+            cancel.clone(),
+        ));
+
         tasks.spawn(metrics_lane(
             engine.clone(),
             channels.events.clone(),
