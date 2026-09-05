@@ -3,7 +3,7 @@
 //! The layout is htop's: meters at the top, a dense table in the middle, an
 //! F-key footer at the bottom.
 
-use super::app::{App, Confirm, LogLevel, Mode, View};
+use super::app::{App, Confirm, ItemsSource, LogLevel, Mode, View};
 use crate::cli::format::{ago, status_label, truncate, until};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -346,7 +346,7 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
 
     if items.is_empty() {
         frame.render_widget(
-            Paragraph::new("No items yet.")
+            Paragraph::new(items_empty_reason(app))
                 .alignment(Alignment::Center)
                 .block(table_block(" Items ".into()))
                 .style(Style::default().fg(Color::DarkGray)),
@@ -601,6 +601,27 @@ fn header_row<const N: usize>(labels: [&str; N]) -> Row<'static> {
             .bg(Color::Green)
             .add_modifier(Modifier::BOLD),
     )
+}
+
+/// Why the Items list is empty, which is not always "there are no items".
+///
+/// It used to say "No items yet." whichever it was. A search with no hits
+/// leaves the list empty and pinned — neither the 30-second resync nor
+/// `ItemsStored` reloads it while a search is showing — and the "0 results"
+/// status expires after five seconds. What was left on screen told a user with
+/// thousands of stored items that the database was empty, with no hint that a
+/// search was still in force or that Esc would clear it.
+fn items_empty_reason(app: &App) -> String {
+    match &app.items_showing {
+        ItemsSource::Search(q) => format!("No items match \"{q}\". Esc to clear the search."),
+        ItemsSource::Recent if !app.filter.is_empty() => {
+            format!(
+                "No items match \"{}\". Esc to clear the filter.",
+                app.filter
+            )
+        }
+        ItemsSource::Recent => "No items yet.".to_string(),
+    }
 }
 
 fn status_style(status: SourceStatus) -> (&'static str, Color) {

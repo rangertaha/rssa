@@ -62,7 +62,12 @@ pub async fn run(
                     abandon_open_runs(&store, &mut open, n).await;
                     continue;
                 }
-                Err(RecvError::Closed) => break,
+                // The bus is gone; nothing else is coming for the runs we
+                // still hold. Closing them is the same decision as on a lag.
+                Err(RecvError::Closed) => {
+                    abandon_open_runs(&store, &mut open, 0).await;
+                    break;
+                }
             },
             // Not the engine's cancel token: this task must OUTLIVE the lanes
             // it records for. `lanes_done` is cancelled once they have all
@@ -74,6 +79,17 @@ pub async fn run(
             // silent for seconds while a run is still coming.
             _ = lanes_done.cancelled() => {
                 drain_remaining(&mut stream, &store, &backoff, &mut open).await;
+                // The drain has a five-second budget, and a busy daemon can
+                // exhaust it with completions still arriving — a few hundred
+                // in-flight fetches at two store round-trips each is more than
+                // five seconds against a file-backed store. Whatever is left in
+                // the map at that point never gets a `RunFinished`, and dropping
+                // it here leaves exactly the `status = running, finished_at =
+                // NONE` rows that this lane's whole ordering exists to prevent.
+                //
+                // So the map is emptied deliberately rather than by falling out
+                // of scope. Every exit from this task closes what it holds.
+                abandon_open_runs(&store, &mut open, 0).await;
                 break;
             }
         };
@@ -195,6 +211,9 @@ async fn drain_remaining(
 /// leaves the row alone, but still updates the SOURCE, so the feed's own health
 /// is unaffected by any of this.
 async fn abandon_open_runs(store: &Store, open: &mut HashMap<Uuid, String>, missed: u64) {
+    if open.is_empty() {
+        return;
+    }
     for (_, record) in open.drain() {
         if let Err(e) = store
             .runs()
@@ -203,9 +222,11 @@ async fn abandon_open_runs(store: &Store, open: &mut HashMap<Uuid, String>, miss
                 RunStatus::Skipped,
                 0,
                 0,
-                Some(format!(
-                    "the bookkeeper missed {missed} event(s) and lost this run's outcome"
-                )),
+                Some(if missed > 0 {
+                    format!("the bookkeeper missed {missed} event(s) and lost this run's outcome")
+                } else {
+                    "the daemon stopped before this run's outcome arrived".to_string()
+                }),
             )
             .await
         {

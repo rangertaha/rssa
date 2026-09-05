@@ -222,15 +222,26 @@ impl Planner {
             // UNJITTERED time, so the jitter stays an offset instead of being
             // added to the interval again on every hop.
             //
-            // `now - jitter` is the floor rather than `now`: the two differ by
-            // exactly the jitter at a punctual tick, so comparing against `now`
-            // itself always won and reintroduced the compounding it was written
-            // to avoid. Against `now - jitter` a punctual tick keeps the planned
-            // base, and a daemon that stalled for hours still skips every
-            // occurrence it missed — in one step, not one loop iteration each.
+            // Anchoring is a two-step decision, and writing it as
+            // `entry.base.max(now - jitter)` did not work: an entry only
+            // reaches here when `entry.at <= now`, and `entry.at` is
+            // `base + jitter`, so `base <= now - jitter` for every entry that
+            // gets this far. The `max` could only ever tie, never win, and
+            // every reschedule silently anchored on the wake time. A tick that
+            // woke 400ms late — normal, since the previous batch's store reads
+            // and writes run first — baked that 400ms into `@every` for good,
+            // which is minutes of drift a day, growing without bound.
+            //
+            // So: anchor on the base, and only if that lands in the past — a
+            // daemon that actually stalled — skip the missed occurrences in one
+            // step.
             let jitter = self.jitter_of(&entry.source);
-            let after = entry.base.max(now - jitter);
-            if let Some((at, base)) = self.next_fire(&entry.source, schedule, after) {
+            let planned = self.next_fire(&entry.source, schedule, entry.base);
+            let next = match planned {
+                Some((at, _)) if at <= now => self.next_fire(&entry.source, schedule, now - jitter),
+                other => other,
+            };
+            if let Some((at, base)) = next {
                 self.heap.push(Reverse(Entry {
                     at,
                     base,
@@ -739,6 +750,67 @@ mod tests {
             (fires[0] - start).num_seconds(),
             60 + jitter_for("s1", std::time::Duration::from_secs(30)).as_secs() as i64,
             "the first fire is the schedule's own time plus this source's jitter"
+        );
+    }
+
+    #[test]
+    fn a_late_tick_does_not_push_an_every_schedule_out() {
+        // Ticks are late as a matter of course: the loop reads and writes the
+        // store for the previous batch before it looks at the clock again. If
+        // that lateness is folded into the next base, an `@every 1m` feed loses
+        // it every single fire — a couple of seconds a tick is roughly an hour
+        // a day, growing without bound, against a `docs/scheduler.md` that
+        // promises rescheduling does not drift.
+        //
+        // Every timing test here fired exactly on `next_run_of`, which is the
+        // one case where anchoring on the base and anchoring on the wake time
+        // agree.
+        let mut p = planner();
+        let id = SourceId::new("s1");
+        let start = at("2026-09-04T10:00:00Z");
+        p.upsert(&source("s1", &["@every 1m"]), start);
+
+        let first = p.next_run_of(&id).unwrap();
+        assert_eq!(first, at("2026-09-04T10:01:00Z"));
+
+        // Woken 400ms late, four times running.
+        let mut clock = first;
+        for _ in 0..4 {
+            clock += chrono::Duration::milliseconds(400);
+            p.take_due(clock);
+            clock = p.next_run_of(&id).expect("re-armed");
+        }
+
+        assert_eq!(
+            clock,
+            at("2026-09-04T10:05:00Z"),
+            "four minutes after the first fire, to the second — the lateness of \
+             each tick must not accumulate"
+        );
+    }
+
+    #[test]
+    fn a_stalled_daemon_skips_what_it_missed_rather_than_firing_a_burst() {
+        // The other half of the same decision. Anchoring on the base is right
+        // for a tick that is merely late; for one that is hours late it would
+        // hand back a fire time still in the past, and the source would be
+        // dispatched once per missed minute.
+        let mut p = planner();
+        let id = SourceId::new("s1");
+        p.upsert(&source("s1", &["@every 1m"]), at("2026-09-04T10:00:00Z"));
+
+        let resumed = at("2026-09-04T13:00:00Z");
+        p.take_due(resumed);
+
+        let next = p.next_run_of(&id).expect("re-armed");
+        assert!(
+            next > resumed,
+            "the next fire must be in the future, not one of the ~180 the \
+             daemon slept through: {next}"
+        );
+        assert!(
+            next <= resumed + chrono::Duration::minutes(1),
+            "and it must be the very next one: {next}"
         );
     }
 

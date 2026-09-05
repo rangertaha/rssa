@@ -265,10 +265,28 @@ fn truncate_chars(s: &str, max: usize) -> String {
         return s.to_string();
     }
     let truncated: String = s.chars().take(max).collect();
-    // Prefer to cut at a word boundary rather than mid-word.
+
+    // Prefer to cut at a word boundary — but only if that does not throw away
+    // most of what we kept.
+    //
+    // `rfind` returns a BYTE offset and `max` is a CHARACTER count, and the
+    // guard used to compare them directly. On ASCII they agree; on anything
+    // else they do not. A Japanese summary at the default 2000-character cap is
+    // about 6000 bytes, so an English term sitting at character 400 — byte 1200
+    // — satisfied `1200 > 1000` and the summary was cut there: four hundred
+    // characters kept out of two thousand, silently, with the guard that exists
+    // to prevent exactly that vote in favour. The test for this was ASCII-only,
+    // where the bug cannot appear.
     match truncated.rfind(' ') {
-        Some(i) if i > max / 2 => format!("{}…", &truncated[..i]),
-        _ => format!("{truncated}…"),
+        Some(byte) => {
+            let chars_kept = truncated[..byte].chars().count();
+            if chars_kept > max / 2 {
+                format!("{}…", &truncated[..byte])
+            } else {
+                format!("{truncated}…")
+            }
+        }
+        None => format!("{truncated}…"),
     }
 }
 
@@ -427,6 +445,42 @@ mod tests {
             content.chars().count()
         );
         assert!(content.starts_with("The first two sentences"));
+    }
+
+    #[test]
+    fn a_word_boundary_cut_does_not_throw_away_most_of_a_non_latin_summary() {
+        // The guard is "cut at a space, unless that discards more than half of
+        // what we kept". It compared a BYTE offset from `rfind` against a
+        // CHARACTER count, which agree only on ASCII — so on Japanese, where a
+        // character is three bytes, an English term a fifth of the way in
+        // looked like it was past the halfway mark and the summary was cut
+        // there. Four hundred characters kept out of two thousand, silently,
+        // by the code written to prevent exactly that.
+        // The space sits at character 200 of a 700-character cap: a fifth of
+        // the way in by characters, but past the halfway mark by BYTES, which
+        // is the whole bug. The correct guard declines to cut there; the buggy
+        // one cuts and keeps 208 characters out of 700.
+        let head: String = "あ".repeat(200);
+        let tail: String = "い".repeat(500);
+        let text = format!("{head} Reuters {tail}");
+
+        let out = truncate_chars(&text, 700);
+        let kept = out.chars().count();
+        assert!(
+            kept > 350,
+            "the cut must keep most of what fits, not a fifth of it: kept {kept} \
+             characters of 700"
+        );
+
+        // And it still prefers a word boundary when one is genuinely late
+        // enough — the behaviour the guard exists to allow.
+        let ascii = format!("{} and then some more words", "x".repeat(500));
+        let out = truncate_chars(&ascii, 520);
+        assert!(out.ends_with("more…"), "cut at the last space: {out}");
+        assert!(
+            !out.contains("words"),
+            "and everything past the cut is gone: {out}"
+        );
     }
 
     #[test]

@@ -9,7 +9,7 @@ use rssa_core::bus::{Event, Metrics};
 use rssa_core::model::{Domain, Item, Run, Topic, TopicRule};
 use rssa_core::plugin::{Health, PluginKind};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
 
 /// Where the daemon is, in the order the CLI resolves it: `--server`, then
@@ -504,21 +504,43 @@ impl Client {
 
         // Minimal SSE framing: accumulate bytes, split on the blank line that
         // terminates an event, and decode the `data:` payload.
-        let mut buffer = Vec::new();
-        let stream = response.bytes_stream().flat_map(move |chunk| {
-            let mut events = Vec::new();
-            if let Ok(bytes) = chunk {
-                buffer.extend_from_slice(&bytes);
-                while let Some(pos) = find_separator(&buffer) {
-                    let frame = buffer.drain(..pos.0 + pos.1).collect::<Vec<u8>>();
-                    let frame = &frame[..frame.len() - pos.1];
-                    if let Some(event) = parse_sse_frame(frame) {
-                        events.push(event);
+        //
+        // **A transport error ENDS the stream.** It used to be discarded — `if
+        // let Ok(bytes) = chunk` inside a `flat_map` — which is wrong twice
+        // over. The stream then never returned `None`, so the caller could not
+        // tell a dead connection from a quiet one and never reconnected; and
+        // once a read timeout fires, reqwest returns that same error on **every
+        // subsequent poll** (its timer is spent and is never reset on the error
+        // path), so `flat_map` yielded an empty inner stream, immediately polled
+        // the outer one again, got the error again, and span inside a single
+        // `poll_next` — a pegged core, and because this arm is `biased` ahead of
+        // the frame timer, a TUI stuck on its last painted frame for the rest of
+        // the session. Quietly hanging was better than that.
+        //
+        // Ending on the first error is what the reconnect above is for.
+        let stream = futures::stream::unfold(
+            (response.bytes_stream(), Vec::new(), VecDeque::new()),
+            move |(mut body, mut buffer, mut ready): (_, Vec<u8>, VecDeque<Event>)| async move {
+                loop {
+                    if let Some(event) = ready.pop_front() {
+                        return Some((event, (body, buffer, ready)));
+                    }
+                    match body.next().await {
+                        Some(Ok(bytes)) => {
+                            buffer.extend_from_slice(&bytes);
+                            while let Some((at, len)) = find_separator(&buffer) {
+                                let frame: Vec<u8> = buffer.drain(..at + len).collect();
+                                if let Some(event) = parse_sse_frame(&frame[..at]) {
+                                    ready.push_back(event);
+                                }
+                            }
+                        }
+                        // The connection is done, however it ended.
+                        Some(Err(_)) | None => return None,
                     }
                 }
-            }
-            futures::stream::iter(events)
-        });
+            },
+        );
 
         Ok(Box::pin(stream))
     }

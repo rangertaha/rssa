@@ -360,11 +360,18 @@ impl<'a> Items<'a> {
         let mut removed = 0u64;
 
         loop {
+            // `source` comes back with the id so the per-feed counter can be
+            // brought down with the rows. `item_count` only ever went up:
+            // `record_success` adds to it and nothing subtracted, so on a feed
+            // with a 30-day retention window the ITEMS column in `rssa feed
+            // list` and in the TUI drifted upwards for ever, and the per-domain
+            // totals — which sum it — ended up larger than the real item count
+            // the header meter shows.
             let mut res = self
                 .store
                 .db()
                 .query(
-                    "SELECT VALUE id FROM item
+                    "SELECT id, source FROM item
                      WHERE fetched_at < $cutoff AND starred = false
                      LIMIT $limit",
                 )
@@ -373,15 +380,34 @@ impl<'a> Items<'a> {
                 .await
                 .map_err(|e| db_err("finding items to prune", e))?;
 
-            let ids: Vec<RecordId> = res
+            #[derive(SurrealValue)]
+            struct Doomed {
+                id: RecordId,
+                source: RecordId,
+            }
+
+            let doomed: Vec<Doomed> = res
                 .take(0)
                 .map_err(|e| db_err("finding items to prune", e))?;
 
-            if ids.is_empty() {
+            if doomed.is_empty() {
                 break;
             }
 
-            let found = ids.len();
+            let found = doomed.len();
+            // Keyed by the record's string form: `RecordId` has interior
+            // mutability and is not a sound map key.
+            let mut per_source: std::collections::HashMap<String, (RecordId, i64)> =
+                std::collections::HashMap::new();
+            let mut ids = Vec::with_capacity(found);
+            for row in doomed {
+                per_source
+                    .entry(crate::dto::key_of(&row.source))
+                    .or_insert((row.source, 0))
+                    .1 += 1;
+                ids.push(row.id);
+            }
+
             self.store
                 .db()
                 .query("DELETE item WHERE id IN $ids")
@@ -390,6 +416,25 @@ impl<'a> Items<'a> {
                 .map_err(|e| db_err("pruning items", e))?
                 .check()
                 .map_err(|e| db_err("pruning items", e))?;
+
+            // Clamped at zero: the counter is a cache of a count, and a cache
+            // that has drifted must not go negative when it is corrected.
+            for (_, (source, n)) in per_source {
+                if let Err(e) = self
+                    .store
+                    .db()
+                    .query(
+                        "UPDATE $source SET item_count =
+                             IF item_count > $n THEN item_count - $n ELSE 0 END",
+                    )
+                    .bind(("source", source))
+                    .bind(("n", n))
+                    .await
+                    .and_then(|r| r.check().map(|_| ()))
+                {
+                    tracing::warn!("could not adjust a feed's item count after pruning: {e}");
+                }
+            }
 
             removed += found as u64;
 

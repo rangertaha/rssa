@@ -103,18 +103,17 @@ pub async fn delete(
 ) -> ApiResult<Json<serde_json::Value>> {
     let domain = resolve(&state, &id).await?;
 
-    let sources = state
-        .engine
-        .store
-        .sources()
-        .list_by_domain(&domain.id)
-        .await?;
-
     // One transaction for the whole site. A loop of individual deletes could
     // fail on the eleventh feed of twenty, having already destroyed the first
     // ten and everything they ever produced, and return an error that reads
     // like nothing happened.
-    state
+    //
+    // The ids come back FROM the transaction rather than from a list read
+    // beforehand: a feed created under this domain in between — by another
+    // client, or by discovery — is deleted by the cascade, and a stale snapshot
+    // would leave the scheduler firing at a row that no longer exists and the
+    // TUI showing it.
+    let removed = state
         .engine
         .store
         .domains()
@@ -124,19 +123,20 @@ pub async fn delete(
     // Only after the database has committed. Telling the scheduler and the
     // clients about a delete that then failed would be worse than telling them
     // late.
-    for source in &sources {
+    for source in &removed {
         state
             .engine
-            .notify(SchedulerCmd::Remove(source.id.clone()))
+            .notify(SchedulerCmd::Remove(source.clone()))
             .await;
         // The TUI drops a row on this event and on nothing else; without it a
         // deleted feed stays on screen as live until the 30-second resync, and
         // acting on that row returns 404.
         state.engine.events.publish(Event::SourceRemoved {
-            source: source.id.clone(),
+            source: source.clone(),
             at: chrono::Utc::now(),
         });
     }
+    let sources = removed;
 
     Ok(Json(
         serde_json::json!({ "deleted": true, "sources": sources.len() }),

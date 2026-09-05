@@ -1567,3 +1567,33 @@ async fn a_feed_cannot_be_parented_to_something_that_does_not_exist() {
         "the error must name what could not be found: {message}"
     );
 }
+
+#[tokio::test]
+async fn the_event_stream_ends_when_the_server_goes_away() {
+    // The client used to discard transport errors from the body, so the stream
+    // never returned `None`: a dead connection was indistinguishable from a
+    // quiet one and nothing ever reconnected. Worse, once a read timeout fires
+    // reqwest returns the same error on every poll, so discarding it span at
+    // 100% CPU inside one `poll_next`.
+    //
+    // Ending the stream is what lets the TUI notice and reopen it.
+    use futures::StreamExt;
+    use std::time::Duration;
+
+    let h = harness::Harness::start().await;
+    let mut events = h.client.events().await.expect("the stream opens");
+
+    // Stop the server under it.
+    h.shutdown();
+
+    let ended = tokio::time::timeout(Duration::from_secs(20), async {
+        while events.next().await.is_some() {}
+    })
+    .await;
+
+    assert!(
+        ended.is_ok(),
+        "the stream must end when the connection does, rather than hanging or \
+         spinning: the reconnect depends on seeing `None`"
+    );
+}

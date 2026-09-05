@@ -3,9 +3,9 @@
 use crate::dto::{table, DomainRow};
 use crate::repo::{atomic, db_err};
 use crate::Store;
-use rssa_core::model::{Domain, DomainId};
+use rssa_core::model::{Domain, DomainId, SourceId};
 use rssa_core::{Error, Result};
-use surrealdb::types::Datetime;
+use surrealdb::types::{Datetime, RecordId};
 use url::Url;
 
 /// The key a `domain` record is identified by, derived from a URL.
@@ -174,8 +174,14 @@ impl<'a> Domains<'a> {
     /// rather than deleted, exactly as in [`Sources::delete`].
     ///
     /// [`Sources::delete`]: crate::repo::Sources::delete
-    pub async fn delete_cascade(&self, id: &DomainId) -> Result<()> {
-        self.store
+    /// Returns the sources it removed, so the caller can tell the scheduler and
+    /// the clients about exactly those — a list taken before the transaction
+    /// would miss a feed created under the domain in between, which the cascade
+    /// deletes and nobody is then told about, leaving the scheduler firing at a
+    /// row that no longer exists.
+    pub async fn delete_cascade(&self, id: &DomainId) -> Result<Vec<SourceId>> {
+        let mut res = self
+            .store
             .db()
             .query(atomic(
                 "LET $doomed = (SELECT VALUE id FROM source
@@ -184,7 +190,8 @@ impl<'a> Domains<'a> {
                  DELETE run  WHERE source IN $doomed;
                  UPDATE source SET parent = NONE WHERE parent IN $doomed;
                  DELETE source WHERE domain = type::record($tb, $id);
-                 DELETE type::record($tb, $id);",
+                 DELETE type::record($tb, $id);
+                 RETURN $doomed;",
             ))
             .bind(("tb", table::DOMAIN))
             .bind(("id", id.0.clone()))
@@ -192,7 +199,20 @@ impl<'a> Domains<'a> {
             .map_err(|e| db_err("deleting a domain and its feeds", e))?
             .check()
             .map_err(|e| db_err("deleting a domain and its feeds", e))?;
-        Ok(())
+
+        // The `RETURN` is the last statement of the body, and `atomic` appends
+        // `COMMIT;` after it — both `BEGIN` and `COMMIT` occupy a slot in the
+        // response — so the ids are two from the end. `delete_cascade_returns_
+        // what_it_deleted` in the store tests pins this; if the body gains a
+        // statement after the `RETURN`, that test is what will say so.
+        let ids_at = res.num_statements().saturating_sub(2);
+        let doomed: Vec<RecordId> = res
+            .take(ids_at)
+            .map_err(|e| db_err("deleting a domain and its feeds", e))?;
+        Ok(doomed
+            .into_iter()
+            .map(|id| SourceId::new(crate::dto::key_of(&id)))
+            .collect())
     }
 
     pub async fn delete(&self, id: &DomainId) -> Result<()> {

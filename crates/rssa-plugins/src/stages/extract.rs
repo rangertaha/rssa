@@ -257,7 +257,30 @@ impl Stage for Extract {
             match response.and_then(|r| self.extract(&r.text())) {
                 Some(body) => {
                     consecutive_failures = 0;
-                    batch.items[index].content = Some(body);
+                    // Only if it is actually better than what the feed gave us.
+                    //
+                    // The acceptance floor for a container is
+                    // `min_content_chars.min(200)`, so a page behind a consent
+                    // or paywall interstitial whose `<main>` reads "Subscribe
+                    // to continue reading…" clears it — and the body was then
+                    // replaced unconditionally. A feed shipping 590 characters
+                    // of real article (just under the 600 that triggers a
+                    // fetch) lost them for a 210-character notice, permanently:
+                    // `dedupe` recognises the item on every later poll, so
+                    // `extract` never runs on it again.
+                    let have = batch.items[index]
+                        .content
+                        .as_deref()
+                        .map(|c| c.chars().count())
+                        .unwrap_or(0);
+                    if body.chars().count() > have {
+                        batch.items[index].content = Some(body);
+                    } else {
+                        tracing::debug!(
+                            url = %batch.items[index].url,
+                            "keeping the feed's body; the article page yielded less"
+                        );
+                    }
                 }
                 // A body we could not get is a poorer item, not a failed run.
                 None => consecutive_failures += 1,

@@ -299,6 +299,58 @@ fn error_rate(sources: &[rssa_core::model::Source]) -> f64 {
     bad as f64 / sources.len() as f64
 }
 
+/// The stage chain has an order, and it is not a preference.
+///
+/// `pipeline.stages` is a list a user writes, and until this existed the only
+/// check was that every name in it was a registered stage. Two orders that pass
+/// that check are catastrophic:
+///
+/// - **No `fingerprint` at all.** Merge leaves `fingerprint` empty for the stage
+///   to fill in, and the column is `ASSERT $value != ""` behind a UNIQUE index.
+///   Every item then fails to store — and `insert` reports a unique violation as
+///   "already had it", because that is the expected outcome on every poll of an
+///   unchanged feed. So the daemon starts clean, every run reports nothing new,
+///   and the database stays empty for ever, silently.
+/// - **`dedupe` before `fingerprint`.** `dedupe` asks the store which of a
+///   batch's fingerprints it already has, and they are all empty, so it matches
+///   nothing and becomes a no-op. Every already-stored item then pays for every
+///   later stage on every poll — with `extract` in the chain that is one
+///   outbound article fetch per duplicate per poll, which is the exact cost
+///   `docs/pipeline.md` says the ordering exists to avoid.
+///
+/// Refused at startup, where a misconfiguration is a message rather than a
+/// month of missing items.
+fn validate_stage_order(stages: &[String]) -> Result<()> {
+    let position = |name: &str| stages.iter().position(|s| s == name);
+
+    let Some(fingerprint) = position(rssa_plugins::stages::fingerprint::NAME) else {
+        return Err(Error::config(format!(
+            "pipeline.stages must include `{}`. Without it items have no \
+             identity: nothing can be stored and every run reports nothing new.",
+            rssa_plugins::stages::fingerprint::NAME
+        )));
+    };
+
+    for after in [
+        rssa_plugins::stages::dedupe::NAME,
+        rssa_plugins::stages::extract::NAME,
+    ] {
+        if let Some(at) = position(after) {
+            if at < fingerprint {
+                return Err(Error::config(format!(
+                    "pipeline.stages puts `{after}` before `{}`, which cannot work: \
+                     `{after}` reads the identity `{}` computes. Order them the \
+                     other way round.",
+                    rssa_plugins::stages::fingerprint::NAME,
+                    rssa_plugins::stages::fingerprint::NAME
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
 /// Reject unknown plugin names at startup rather than at the first fetch.
 fn validate_plugin_names(config: &Config, registry: &Registry) -> Result<()> {
     for name in &config.pipeline.stages {
@@ -311,6 +363,8 @@ fn validate_plugin_names(config: &Config, registry: &Registry) -> Result<()> {
             )));
         }
     }
+    validate_stage_order(&config.pipeline.stages)?;
+
     for (name, _) in config.enabled_downloaders() {
         if !registry.has_downloader(name) {
             return Err(Error::config(format!(
@@ -390,5 +444,68 @@ async fn metrics_lane(engine: Engine, events: EventBus, cancel: CancellationToke
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod stage_order_tests {
+    use super::validate_stage_order;
+
+    fn stages(names: &[&str]) -> Vec<String> {
+        names.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn the_default_order_is_accepted() {
+        let default = rssa_core::config::Config::default().pipeline.stages;
+        validate_stage_order(&default).expect("the shipped default must be valid");
+    }
+
+    #[test]
+    fn a_chain_without_fingerprint_is_refused() {
+        // The worst configuration this codebase accepts: every name resolves,
+        // the daemon starts clean, and nothing is ever stored again. Items
+        // reach the store with an empty fingerprint, the column asserts against
+        // that behind a UNIQUE index, and `insert` reports a unique violation as
+        // "already had it" — which is the right answer on every poll of an
+        // unchanged feed and the wrong one here. Every run then logs nothing new
+        // and the database stays empty, silently, for as long as it runs.
+        let err = validate_stage_order(&stages(&["normalize", "dedupe", "language"]))
+            .expect_err("a chain with no identity stage cannot work");
+        assert!(err.to_string().contains("fingerprint"), "{err}");
+    }
+
+    #[test]
+    fn dedupe_before_fingerprint_is_refused() {
+        // `dedupe` asks the store which of the batch's fingerprints it already
+        // has. Before `fingerprint` runs they are all empty, so it matches
+        // nothing and silently becomes a no-op — and every already-stored item
+        // then pays for every later stage on every poll.
+        let err = validate_stage_order(&stages(&["normalize", "dedupe", "fingerprint"]))
+            .expect_err("dedupe cannot precede the stage it reads");
+        assert!(err.to_string().contains("dedupe"), "{err}");
+    }
+
+    #[test]
+    fn extract_before_fingerprint_is_refused() {
+        let err = validate_stage_order(&stages(&["extract", "normalize", "fingerprint"]))
+            .expect_err("extract cannot precede fingerprint");
+        assert!(err.to_string().contains("extract"), "{err}");
+    }
+
+    #[test]
+    fn an_order_that_works_is_left_alone() {
+        // Stages the chain does not name are simply absent, and a chain may
+        // legitimately omit the optional ones.
+        validate_stage_order(&stages(&["normalize", "fingerprint"])).unwrap();
+        validate_stage_order(&stages(&[
+            "normalize",
+            "fingerprint",
+            "dedupe",
+            "extract",
+            "language",
+            "topics",
+        ]))
+        .unwrap();
     }
 }

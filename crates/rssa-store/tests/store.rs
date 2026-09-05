@@ -702,6 +702,82 @@ async fn a_scan_does_not_skip_rows_when_the_table_changes_under_it() {
 }
 
 #[tokio::test]
+async fn pruning_brings_the_feeds_item_count_down_with_it() {
+    // `item_count` is a cache of a count, and only `record_success` ever wrote
+    // it — upwards. Retention deleted the rows and left the number, so a feed
+    // with a 30-day window drifted upwards for ever: after a couple of months
+    // `rssa feed list` and the TUI both showed roughly twice the items that
+    // existed, and the per-domain totals, which sum this field, exceeded the
+    // real item count the header meter computes.
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+
+    for i in 0..6 {
+        store
+            .items()
+            .insert(&item(&source, &format!("fp-{i}"), &format!("Item {i}")))
+            .await
+            .unwrap();
+    }
+    store
+        .sources()
+        .record_success(&source.id, 6, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        store
+            .sources()
+            .get(&source.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .item_count,
+        6
+    );
+
+    let removed = store
+        .items()
+        .prune_before(chrono::Utc::now() + chrono::Duration::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(removed, 6);
+
+    assert_eq!(
+        store
+            .sources()
+            .get(&source.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .item_count,
+        0,
+        "the count must follow the rows it counts"
+    );
+}
+
+#[tokio::test]
+async fn delete_cascade_returns_what_it_deleted() {
+    // The API tells the scheduler and every attached client which feeds went,
+    // and it has to be the list the transaction actually removed — not one read
+    // beforehand, which would miss a feed created under the domain in between
+    // and leave the scheduler firing at a row that no longer exists.
+    //
+    // This also pins where the ids sit in the response. They come from the
+    // statement two from the end, because `atomic` appends `COMMIT;` after the
+    // `RETURN` and both it and `BEGIN` take a slot; a statement added after the
+    // `RETURN` would silently return nothing, and this is what would say so.
+    let store = store().await;
+    let a = a_source(&store, "https://example.com/a.xml").await;
+    let b = a_source(&store, "https://example.com/b.xml").await;
+
+    let removed = store.domains().delete_cascade(&a.domain).await.unwrap();
+
+    assert_eq!(removed.len(), 2, "both feeds on the site: {removed:?}");
+    assert!(removed.contains(&a.id) && removed.contains(&b.id));
+    assert!(store.sources().get(&a.id).await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn scanning_an_empty_table_terminates() {
     let store = store().await;
     assert!(store

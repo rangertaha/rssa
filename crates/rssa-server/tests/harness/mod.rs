@@ -191,6 +191,17 @@ impl Harness {
     }
 }
 
+impl Harness {
+    /// Stop the server under the test, as a restart or a crash would.
+    ///
+    /// Exposed because some behaviour is only visible when the daemon goes
+    /// away while a client is attached — an event stream that must end, for
+    /// instance, rather than hanging on a socket nobody is answering.
+    pub fn shutdown(&self) {
+        self.cancel.cancel();
+    }
+}
+
 impl Drop for Harness {
     fn drop(&mut self) {
         self.cancel.cancel();

@@ -218,7 +218,7 @@ pub async fn create(
             let parent = resolve(&state, id).await?;
             if parent.domain != domain.id {
                 return Err(ApiError::bad_request(format!(
-                    "{} is on a different site ({}); a feed's parent must be                      on its own",
+                    "{} is on a different site ({}); a feed's parent must be on its own",
                     id, parent.domain.0
                 )));
             }
