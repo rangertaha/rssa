@@ -89,6 +89,17 @@ impl Entry {
             Rules::Known(None) | Rules::Unavailable => true,
         }
     }
+
+    /// Whether this entry carries restrictions the host actually stated.
+    ///
+    /// The only kind worth protecting from eviction: everything else already
+    /// allows, so forgetting it changes nothing, while forgetting *these*
+    /// means the next check refetches and, if that fails, gets `Unavailable` —
+    /// which allows. That is the breach this module's header is about, reached
+    /// through the cache rather than through a failed refresh.
+    fn restricts(&self) -> bool {
+        matches!(self.rules, Rules::Known(Some(_)))
+    }
 }
 
 /// How many hosts' rules to keep.
@@ -100,20 +111,29 @@ impl Entry {
 /// more than any real installation tracks and small enough to stay cheap.
 const MAX_HOSTS: usize = 4096;
 
-/// Make room, cheapest first.
+/// Make room, cheapest first — and never cheaply.
 ///
-/// Entries whose rules have expired go first: they would be refetched on their
-/// next use anyway, so forgetting them costs nothing that was not already due.
-/// If that is not enough the oldest are dropped until the map is under the cap
-/// — an actual bound, which "evict what is stale" alone is not: the case this
-/// exists for is a redirect chain minting fresh hosts, and every one of those
-/// entries is new.
+/// **An entry that states restrictions is the last thing to go.** Dropping one
+/// is not free: the next check refetches, and a refetch that fails yields
+/// `Unavailable`, which allows everything. That is exactly the breach the
+/// stale-entry logic in `allows` exists to prevent, reached through the cache
+/// instead of through a failed refresh — a publisher's `Disallow: /` quietly
+/// stopped applying while `respect_robots` was on and the run reported itself
+/// obedient. The first version of this function swept every stale entry,
+/// `Known(Some(_))` included.
+///
+/// So: expired entries that state nothing go first (they allow anyway, and
+/// were due to be refetched). If the map is still full, the oldest go — but
+/// ordered so that everything without restrictions is taken before anything
+/// with them. A real installation never reaches four thousand hosts that
+/// publish rules; the case this cap exists for is a redirect chain minting
+/// fresh hosts, and those have no robots.txt to state.
 ///
 /// Slots that are locked are a load in flight and are left alone.
 fn evict(hosts: &mut HashMap<String, Arc<Mutex<Option<Entry>>>>) {
     hosts.retain(|_, slot| match slot.try_lock() {
         Ok(held) => match held.as_ref() {
-            Some(entry) => !entry.is_stale(),
+            Some(entry) => !entry.is_stale() || entry.restricts(),
             // Never loaded, and nobody is holding it: nothing to keep.
             None => false,
         },
@@ -125,20 +145,22 @@ fn evict(hosts: &mut HashMap<String, Arc<Mutex<Option<Entry>>>>) {
         return;
     }
 
-    let mut by_age: Vec<(Instant, String)> = hosts
+    let mut order: Vec<(bool, Instant, String)> = hosts
         .iter()
         .filter_map(|(key, slot)| {
             let held = slot.try_lock().ok()?;
             let entry = held.as_ref()?;
-            Some((entry.fetched_at, key.clone()))
+            Some((entry.restricts(), entry.fetched_at, key.clone()))
         })
         .collect();
-    by_age.sort_by_key(|(at, _)| *at);
+    // `false` sorts before `true`: everything that merely allows is taken
+    // before anything that forbids.
+    order.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
 
     // Down to three quarters, so this runs once in a while rather than on
     // every insertion at the cap.
     let target = MAX_HOSTS * 3 / 4;
-    for (_, key) in by_age.into_iter().take(hosts.len().saturating_sub(target)) {
+    for (_, _, key) in order.into_iter().take(hosts.len().saturating_sub(target)) {
         hosts.remove(&key);
     }
 }
@@ -377,6 +399,52 @@ mod tests {
                 .await
                 .contains_key("https://kept.example.com"),
             "a fresh entry must not be thrown away to make room"
+        );
+    }
+
+    /// Making room must not forget what a host forbade.
+    ///
+    /// Eviction is not free for an entry that states restrictions: the next
+    /// check refetches, and a refetch that fails yields `Unavailable`, which
+    /// allows everything. A `Disallow: /` would stop applying because an
+    /// unrelated redirect chain filled the cache — with `respect_robots` on and
+    /// the run reporting itself obedient. The first version of `evict` swept
+    /// every stale entry, restrictions included.
+    #[tokio::test]
+    async fn making_room_does_not_forget_what_a_host_forbade() {
+        let forbidding = FakeHttpClient::new().with(
+            "https://strict.example.com/robots.txt",
+            "User-agent: *\nDisallow: /\n",
+            "text/plain",
+        );
+        let robots = Robots::new(Arc::new(forbidding), "rssa/0.1");
+
+        let forbidden = url("https://strict.example.com/feed.xml");
+        assert!(!robots.allows(&forbidden).await, "the host forbids this");
+
+        // Age it past its TTL, then fill the cache the way a redirect chain
+        // minting fresh hosts does.
+        robots.age_entries(TTL + Duration::from_secs(60)).await;
+        for i in 0..MAX_HOSTS + 64 {
+            robots
+                .allows(&url(&format!("https://noise{i}.example.com/x")))
+                .await;
+        }
+
+        assert!(
+            robots
+                .hosts
+                .read()
+                .await
+                .contains_key("https://strict.example.com"),
+            "the host that forbade us must still be in the cache"
+        );
+
+        // And it is still honoured: the fake now answers nothing for that host,
+        // so a refetch would give `Unavailable`, which allows.
+        assert!(
+            !robots.allows(&forbidden).await,
+            "a `Disallow: /` must not lapse because the cache filled up"
         );
     }
 

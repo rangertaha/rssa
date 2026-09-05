@@ -120,6 +120,17 @@ pub fn router(engine: Engine) -> Router {
         .route("/healthz", get(health))
         .nest("/api/v1", api)
         .layer(tower_http::trace::TraceLayer::new_for_http())
+        // A panicking handler answers 500 rather than dropping the connection.
+        //
+        // Handlers call plugins — `downloader.health()` behind
+        // `GET /api/v1/plugins`, `downloader.accepts()` behind
+        // `POST /api/v1/feeds` — and without this a panicking third-party
+        // downloader took those endpoints out of service with no response at
+        // all, while every other endpoint answered normally. That is the same
+        // silent partial failure the engine's `lane::guarded` exists for, and
+        // one layer covers every handler there will ever be, which a rule about
+        // wrapping each call does not.
+        .layer(tower_http::catch_panic::CatchPanicLayer::new())
         .with_state(state)
 }
 

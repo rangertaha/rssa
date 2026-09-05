@@ -235,6 +235,21 @@ impl HttpResponse {
     /// An unknown or absent charset falls back to UTF-8, which is right for the
     /// overwhelming majority and identical to the old behaviour.
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        // Valid UTF-8 is UTF-8, whatever the header says.
+        //
+        // A declared charset is a claim, not a fact, and `charset=ISO-8859-1`
+        // on a UTF-8 page is one of the most common misconfigurations there is.
+        // Trusting it absolutely turned `Michèle` into `MichÃ¨le` — the same
+        // permanent corruption, in the other direction, that honouring the
+        // charset was meant to end. Bytes that decode as UTF-8 were almost
+        // certainly written as UTF-8: a real windows-1252 page with an accented
+        // character is not valid UTF-8, and a pure-ASCII one decodes the same
+        // either way. This is also the cheap path, which matters because the
+        // body can be megabytes.
+        if let Ok(text) = std::str::from_utf8(&self.body) {
+            return std::borrow::Cow::Borrowed(text);
+        }
+
         let encoding = self
             .content_type
             .as_deref()
@@ -532,6 +547,30 @@ mod text_decoding_tests {
         // lossily, exactly as before.
         let unknown = response(body, Some("text/html"));
         assert!(unknown.text().contains('\u{FFFD}'));
+    }
+
+    /// A charset header is a claim, and a wrong one must not corrupt the page.
+    ///
+    /// `charset=ISO-8859-1` on a UTF-8 page is one of the commonest server
+    /// misconfigurations there is. Believing it turned `Michèle` into
+    /// `MichÃ¨le` — the same permanent corruption honouring the charset was
+    /// meant to end, in the other direction, and `from_utf8_lossy` got this
+    /// case right before the fix.
+    #[test]
+    fn a_page_that_is_really_utf8_survives_a_wrong_charset() {
+        let body = "Michèle".as_bytes().to_vec();
+        let mislabelled = response(body.clone(), Some("text/html; charset=ISO-8859-1"));
+        assert_eq!(mislabelled.text(), "Michèle");
+
+        // And a genuinely windows-1252 page still decodes by its label, because
+        // its bytes are not valid UTF-8.
+        let mut latin = b"Mich".to_vec();
+        latin.push(0xE8);
+        latin.extend_from_slice(b"le");
+        assert_eq!(
+            response(latin, Some("text/html; charset=windows-1252")).text(),
+            "Michèle"
+        );
     }
 
     #[test]

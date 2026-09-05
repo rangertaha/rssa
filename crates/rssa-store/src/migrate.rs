@@ -45,13 +45,13 @@ impl Store {
     /// Apply every migration that has not yet run.
     pub(crate) async fn migrate(&self) -> Result<()> {
         self.db()
-            .query(
+            .query(crate::repo::atomic(
                 "DEFINE TABLE IF NOT EXISTS _migration SCHEMAFULL;
                  DEFINE FIELD IF NOT EXISTS version    ON _migration TYPE int;
                  DEFINE FIELD IF NOT EXISTS name       ON _migration TYPE string;
                  DEFINE FIELD IF NOT EXISTS applied_at ON _migration TYPE datetime;
                  DEFINE INDEX IF NOT EXISTS migration_version ON _migration FIELDS version UNIQUE;",
-            )
+            ))
             .await
             .map_err(|e| Error::store(format!("creating the migration table: {e}")))?
             .check()
@@ -65,22 +65,27 @@ impl Store {
             }
             tracing::info!(version = m.version, name = m.name, "applying migration");
 
+            // Applied and recorded in ONE transaction.
+            //
+            // They were two queries: the migration committed, and if recording
+            // it failed — a write conflict, a SIGTERM in between — the next
+            // boot applied it again. Every migration shipped so far is
+            // idempotent DDL, so that was a near-miss rather than a live
+            // defect; the first one that carries a backfill would have run the
+            // backfill twice. A migration and the record that it ran are the
+            // definition of a cascade.
             self.db()
-                .query(m.sql)
-                .await
-                .map_err(|e| Error::store(format!("migration {} ({}): {e}", m.version, m.name)))?
-                .check()
-                .map_err(|e| Error::store(format!("migration {} ({}): {e}", m.version, m.name)))?;
-
-            self.db()
-                .query("CREATE _migration SET version = $v, name = $n, applied_at = $t")
+                .query(crate::repo::atomic(&format!(
+                    "{}\nCREATE _migration SET version = $v, name = $n, applied_at = $t;",
+                    m.sql
+                )))
                 .bind(("v", m.version as i64))
                 .bind(("n", m.name.to_string()))
                 .bind(("t", Datetime::from(chrono::Utc::now())))
                 .await
-                .map_err(|e| Error::store(format!("recording migration {}: {e}", m.version)))?
+                .map_err(|e| Error::store(format!("migration {} ({}): {e}", m.version, m.name)))?
                 .check()
-                .map_err(|e| Error::store(format!("recording migration {}: {e}", m.version)))?;
+                .map_err(|e| Error::store(format!("migration {} ({}): {e}", m.version, m.name)))?;
         }
 
         Ok(())

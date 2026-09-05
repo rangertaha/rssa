@@ -68,6 +68,12 @@ impl<'a> Runs<'a> {
     }
 
     /// Recent runs, newest first. Optionally for one source.
+    ///
+    /// The `id` tiebreak makes the order total: several runs of one source can
+    /// start in the same millisecond — a scan fires a fetch per discovered
+    /// feed — and without it `LIMIT $limit` returns a different subset of the
+    /// tied block on each call, so `rssa feed runs` could omit a run that
+    /// exists and show one twice across two calls.
     pub async fn recent(&self, source: Option<&SourceId>, limit: usize) -> Result<Vec<Run>> {
         let mut res = self
             .store
@@ -75,7 +81,7 @@ impl<'a> Runs<'a> {
             .query(
                 "SELECT * FROM run
                  WHERE ($src = NONE OR source = type::record('source', $src))
-                 ORDER BY started_at DESC LIMIT $limit",
+                 ORDER BY started_at DESC, id DESC LIMIT $limit",
             )
             .bind(("src", source.map(|s| s.0.clone())))
             .bind(("limit", limit.clamp(1, 1000) as i64))

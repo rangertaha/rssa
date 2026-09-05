@@ -1018,11 +1018,19 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
         )))
         .wrap(Wrap { trim: true });
 
-    // The last page, and no further. `line_count` includes the block's two
-    // border rows and the viewport spends two on them as well, so the maximum
-    // scroll is simply the wrapped height less the pane's, and an article
-    // shorter than the pane cannot scroll at all.
-    let total = paragraph.line_count(area.width) as u16;
+    // The last page, and no further.
+    //
+    // Measured at the INNER width: `line_count` wraps at the width it is given
+    // and only adds the block's two *vertical* rows, while the text is rendered
+    // into `block.inner(area)`, two columns narrower. Passing `area.width` made
+    // the article measure shorter than it renders — 195 lines against a real
+    // 200 — and the clamp then stopped five lines from the end, with no
+    // indication the text continued.
+    //
+    // The two border rows `line_count` adds are the same two the viewport
+    // spends, so they cancel: the maximum scroll is the wrapped height less the
+    // pane's, and an article shorter than the pane cannot scroll at all.
+    let total = paragraph.line_count(area.width.saturating_sub(2)) as u16;
     let scroll = scroll.min(total.saturating_sub(area.height));
 
     frame.render_widget(paragraph.scroll((scroll, 0)), area);
@@ -1605,6 +1613,39 @@ mod overlay_tests {
             ),
             ref other => panic!("still reading, surely: {other:?}"),
         }
+    }
+
+    /// The end of a long article can actually be reached.
+    ///
+    /// The clamp measures the article to know where the end is, and it measured
+    /// at the pane's full width while the text renders two columns narrower
+    /// inside the border. Narrower wrapping makes more lines, so the measure
+    /// came up short and the clamp stopped several lines from the end — with
+    /// nothing on screen to say the text continued.
+    #[test]
+    fn the_last_line_of_a_long_article_can_be_reached() {
+        // Lines that fit the pane's full width and NOT the width inside its
+        // border, so measuring at the wrong one gives a different answer:
+        // seventy-nine characters is one row at 80 columns and two at 78.
+        let line = "wo ".repeat(25) + "word";
+        assert_eq!(line.len(), 79);
+        let body: String = (0..120).map(|_| format!("{line}\n")).collect();
+        let ending = "THE-VERY-LAST-LINE";
+        let body = format!("{body}{ending}\n");
+
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", &body)];
+        app.mode = Mode::Reading {
+            item: "i1".into(),
+            scroll: u16::MAX,
+        };
+
+        let text = frame_text(&mut app, 80, 24);
+        assert!(
+            text.contains(ending),
+            "scrolling to the end must show the end of the article:\n{text}"
+        );
     }
 
     /// The topic picker windows around its cursor.

@@ -247,7 +247,7 @@ impl<'a> Items<'a> {
                 "SELECT *, search::score(1) + search::score(2) AS score FROM item
                  WHERE (title @1@ $q OR summary @2@ $q)
                    AND ($topics = [] OR topics ANYINSIDE $topics)
-                 ORDER BY score DESC
+                 ORDER BY score DESC, id DESC
                  LIMIT $limit",
             )
             .bind(("q", query.to_string()))
@@ -441,7 +441,7 @@ impl<'a> Items<'a> {
                 .query(
                     "SELECT id, source FROM item
                      WHERE fetched_at < $cutoff AND starred = false
-                     LIMIT $limit",
+                     ORDER BY id LIMIT $limit",
                 )
                 .bind(("cutoff", Datetime::from(cutoff)))
                 .bind(("limit", BATCH as i64))

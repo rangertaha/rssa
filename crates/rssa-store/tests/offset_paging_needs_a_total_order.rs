@@ -1,4 +1,4 @@
-//! A query that pages with `START` must sort by something unique.
+//! A query that returns a *page* must sort by something unique.
 //!
 //! `LIMIT n START m` means "sort the matches, then skip m". If the sort is not
 //! a *total* order, rows that compare equal have no fixed position: SurrealDB
@@ -12,6 +12,21 @@
 //! `published_at` NONE on all of them, so one poll of a 200-item feed produces
 //! 200 rows identical in both of `ORDER BY published_at DESC, fetched_at DESC`.
 //! That was the shipped ordering for `GET /api/v1/items`.
+//!
+//! ## The population is every paging query, not the one that was fixed
+//!
+//! The first version of this file filtered on `START `, which occurs in exactly
+//! one query in the crate — the one the fix had just corrected — and its
+//! anti-vacuity check anchored on that same query, so it could never report
+//! that it was checking nothing. That is this project's recurring guard bug:
+//! the test is written from the shape of the instance rather than the class.
+//!
+//! The class is "a query that returns a page of rows", which is any query with
+//! a variable `LIMIT`. An offset makes the damage worse — page two moves under
+//! you — but even a bare `LIMIT $limit` over a non-total order returns a
+//! different subset on each call, so `rssa feed runs` could omit a run that
+//! exists and `search` could rank two equal hits differently every time. A
+//! `LIMIT 1` lookup on a unique column is not a page and is not checked.
 //!
 //! ## Why this is a source scan and not a behavioural test
 //!
@@ -78,16 +93,41 @@ fn queries() -> Vec<(String, usize, String)> {
     out
 }
 
+/// The queries that return a page: a `LIMIT` bound to a variable.
+///
+/// `LIMIT 1` on a unique column is a lookup, not a page, and its order does not
+/// matter.
+fn paging_queries() -> Vec<(String, usize, String)> {
+    queries()
+        .into_iter()
+        .filter(|(_, _, text)| text.contains("LIMIT $"))
+        .collect()
+}
+
 #[test]
-fn the_scanner_finds_the_paging_query() {
-    // Without this the test below passes by finding nothing to check.
+fn the_scanner_finds_every_paging_query() {
+    // Without this the test below passes by finding nothing to check — and its
+    // first version anchored on the one query that had just been fixed, so it
+    // could not have reported that it was checking only that one.
+    let paging = paging_queries();
     assert!(
-        queries()
-            .iter()
-            .any(|(f, _, q)| f == "items.rs" && q.contains("START $offset")),
-        "the scanner did not find `Items::list`, so it is not reading what it \
-         thinks it is"
+        paging.len() >= 4,
+        "found only {} paging queries, so the scanner is not reading what it \
+         thinks it is",
+        paging.len()
     );
+    for (file, needle) in [
+        ("items.rs", "START $offset"),
+        ("runs.rs", "FROM run"),
+        ("items.rs", "search::score"),
+    ] {
+        assert!(
+            paging
+                .iter()
+                .any(|(f, _, q)| f == file && q.contains(needle)),
+            "the scanner missed the paging query in {file} containing {needle:?}"
+        );
+    }
 }
 
 #[test]
@@ -95,9 +135,8 @@ fn a_query_that_pages_sorts_by_something_unique() {
     // `id` is the unique column every table has. A query that pages by anything
     // else — a future `created_at DESC, id ASC` is fine — still has to end in
     // one, and this asks for the one that exists today.
-    let offenders: Vec<String> = queries()
+    let offenders: Vec<String> = paging_queries()
         .into_iter()
-        .filter(|(_, _, text)| text.contains("START "))
         .filter(|(_, _, text)| {
             let Some(at) = text.find("ORDER BY") else {
                 // No ORDER BY at all is worse: the order is then whatever the
@@ -116,7 +155,7 @@ fn a_query_that_pages_sorts_by_something_unique() {
 
     assert!(
         offenders.is_empty(),
-        "these queries page with START over an ORDER BY that is not unique:\n\n{}\n\n\
+        "these queries return a page over an ORDER BY that is not unique:\n\n{}\n\n\
          Rows that compare equal have no fixed position, so a page repeats rows \n\
          the previous page returned and drops others. Append `id` to the \n\
          ORDER BY — or, for a job that must visit every row exactly once, use \n\
