@@ -349,6 +349,16 @@ impl App {
                 self.refresh_feed(&source.0).await;
             }
 
+            // We fell behind the event stream, so anything derived from it may
+            // be stale. Reload rather than guess which parts.
+            Event::Lagged { missed, .. } => {
+                self.log(
+                    LogLevel::Warn,
+                    format!("missed {missed} event(s) — refreshing"),
+                );
+                self.refresh().await;
+            }
+
             Event::ItemsStored { .. } => {
                 // Cheaper and simpler than splicing ids into the list, and the
                 // item view is only ever a few hundred rows. Skipped while a

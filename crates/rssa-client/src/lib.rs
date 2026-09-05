@@ -16,6 +16,21 @@ use std::time::Duration;
 /// `$RSSA_SERVER`, then the default.
 pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8787";
 
+/// How long any ordinary request may take.
+///
+/// Every endpoint but one answers in milliseconds, so a long wait means
+/// something is wrong rather than slow.
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long a whole-corpus job may take.
+///
+/// `POST /items/retag` walks every stored item and writes back the ones whose
+/// topics changed — minutes on a large store, and the work is committed as it
+/// goes. Under the ordinary timeout `rssa topic apply` aborted at 30 seconds
+/// and reported that the daemon was not running, while the daemon carried on
+/// and finished the job.
+const CORPUS_JOB_TIMEOUT: Duration = Duration::from_secs(3600);
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// The daemon is not running, or is not reachable at this address.
@@ -27,6 +42,15 @@ pub enum ClientError {
     },
 
     /// The server answered, with an error.
+    /// The daemon answered nothing within the time allowed.
+    ///
+    /// Distinct from [`Unreachable`](Self::Unreachable) because the advice is
+    /// the opposite. A timeout on a long job used to print "Is it running?
+    /// Start it with `rssa server`" at someone whose daemon was running fine
+    /// and had, in fact, completed the work.
+    #[error("the rssa server at {server} did not answer within {seconds}s.\n\nIt is running — this request simply took longer than the client waits. Any work it had already done has been committed.")]
+    Timeout { server: String, seconds: u64 },
+
     #[error("{message}")]
     Api { status: u16, message: String },
 
@@ -152,7 +176,7 @@ impl Client {
     /// Build a client for a server address.
     pub fn new(server: &str, token: Option<String>) -> Result<Self> {
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .timeout(DEFAULT_TIMEOUT)
             .build()
             .map_err(|e| ClientError::Other(format!("building the HTTP client: {e}")))?;
 
@@ -381,9 +405,12 @@ impl Client {
     ///
     /// An empty `topics` applies every topic's rules in one pass.
     pub async fn retag(&self, topics: &[String]) -> Result<RetagReport> {
-        self.post(
-            "/api/v1/items/retag",
-            &serde_json::json!({ "topics": topics }),
+        // Not `post`: this one is allowed to take as long as the corpus does.
+        self.send(
+            self.http
+                .post(format!("{}/api/v1/items/retag", self.base))
+                .json(&serde_json::json!({ "topics": topics }))
+                .timeout(CORPUS_JOB_TIMEOUT),
         )
         .await
     }
@@ -414,9 +441,18 @@ impl Client {
             request = request.bearer_auth(token);
         }
 
-        let response = request.send().await.map_err(|e| ClientError::Unreachable {
-            server: self.base.clone(),
-            source: e,
+        let response = request.send().await.map_err(|e| {
+            if e.is_timeout() {
+                ClientError::Timeout {
+                    server: self.base.clone(),
+                    seconds: DEFAULT_TIMEOUT.as_secs(),
+                }
+            } else {
+                ClientError::Unreachable {
+                    server: self.base.clone(),
+                    source: e,
+                }
+            }
         })?;
 
         if !response.status().is_success() {
@@ -494,9 +530,18 @@ impl Client {
             request = request.bearer_auth(token);
         }
 
-        let response = request.send().await.map_err(|e| ClientError::Unreachable {
-            server: self.base.clone(),
-            source: e,
+        let response = request.send().await.map_err(|e| {
+            if e.is_timeout() {
+                ClientError::Timeout {
+                    server: self.base.clone(),
+                    seconds: DEFAULT_TIMEOUT.as_secs(),
+                }
+            } else {
+                ClientError::Unreachable {
+                    server: self.base.clone(),
+                    source: e,
+                }
+            }
         })?;
 
         let status = response.status();
@@ -563,6 +608,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_timeout_does_not_tell_the_user_their_running_daemon_is_down() {
+        // Every transport error used to map to `Unreachable`, whose message is
+        // "cannot reach the rssa server … Is it running? Start it with `rssa
+        // server`". A timeout is not that: `rssa topic apply` on a large store
+        // hit the flat 30-second limit and printed that advice at someone whose
+        // daemon was running fine and went on to finish the job.
+        let timeout = ClientError::Timeout {
+            server: "http://127.0.0.1:8787".into(),
+            seconds: 30,
+        }
+        .to_string();
+
+        assert!(
+            !timeout.contains("Is it running?"),
+            "a timeout must not diagnose a dead daemon: {timeout}"
+        );
+        assert!(
+            timeout.contains("It is running"),
+            "and it must say what actually happened: {timeout}"
+        );
+        assert!(
+            timeout.contains("already done has been committed"),
+            "the work is committed as it goes, and the user needs to know that \
+             before they run it again: {timeout}"
+        );
+    }
+
+    #[test]
+    fn a_corpus_job_gets_longer_than_an_ordinary_request() {
+        // The whole point of the two constants. `retag` walks every stored item
+        // and writes back the ones that changed; the rest of the API answers in
+        // milliseconds.
+        assert!(
+            CORPUS_JOB_TIMEOUT > DEFAULT_TIMEOUT * 10,
+            "a corpus walk needs a different order of magnitude, not a nudge"
+        );
+    }
+
+    #[test]
     fn url_path_segments_are_percent_encoded() {
         // Feeds are addressed by URL, so this has to survive intact.
         assert_eq!(
@@ -588,6 +672,26 @@ mod tests {
         let frame = br#"data: {"event":"job_dropped","source":"s1","at":"2026-09-04T10:00:00Z"}"#;
         let event = parse_sse_frame(frame).expect("a decoded event");
         assert!(matches!(event, Event::JobDropped { .. }));
+    }
+
+    #[test]
+    fn the_lag_notice_the_server_sends_actually_decodes() {
+        // The server has always sent this frame, with a comment above it saying
+        // "say so rather than dropping silently, so the TUI can refresh its
+        // state instead of drifting out of date". `Event` had no matching
+        // variant, so `serde_json::from_str` returned `None` and
+        // `parse_sse_frame` discarded it — the notice about dropped events,
+        // dropped, and the TUI left rendering stale meters until the 30-second
+        // backstop happened to come round.
+        //
+        // This is the exact frame `api/events.rs` produces.
+        let frame = br#"data: {"event":"lagged","missed":18,"at":"2026-09-04T10:00:00Z"}"#;
+        let event = parse_sse_frame(frame)
+            .expect("the client must be able to read every frame the server sends");
+        assert!(
+            matches!(event, Event::Lagged { missed: 18, .. }),
+            "and it must arrive as a lag notice, not as something else"
+        );
     }
 
     #[test]

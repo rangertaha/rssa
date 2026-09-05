@@ -98,13 +98,20 @@ data: {"event":"metrics","fetches_active":12,"queue_depth":47,"items_per_min":34
 data: {"event":"job_dropped","source":"…","reason":"queue_full","at":"…"}
 data: {"event":"plugin_health","kind":"exporter","name":"nats","health":{"state":"degraded",…}}
 data: {"event":"source_updated","source":"…","at":"…"}
-data: {"event":"lagged","missed":18}
+data: {"event":"lagged","missed":18,"at":"…"}
 ```
 
 `lagged` is not an error condition to hide: the underlying channel is a
 broadcast, and a client that cannot keep up is told how many events it missed so
 it can refresh rather than drift quietly out of date. See
 [messaging](messaging.md) for why that is the right trade.
+
+It is the one frame that never travels on the internal bus, because lagging is a
+fact about a single subscriber rather than about the engine — but it is built
+from the same `Event` enum as the rest, so a client deserializes it like any
+other. It was hand-written JSON once, with no matching variant, so every client
+silently discarded the notice telling it that events had been silently
+discarded. The TUI reloads its state when it arrives.
 
 A keep-alive comment every 15 seconds stops proxies closing an idle stream.
 

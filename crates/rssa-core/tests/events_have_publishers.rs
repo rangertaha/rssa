@@ -108,6 +108,24 @@ fn the_variant_list_is_actually_parsed() {
     }
 }
 
+/// Variants that legitimately never reach `publish()`, and why.
+///
+/// Keep this list at one or two entries. It is the door through which the class
+/// this file guards walks back in, so an entry has to earn its place by being
+/// impossible to publish — not merely inconvenient.
+///
+/// Each still has to be CONSTRUCTED somewhere outside `bus.rs`, which is what
+/// stops the exemption from becoming "this variant may be dead".
+const NOT_ON_THE_BUS: &[(&str, &str)] = &[(
+    "Lagged",
+    "lagging is a fact about ONE subscriber, not about the engine, so it \
+     cannot come off a broadcast channel. `GET /api/v1/events` builds it when \
+     its own stream reports a lag. It is on this enum because that endpoint's \
+     wire format is this enum — the server used to send a hand-written \
+     `{\"event\":\"lagged\"}` that no client could deserialize, so the notice \
+     about dropped events was itself dropped.",
+)];
+
 #[test]
 fn every_event_variant_is_published_somewhere() {
     let variants = event_variants();
@@ -128,12 +146,34 @@ fn every_event_variant_is_published_somewhere() {
         .filter(|c| !c.is_whitespace())
         .collect();
 
+    let published = |v: &str| {
+        corpus.contains(&format!("publish(Event::{v}"))
+            || corpus.contains(&format!("publish(rssa_core::bus::Event::{v}"))
+    };
+    let constructed = |v: &str| {
+        corpus.contains(&format!("Event::{v}{{")) || corpus.contains(&format!("Event::{v}("))
+    };
+
+    // An exempt variant is not excused from existing: it must still be built
+    // somewhere, or the exemption has quietly become a licence for dead code.
+    for (name, why) in NOT_ON_THE_BUS {
+        assert!(
+            variants.contains(*name),
+            "`{name}` is listed as exempt from publishing but is not an Event \
+             variant any more. Delete the entry."
+        );
+        assert!(
+            constructed(name),
+            "`Event::{name}` is exempt from `publish()` because {why}\n\n\
+             But nothing constructs it either, which makes it exactly the dead \
+             variant this file exists to catch. Build it where it belongs, or \
+             delete both it and its entry here."
+        );
+    }
+
     let orphans: Vec<&String> = variants
         .iter()
-        .filter(|v| {
-            !corpus.contains(&format!("publish(Event::{v}"))
-                && !corpus.contains(&format!("publish(rssa_core::bus::Event::{v}"))
-        })
+        .filter(|v| !published(v) && !NOT_ON_THE_BUS.iter().any(|(n, _)| *n == v.as_str()))
         .collect();
 
     assert!(

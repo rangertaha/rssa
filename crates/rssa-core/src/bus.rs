@@ -207,6 +207,18 @@ pub enum Event {
     },
     /// Periodic counters driving the htop-style header meters.
     Metrics(Metrics),
+    /// The subscriber fell behind and `missed` events were dropped for it.
+    ///
+    /// **Not published on the bus** — it cannot be, because lagging is a fact
+    /// about one subscriber, not about the engine. `GET /api/v1/events` builds
+    /// it when its own `BroadcastStream` reports a lag, and it lives on this
+    /// enum because that endpoint's wire format *is* this enum: the server was
+    /// already sending `{"event":"lagged","missed":n}` and no client could
+    /// deserialize it, so the frame the server logs as "say so rather than
+    /// dropping silently" was itself dropped silently by every reader.
+    ///
+    /// A client that sees this should refetch rather than trust its state.
+    Lagged { missed: u64, at: DateTime<Utc> },
 }
 
 /// Why a scheduled run did not happen.

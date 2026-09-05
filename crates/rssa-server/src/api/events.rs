@@ -26,9 +26,20 @@ pub async fn stream(
 
         // The client fell behind. Say so rather than dropping silently, so the
         // TUI can refresh its state instead of drifting out of date.
+        //
+        // Built through `Event::Lagged`, not through a hand-written JSON object.
+        // The hand-written one had no matching variant, so `serde_json::from_str`
+        // in the client returned `None` and the frame was discarded by the very
+        // code path this exists to avoid — the notice about dropped events,
+        // dropped.
         Err(tokio_stream::wrappers::errors::BroadcastStreamRecvError::Lagged(n)) => {
-            let payload = serde_json::json!({ "event": "lagged", "missed": n });
-            Some(Ok(SseEvent::default().data(payload.to_string())))
+            let event = rssa_core::bus::Event::Lagged {
+                missed: n,
+                at: chrono::Utc::now(),
+            };
+            serde_json::to_string(&event)
+                .ok()
+                .map(|json| Ok(SseEvent::default().data(json)))
         }
     });
 
