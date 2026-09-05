@@ -49,8 +49,12 @@ async fn sweep(store: &Store, config: &RetentionConfig) {
 
     if !config.items.is_zero() {
         match chrono::Duration::from_std(config.items) {
+            // `prune_before` reports what its own delete removed, so a zero
+            // here means nothing had aged out — not, as it once could, that
+            // ingestion happened to replace the rows the sweep took. A quiet
+            // sweep is the common case, so it is only worth a debug line.
             Ok(window) => match store.items().prune_before(now - window).await {
-                Ok(0) => {}
+                Ok(0) => tracing::debug!("no items older than {:?} to prune", config.items),
                 Ok(n) => tracing::info!("pruned {n} item(s) older than {:?}", config.items),
                 Err(e) => tracing::warn!("pruning items failed: {e}"),
             },

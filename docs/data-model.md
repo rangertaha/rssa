@@ -70,6 +70,19 @@ These are converted structurally rather than through serde, because SurrealDB's
 `Value` derives serde as an externally-tagged enum — a plain JSON object does
 not deserialize into it, and doing it through JSON would be lossy anyway.
 
+Two rules keep a flexible column from costing more than the value that broke it:
+
+- **Whole integers wider than `i64` are stored as decimals, never floats.**
+  `item.media[].length` is a `u64` and comes from `<enclosure length="…">`
+  verbatim, so a feed can hand over anything up to `u64::MAX`. A float would
+  round it *and* stop it decoding back into the `u64` the model declares.
+- **A row that will not decode costs only itself.** Arrays are decoded element
+  by element, and an unreadable element is dropped with a warning rather than
+  emptying the column — one odd enclosure must not take an item's other
+  enclosures with it, and one unreadable rule must not silently leave a topic
+  matching nothing. This is the same forward-compatibility bargain an unknown
+  `status` string gets: degrade the field, keep the record, say so in the log.
+
 ## Next
 
 - [Pipeline](pipeline.md) — where fingerprints come from

@@ -46,6 +46,25 @@ POST   /api/v1/topics/{id}/rename
 
 Percent-encode the segment when it is a URL.
 
+## PATCH replaces a field, it does not merge into it
+
+A `PATCH` body names only the fields it wants to change; everything it leaves
+out keeps its stored value. A field it *does* name is replaced whole — including
+`config`, which is the one nested object among them:
+
+```bash
+# was {"html": {"article_selector": "article.post"}}
+curl -s -X PATCH "$RSSA_SERVER/api/v1/feeds/$id" \
+  -H 'content-type: application/json' \
+  -d '{"config": {"feed": {"timeout_ms": 5000}}}'
+# now {"feed": {"timeout_ms": 5000}} — the html section is gone
+```
+
+That is deliberate. Retargeting a feed from the `html` scraper to `feed` must
+not leave the scraper's selectors behind for the plugin loader to keep reading,
+and `{"config": {}}` has to be a way to clear a feed's config rather than a
+no-op. Send the whole config you want, not the delta.
+
 ## Errors
 
 A failing call returns `{"error": "…"}` with a status chosen to mean something:
