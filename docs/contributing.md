@@ -42,9 +42,18 @@ them originally passed while the very defect it was written for was present.
 |---|---|
 | [`events_have_publishers.rs`](../crates/rssa-core/tests/events_have_publishers.rs) | An `Event` variant with a handler and no publisher. Parses the variants out of the source, so a new one is covered without anyone extending a list. |
 | [`handoff_fields_have_consumers.rs`](../crates/rssa-core/tests/handoff_fields_have_consumers.rs) | A field on a cross-crate hand-off struct that nothing reads. Destructures exhaustively, so adding a field forces you to name its consumer. |
+| [`plugin_methods_have_callers.rs`](../crates/rssa-core/tests/plugin_methods_have_callers.rs) | A plugin trait method the engine never calls — an instruction to plugin authors that the system ignores. |
 
-Rust cannot catch either: a `pub` variant or field in a library crate counts as
-used by definition.
+Rust cannot catch any of them: a `pub` variant, field or default-bodied trait
+method in a library crate counts as used by definition.
+
+All three guard **one class**, which recurred four times before it was cornered:
+*a value computed, or a capability declared, that nothing consumes* — so the
+feature reports success while silently not existing. It appeared as an event
+with no publisher, a struct field with no reader, and a trait method with no
+caller. Each time it was fixed instance by instance, and each time it moved to
+the neighbouring shape. If you find a fifth form of it, add a guard rather than
+only the fix.
 
 ## Adding a plugin
 
