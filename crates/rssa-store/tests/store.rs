@@ -48,11 +48,10 @@ fn item(source: &Source, fingerprint: &str, title: &str) -> Item {
 }
 
 async fn a_source(store: &Store, url_str: &str) -> Source {
-    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
+    store.domains().ensure(&key("example.com")).await.unwrap();
     store
         .sources()
         .create(
-            &domain,
             &url(url_str),
             vec!["feed".into()],
             vec!["@hourly".into()],
@@ -93,11 +92,10 @@ async fn a_source_round_trips_with_its_schedules_and_downloaders() {
 #[tokio::test]
 async fn multiple_schedules_and_downloaders_survive_a_round_trip() {
     let store = store().await;
-    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
+    store.domains().ensure(&key("example.com")).await.unwrap();
     let source = store
         .sources()
         .create(
-            &domain,
             &url("https://example.com/feed.xml"),
             vec!["feed".into(), "html".into()],
             vec!["@hourly".into(), "@daily".into()],
@@ -118,11 +116,10 @@ async fn tracking_the_same_url_twice_is_refused() {
     let store = store().await;
     a_source(&store, "https://example.com/feed.xml").await;
 
-    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
+    store.domains().ensure(&key("example.com")).await.unwrap();
     let err = store
         .sources()
         .create(
-            &domain,
             &url("https://example.com/feed.xml"),
             vec![],
             vec![],
@@ -162,7 +159,7 @@ async fn update_replaces_schedules_but_leaves_untouched_fields_alone() {
 #[tokio::test]
 async fn per_source_plugin_config_round_trips_through_toml() {
     let store = store().await;
-    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
+    store.domains().ensure(&key("example.com")).await.unwrap();
 
     let mut config = BTreeMap::new();
     config.insert(
@@ -176,7 +173,6 @@ async fn per_source_plugin_config_round_trips_through_toml() {
     let source = store
         .sources()
         .create(
-            &domain,
             &url("https://example.com/blog"),
             vec!["html".into()],
             vec![],
@@ -493,11 +489,10 @@ async fn success_clears_backoff_and_failure_records_it() {
 async fn deleting_a_source_removes_its_items_and_orphans_no_children() {
     let store = store().await;
     let parent = a_source(&store, "https://example.com/index.html").await;
-    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
+    store.domains().ensure(&key("example.com")).await.unwrap();
     let child = store
         .sources()
         .create(
-            &domain,
             &url("https://example.com/section/feed.xml"),
             vec!["feed".into()],
             vec![],
@@ -791,12 +786,11 @@ async fn scanning_an_empty_table_terminates() {
 #[tokio::test]
 async fn updating_the_config_replaces_it_instead_of_merging_into_it() {
     let store = store().await;
-    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
+    store.domains().ensure(&key("example.com")).await.unwrap();
 
     let source = store
         .sources()
         .create(
-            &domain,
             &url("https://example.com/blog"),
             vec!["html".into()],
             vec![],

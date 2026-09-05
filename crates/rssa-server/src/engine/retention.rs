@@ -89,7 +89,6 @@ mod tests {
         let source = store
             .sources()
             .create(
-                &domain,
                 &url::Url::parse("https://example.com/feed.xml").unwrap(),
                 vec!["feed".into()],
                 vec![],

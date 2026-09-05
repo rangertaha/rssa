@@ -753,7 +753,6 @@ async fn the_retention_sweep_actually_runs() {
         .store
         .sources()
         .create(
-            &domain,
             &url::Url::parse("https://example.com/old.xml").unwrap(),
             vec!["feed".into()],
             vec![],

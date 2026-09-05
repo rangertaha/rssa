@@ -62,7 +62,6 @@ async fn the_store_exporter_counts_new_items_and_duplicates_separately() {
     let source = store
         .sources()
         .create(
-            &domain,
             &url::Url::parse("https://example.com/feed.xml").unwrap(),
             vec!["feed".into()],
             vec![],

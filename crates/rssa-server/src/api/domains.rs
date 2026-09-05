@@ -232,7 +232,6 @@ pub async fn scan(
         .store
         .sources()
         .create(
-            &domain,
             &url,
             vec![rssa_plugins::downloaders::html::NAME.to_string()],
             schedules,

@@ -6,7 +6,7 @@ use axum::Json;
 use rssa_core::bus::SchedulerCmd;
 use rssa_core::model::{Source, SourceId, SourceStatus};
 use rssa_core::schedule::Schedule;
-use rssa_store::repo::{DomainKey, SourceUpdate};
+use rssa_store::repo::SourceUpdate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use url::Url;
@@ -197,32 +197,23 @@ pub async fn create(
         }
     }
 
-    // Through `DomainKey`, so that a feed on `host:8099` lands under the same
-    // domain record as a scan of `http://host:8099/`. Deriving the host here by
-    // hand dropped the port and split one origin across two domain records.
-    let domain = state
-        .engine
-        .store
-        .domains()
-        .ensure(&DomainKey::of(&url)?)
-        .await?;
-    // Resolved, not taken on trust. Every other identifier this endpoint
-    // accepts goes through a lookup; this one was written straight into a
-    // `record<source>` link, which the schema types but does not check for
-    // existence. `{"parent": "does-not-exist"}` returned 200 with a reference
-    // that `GET /api/v1/feeds/does-not-exist` then 404s on, and the id of a
-    // source under another site was accepted just as happily, producing a
-    // parent chain that crosses domains and a tree the TUI draws wrongly.
+    // The domain is derived inside `Sources::create`, from the feed's own URL
+    // and through `DomainKey` — so a feed on `host:8099` lands under the same
+    // record as a scan of `http://host:8099/`, and so this handler and the
+    // engine's discovery path cannot disagree about which site a feed is on.
+    //
+    // The parent is resolved, not taken on trust. Every other identifier this
+    // endpoint accepts goes through a lookup; this one was written straight
+    // into a `record<source>` link, which the schema types but does not check
+    // for existence, so `{"parent": "does-not-exist"}` returned 200 with a
+    // reference that a GET on the same id then 404s on.
     let parent = match &request.parent {
         Some(id) => {
-            let parent = resolve(&state, id).await?;
-            if parent.domain != domain.id {
-                return Err(ApiError::bad_request(format!(
-                    "{} is on a different site ({}); a feed's parent must be on its own",
-                    id, parent.domain.0
-                )));
-            }
-            Some(parent.id)
+            // Resolved, but not required to be on the same site: a page
+            // legitimately advertises its feed on another host, and discovery
+            // creates exactly that link. Requiring same-site here would have
+            // made the API stricter than the engine about the same relation.
+            Some(resolve(&state, id).await?.id)
         }
         None => None,
     };
@@ -232,7 +223,6 @@ pub async fn create(
         .store
         .sources()
         .create(
-            &domain,
             &url,
             downloaders,
             schedules,

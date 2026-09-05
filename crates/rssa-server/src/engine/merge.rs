@@ -313,10 +313,6 @@ async fn register_discovered(
     let Ok(Some(parent)) = store.sources().get(parent_id).await else {
         return;
     };
-    let Ok(Some(domain)) = store.domains().get(&parent.domain).await else {
-        return;
-    };
-
     for url in discovered.iter().take(MAX_DISCOVERED_PER_RUN) {
         match store.sources().by_url(url).await {
             Ok(Some(_)) => continue,
@@ -329,8 +325,12 @@ async fn register_discovered(
 
         let created = store
             .sources()
+            // The domain is derived from the feed's OWN url now, inside
+            // `create`. Passing the parent's filed a feed advertised on another
+            // host — `feeds.<brand>.com`, a CDN split — under the parent's
+            // site, where it inherited the wrong `enabled` flag and was
+            // enabled, disabled and deleted with a site it is not on.
             .create(
-                &domain,
                 url,
                 vec![crate::DISCOVERED_DOWNLOADER.to_string()],
                 parent.schedules.clone(),

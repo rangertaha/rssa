@@ -3,7 +3,7 @@
 use crate::dto::{config_map_to_json, json_to_value, status_str, table, SourceRow};
 use crate::repo::{atomic, db_err, is_unique_violation};
 use crate::Store;
-use rssa_core::model::{Domain, DomainId, Source, SourceId, SourceStatus};
+use rssa_core::model::{DomainId, Source, SourceId, SourceStatus};
 use rssa_core::{Error, Result};
 use std::collections::BTreeMap;
 use surrealdb::types::Datetime;
@@ -112,9 +112,22 @@ impl<'a> Sources<'a> {
     /// Fails with a clear message if the URL is already tracked, rather than
     /// silently creating a second copy that would fetch the same feed twice.
     #[allow(clippy::too_many_arguments)]
+    /// Create a source, deriving its domain from its own URL.
+    ///
+    /// The domain is **not** a parameter, and that is the point. It used to be,
+    /// and the two callers then disagreed: the API derived it with
+    /// `DomainKey::of` from the new URL, while discovery passed the *parent's*
+    /// domain. A page advertising its feed on another host — `feeds.<brand>.com`
+    /// or any CDN split, which is ordinary — was therefore filed under the
+    /// parent's site: it inherited that site's `enabled` flag rather than its
+    /// own, was enabled, disabled and deleted with the wrong site, and landed in
+    /// the wrong per-domain totals.
+    ///
+    /// `DomainKey::of` documents itself as the only way to make a domain key;
+    /// letting a caller hand in a `Domain` was the hole in that. Now the rule
+    /// lives with the write, so both callers get it and neither can forget.
     pub async fn create(
         &self,
-        domain: &Domain,
         url: &Url,
         downloaders: Vec<String>,
         schedules: Vec<String>,
@@ -124,6 +137,10 @@ impl<'a> Sources<'a> {
         if self.by_url(url).await?.is_some() {
             return Err(Error::Invalid(format!("{url} is already tracked")));
         }
+
+        let domain = &crate::repo::Domains::new(self.store)
+            .ensure(&crate::repo::DomainKey::of(url)?)
+            .await?;
 
         let now = Datetime::from(chrono::Utc::now());
         let mut q = self

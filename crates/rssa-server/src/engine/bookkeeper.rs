@@ -352,7 +352,7 @@ mod tests {
         use rssa_core::model::{SourceId, Trigger};
 
         let store = rssa_store::Store::memory().await.unwrap();
-        let domain = store
+        let _ = store
             .domains()
             .ensure(
                 &rssa_store::repo::DomainKey::of(&url::Url::parse("https://example.com/").unwrap())
@@ -363,7 +363,6 @@ mod tests {
         let source = store
             .sources()
             .create(
-                &domain,
                 &url::Url::parse("https://example.com/feed.xml").unwrap(),
                 vec!["feed".to_string()],
                 vec!["@hourly".to_string()],
@@ -453,7 +452,7 @@ mod tests {
         use rssa_core::model::RunStatus;
 
         let store = rssa_store::Store::memory().await.unwrap();
-        let domain = store
+        let _ = store
             .domains()
             .ensure(
                 &rssa_store::repo::DomainKey::of(&url::Url::parse("https://example.com/").unwrap())
@@ -464,7 +463,6 @@ mod tests {
         let source = store
             .sources()
             .create(
-                &domain,
                 &url::Url::parse("https://example.com/feed.xml").unwrap(),
                 vec!["feed".to_string()],
                 vec!["@hourly".to_string()],
