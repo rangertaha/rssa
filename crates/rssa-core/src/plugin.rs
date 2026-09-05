@@ -328,6 +328,35 @@ pub struct BatchStats {
     pub stored: u64,
 }
 
+impl BatchStats {
+    /// One line accounting for a batch: what the downloaders produced, and
+    /// where the items that did not reach the database went.
+    ///
+    /// This exists because `merged`, `duplicates` and `filtered` were faithfully
+    /// maintained by four different stages and read by nothing at all — the
+    /// same "computed and never consumed" shape that
+    /// `handoff_fields_have_consumers.rs` was written to catch. They are the
+    /// answer to the only question anyone asks about a run whose feed had forty
+    /// entries and stored three, so the fix was to show them rather than to
+    /// delete them.
+    ///
+    /// Zero counters are left out: a steady-state poll should read
+    /// `40 found, 40 duplicate`, not a row of noughts.
+    pub fn describe(&self) -> String {
+        let mut parts = vec![format!("{} found", self.found)];
+        for (n, label) in [
+            (self.merged, "merged"),
+            (self.duplicates, "duplicate"),
+            (self.filtered, "filtered"),
+        ] {
+            if n > 0 {
+                parts.push(format!("{n} {label}"));
+            }
+        }
+        parts.join(", ")
+    }
+}
+
 /// Context available to a pipeline stage.
 pub struct PipeCtx {
     pub http: HttpClientRef,

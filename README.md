@@ -156,7 +156,7 @@ because the API can create and delete feeds. Point the CLI at it with
 ## Development
 
 ```bash
-cargo test --workspace          # 283 tests: unit, integration and end-to-end
+cargo test --workspace          # unit, integration and end-to-end
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```

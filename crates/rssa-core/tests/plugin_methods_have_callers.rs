@@ -18,16 +18,23 @@
 //!
 //! ## What this checks, and what it does not
 //!
-//! It asserts each method name appears as a call in the crates that CONSUME the
-//! plugin traits — `rssa-server` (the engine and API) and `rssa-core` itself
-//! (the registry). Test code is deliberately excluded: a method called only
-//! from a test is still a method the running system ignores, which is exactly
-//! the state `health()` was in while its tests passed.
+//! It asserts each method name appears as a call somewhere in the workspace's
+//! non-test source, outside the file that declares it. Test code is excluded: a
+//! method called only from a test is still one the running system ignores,
+//! which is exactly the state `health()` was in while its tests passed.
 //!
-//! It is a name-based check, so it can be fooled by an unrelated method with
-//! the same name. That is an acceptable trade here — the failure mode is a
-//! missed omission, never a false alarm — and the alternative, a mock driven
-//! through every engine path, costs far more than it would catch.
+//! **A bare name is not enough for every method.** The first version of this
+//! test searched only `rssa-server` and `rssa-core`, which excluded the
+//! downloaders — the sole callers of `HttpClient::get`. It passed anyway,
+//! because `.get(` also matches `HashMap::get` and `Store::sources().get()`.
+//! That is the same false-pass its two sibling guards each shipped with, so
+//! methods whose names are common enough to collide are matched against their
+//! actual receiver instead, listed in `AMBIGUOUS` below, and the match is
+//! scoped to files that name the trait or the context that carries it — so
+//! `self.http.get(url)` in `rssa-client`, which is `reqwest`, does not count as
+//! evidence for `HttpClient::get`. When you add a trait method with a name
+//! common enough to collide, add it there too: the sentinel test will not tell
+//! you, because a colliding name looks like a pass.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -48,19 +55,25 @@ fn plugin_trait_methods() -> BTreeSet<String> {
     let mut methods = BTreeSet::new();
     let mut depth = 0usize;
     let mut in_trait = false;
+    let mut pending_trait = false;
 
     for line in source.lines() {
         let trimmed = line.trim();
 
-        if !in_trait && trimmed.starts_with("pub trait ") && trimmed.ends_with('{') {
-            in_trait = true;
-            depth = 1;
-            continue;
-        }
+        // `pub trait Foo: Bar {`, or the same with rustfmt wrapping the bound
+        // list across lines and leaving the brace by itself. Opening on the
+        // header only, and requiring `{`, is what a one-line check got wrong.
         if !in_trait {
+            if trimmed.starts_with("pub trait ") {
+                pending_trait = true;
+            }
+            if pending_trait && trimmed.ends_with('{') {
+                pending_trait = false;
+                in_trait = true;
+                depth = 1;
+            }
             continue;
         }
-
         depth += trimmed.matches('{').count();
         depth = depth.saturating_sub(trimmed.matches('}').count());
         if depth == 0 {
@@ -86,18 +99,30 @@ fn plugin_trait_methods() -> BTreeSet<String> {
     methods
 }
 
-/// Non-test source of the crates that consume the plugin traits.
-fn consumer_source() -> String {
-    let root = workspace_root();
-    let mut out = String::new();
+/// Methods whose bare name collides with something common: the call text that
+/// proves the trait method is used, and the names a file must also mention for
+/// that text to count as evidence.
+///
+/// The markers are what make this precise rather than merely narrower. `.get(`
+/// alone matches `HashMap::get`; `http.get(` also matches `reqwest`'s in
+/// `rssa-client`, which knows nothing about plugins. Requiring the file to name
+/// the trait itself, or the context that hands it out, leaves only the real
+/// callers: `robots.rs` holds an `Arc<dyn HttpClient>`, and the downloaders
+/// reach it through `FetchCtx`.
+const AMBIGUOUS: &[(&str, &str, &[&str])] = &[("get", "http.get(", &["HttpClient", "FetchCtx"])];
 
-    for crate_dir in ["crates/rssa-server/src", "crates/rssa-core/src"] {
-        collect(&root.join(crate_dir), &mut out);
-    }
+/// Non-test source of the whole workspace, file by file.
+///
+/// Every crate, because a plugin trait can be consumed anywhere: the
+/// downloaders in `rssa-plugins` are the only callers of `HttpClient::get`, and
+/// excluding them is what made this test vacuous for that method.
+fn consumer_source() -> Vec<String> {
+    let mut out = Vec::new();
+    collect(&workspace_root().join("crates"), &mut out);
     out
 }
 
-fn collect(dir: &Path, out: &mut String) {
+fn collect(dir: &Path, out: &mut Vec<String>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -106,8 +131,9 @@ fn collect(dir: &Path, out: &mut String) {
         if path.is_dir() {
             collect(&path, out);
         } else if path.extension().is_some_and(|e| e == "rs") {
-            // The declaring file is not a consumer.
-            if path.ends_with("plugin.rs") {
+            // The declaring file is not a consumer, and neither is a test.
+            let is_test = path.components().any(|c| c.as_os_str() == "tests");
+            if path.ends_with("plugin.rs") || is_test {
                 continue;
             }
             if let Ok(text) = std::fs::read_to_string(&path) {
@@ -117,9 +143,21 @@ fn collect(dir: &Path, out: &mut String) {
                     Some(at) => text[..at].to_string(),
                     None => text,
                 };
-                out.push_str(&text);
-                out.push('\n');
+                out.push(text);
             }
+        }
+    }
+}
+
+/// Is `method` called anywhere in `files`, by the standard of `AMBIGUOUS`?
+fn is_called(method: &str, files: &[String]) -> bool {
+    match AMBIGUOUS.iter().find(|(name, _, _)| *name == method) {
+        Some((_, call, markers)) => files
+            .iter()
+            .any(|f| f.contains(call) && markers.iter().any(|m| f.contains(m))),
+        None => {
+            let call = format!(".{method}(");
+            files.iter().any(|f| f.contains(&call))
         }
     }
 }
@@ -133,7 +171,7 @@ fn the_trait_methods_are_actually_parsed() {
         methods.len() >= 5,
         "expected to parse several trait methods, got {methods:?}"
     );
-    for expected in ["fetch", "process", "export", "health"] {
+    for expected in ["fetch", "process", "export", "health", "get"] {
         assert!(
             methods.contains(expected),
             "the parser missed `{expected}`: {methods:?}"
@@ -148,7 +186,7 @@ fn every_plugin_trait_method_is_called_by_the_running_system() {
 
     let uncalled: Vec<&String> = methods
         .iter()
-        .filter(|m| !consumers.contains(&format!(".{m}(")))
+        .filter(|m| !is_called(m, &consumers))
         .collect();
 
     assert!(

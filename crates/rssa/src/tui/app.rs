@@ -303,9 +303,18 @@ impl App {
                             error.unwrap_or_else(|| "unknown error".into())
                         ),
                     ),
+                    // The breakdown, not just the total: "+3 new" on a feed
+                    // that carried forty entries invites the question this
+                    // answers. `merged`, `duplicates` and `filtered` had no
+                    // reader anywhere before this line.
                     RunStatus::Ok if stats.stored > 0 => self.log(
                         LogLevel::Info,
-                        format!("{} +{} new", self.feed_label(&source.0), stats.stored),
+                        format!(
+                            "{} +{} new ({})",
+                            self.feed_label(&source.0),
+                            stats.stored,
+                            stats.describe()
+                        ),
                     ),
                     _ => {}
                 }

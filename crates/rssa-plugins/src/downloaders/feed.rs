@@ -62,6 +62,14 @@ impl Downloader for FeedDownloader {
         };
 
         let response = ctx.http.get(target.url, request).await?;
+        // `ctx.run_id` is what ties a downloader's own logging back to the run
+        // the engine opened, and it is the reason the field is on `FetchCtx`.
+        tracing::debug!(
+            run = %ctx.run_id,
+            url = %target.url,
+            status = response.status,
+            "feed fetched"
+        );
         if response.is_not_modified() {
             return Ok(Fetched::not_modified());
         }

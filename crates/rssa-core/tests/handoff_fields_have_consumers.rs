@@ -18,11 +18,20 @@
 //! These structs are the plugin boundary. Their fields are `pub` in a library
 //! crate, so Rust's own dead-code analysis considers them used by definition
 //! and will never help.
-
+//!
+//! ## What is covered
+//!
+//! `Fetched`, `DownloadResult`, `DownloadError`, `CacheHints`, `BatchStats` and
+//! `FetchCtx`. The last two were added after an audit found the class alive in
+//! both of them while this file claimed the boundary was covered: `BatchStats`
+//! had three counters maintained by four stages and read by nothing, and
+//! `FetchCtx::run_id` was handed to every downloader and used by none. **Add a
+//! new hand-off struct here when you add one** — a guard that covers most of a
+//! boundary reads exactly like one that covers all of it.
 
 use rssa_core::bus::{DownloadError, DownloadResult};
 use rssa_core::model::{DomainId, SourceId};
-use rssa_core::plugin::{CacheHints, Fetched};
+use rssa_core::plugin::{BatchStats, CacheHints, Fetched};
 
 #[test]
 fn every_fetched_field_is_consumed() {
@@ -100,6 +109,69 @@ fn every_download_error_field_is_consumed() {
         transient: true,
         cancelled: false,
     };
+}
+
+#[test]
+fn every_batch_stat_is_consumed() {
+    // Maintained by the merge and by four separate stages, on a struct whose
+    // doc comment says it is "surfaced in the TUI". Three of the five were not:
+    // they were incremented diligently and read by nothing in the workspace.
+    let BatchStats {
+        // bookkeeper.rs → `runs().finish` → `items_found`.
+        found: _,
+        // plugin.rs `describe()` → the TUI activity log.
+        merged: _,
+        // likewise. Also accumulated in export.rs from the store's report.
+        duplicates: _,
+        // likewise.
+        filtered: _,
+        // bookkeeper.rs → `items_new`, and the backoff decision.
+        stored: _,
+    } = BatchStats::default();
+
+    // `describe` is the reader for three of them, so it has to actually name
+    // them. A version that quietly dropped one would leave this test green
+    // while restoring the defect.
+    let stats = BatchStats {
+        found: 40,
+        merged: 20,
+        duplicates: 12,
+        filtered: 5,
+        stored: 3,
+    };
+    let line = stats.describe();
+    for expected in ["40 found", "20 merged", "12 duplicate", "5 filtered"] {
+        assert!(
+            line.contains(expected),
+            "`describe` is the only reader these counters have; \
+             it must mention `{expected}`: {line}"
+        );
+    }
+}
+
+#[test]
+fn every_fetch_context_field_is_consumed() {
+    // The direction is inverted here: `FetchCtx` is what the engine HANDS a
+    // downloader, not what it asks one to produce. An unread field is still a
+    // lie, though — it advertises a capability the built-in downloaders do not
+    // demonstrate, so nothing shows an author how it is meant to be used.
+    //
+    // Not constructed: `http` is a trait object and `cancel` a token, and
+    // building either here would drag the plugin crate into `rssa-core`'s test.
+    // The destructure is what matters, and it is checked below.
+    fn _exhaustive(ctx: rssa_core::plugin::FetchCtx) {
+        let rssa_core::plugin::FetchCtx {
+            // Every downloader: the one client, so the user agent, body cap and
+            // conditional-request handling are applied in one place.
+            http: _,
+            // downloaders/feed.rs — logged, so a downloader's own tracing can be
+            // correlated with the run the engine opened.
+            run_id: _,
+            // download.rs `fetch_one` selects on it; downloaders that do long
+            // work check it so a shutdown does not wait for them.
+            cancel: _,
+        } = ctx;
+    }
 }
 
 #[test]
