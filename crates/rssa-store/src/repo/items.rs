@@ -1,7 +1,7 @@
 //! Item records, deduplication, and full-text search.
 
 use crate::dto::{json_to_value, table, ItemRow};
-use crate::repo::{db_err, is_unique_violation};
+use crate::repo::{self, db_err, is_unique_violation};
 use crate::Store;
 use rssa_core::model::{Item, ItemId, SourceId, TopicId};
 use rssa_core::{Error, Result};
@@ -128,6 +128,22 @@ impl<'a> Items<'a> {
             .map_err(|e| db_err("checking for duplicate items", e))
     }
 
+    /// One page of items, newest first.
+    ///
+    /// **The `ORDER BY` ends in `id` on purpose.** Without a unique tiebreak
+    /// the order is not total, and ties are the normal case rather than an edge
+    /// one: `merge` stamps every item of a batch with a single `Utc::now()`,
+    /// and a feed that publishes no dates leaves `published_at` NONE on all of
+    /// them, so a 200-item feed can produce 200 rows that compare exactly
+    /// equal. SurrealDB sorts with an unstable sort and applies `START`/`LIMIT`
+    /// afterwards, so the tied block is permuted per execution: page 2 repeats
+    /// rows from page 1 and drops others, and nothing reports it. `id` is
+    /// unique, so appending it makes the order total and every page a slice of
+    /// one sequence.
+    ///
+    /// This is offset paging and still cannot see rows inserted or deleted
+    /// between pages — see [`Self::scan_after`], which is what a job that must
+    /// visit every item exactly once uses instead.
     pub async fn list(&self, filter: &ItemFilter) -> Result<Vec<Item>> {
         let limit = if filter.limit == 0 {
             50
@@ -145,7 +161,7 @@ impl<'a> Items<'a> {
                    AND ($since = NONE OR fetched_at >= $since)
                    AND ($unread = false OR read = false)
                    AND ($starred = false OR starred = true)
-                 ORDER BY published_at DESC, fetched_at DESC
+                 ORDER BY published_at DESC, fetched_at DESC, id DESC
                  LIMIT $limit START $offset",
             )
             .bind(("src", filter.source.as_ref().map(|s| s.0.clone())))
@@ -297,16 +313,28 @@ impl<'a> Items<'a> {
     /// Attach topics to an item, replacing whatever it had.
     /// Add one topic to an item, if it does not already carry it.
     ///
-    /// One statement, so two people tagging the same item at once cannot lose
-    /// one of the tags — which a read, modify and write from the handler would.
-    /// `+=` on a SurrealDB array is a set-union for record links.
+    /// One statement for the write, so two people tagging the same item at once
+    /// cannot lose one of the tags — which a read, modify and write from the
+    /// handler would. `+=` on a SurrealDB array is a set-union for record
+    /// links.
+    ///
+    /// The topic's existence is checked **inside the same transaction**, not by
+    /// the caller beforehand. The API does resolve the topic first, but that is
+    /// a round trip earlier: a `DELETE /topics/{id}` landing in between left
+    /// the item carrying the id of a topic that no longer exists — a state
+    /// `docs/data-model.md` calls impossible and nothing scrubs afterwards.
+    /// Reading the topic row here puts it in this transaction's read set, so
+    /// the two conflict and one of them loses, which is the point.
     pub async fn add_topic(&self, id: &ItemId, topic: &TopicId) -> Result<()> {
         self.store
             .db()
-            .query(
-                "UPDATE type::record($tb, $id) SET topics += type::record($ttb, $topic)
-                 WHERE type::record($ttb, $topic) NOT IN topics",
-            )
+            .query(repo::atomic(
+                "LET $t = type::record($ttb, $topic);
+                 IF array::len((SELECT VALUE id FROM topic WHERE id = $t)) = 0 {
+                     THROW 'no such topic';
+                 };
+                 UPDATE type::record($tb, $id) SET topics += $t WHERE $t NOT IN topics;",
+            ))
             .bind(("tb", table::ITEM))
             .bind(("id", id.0.clone()))
             .bind(("ttb", table::TOPIC))
@@ -439,41 +467,46 @@ impl<'a> Items<'a> {
             // mutability and is not a sound map key.
             let mut per_source: std::collections::HashMap<String, (RecordId, i64)> =
                 std::collections::HashMap::new();
-            let mut ids = Vec::with_capacity(found);
+            let mut ids: Vec<(String, RecordId)> = Vec::with_capacity(found);
             for row in doomed {
-                per_source
-                    .entry(crate::dto::key_of(&row.source))
-                    .or_insert((row.source, 0))
-                    .1 += 1;
-                ids.push(row.id);
+                let key = crate::dto::key_of(&row.source);
+                per_source.entry(key.clone()).or_insert((row.source, 0)).1 += 1;
+                ids.push((key, row.id));
             }
 
-            self.store
-                .db()
-                .query("DELETE item WHERE id IN $ids")
-                .bind(("ids", ids))
-                .await
-                .map_err(|e| db_err("pruning items", e))?
-                .check()
-                .map_err(|e| db_err("pruning items", e))?;
-
+            // One transaction per source, carrying that source's deletions AND
+            // its decrement. They used to be two independent queries with the
+            // decrement's error merely logged: the delete committed, a write
+            // conflict with the ingest lane on the same `source` row lost the
+            // decrement, `prune_before` still returned the full count, and
+            // `item_count` stayed permanently high with nothing anywhere to
+            // recompute it. The counter is only trustworthy if it moves with
+            // the rows.
+            //
             // Clamped at zero: the counter is a cache of a count, and a cache
             // that has drifted must not go negative when it is corrected.
-            for (_, (source, n)) in per_source {
-                if let Err(e) = self
-                    .store
+            let mut by_source: std::collections::HashMap<String, Vec<RecordId>> =
+                std::collections::HashMap::new();
+            for (key, id) in ids {
+                by_source.entry(key).or_default().push(id);
+            }
+
+            for (key, (source, n)) in per_source {
+                let ids = by_source.remove(&key).unwrap_or_default();
+                self.store
                     .db()
-                    .query(
-                        "UPDATE $source SET item_count =
-                             IF item_count > $n THEN item_count - $n ELSE 0 END",
-                    )
+                    .query(repo::atomic(
+                        "DELETE item WHERE id IN $ids;
+                         UPDATE $source SET item_count =
+                             IF item_count > $n THEN item_count - $n ELSE 0 END;",
+                    ))
+                    .bind(("ids", ids))
                     .bind(("source", source))
                     .bind(("n", n))
                     .await
-                    .and_then(|r| r.check().map(|_| ()))
-                {
-                    tracing::warn!("could not adjust a feed's item count after pruning: {e}");
-                }
+                    .map_err(|e| db_err("pruning items", e))?
+                    .check()
+                    .map_err(|e| db_err("pruning items", e))?;
             }
 
             removed += found as u64;

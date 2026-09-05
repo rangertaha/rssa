@@ -933,3 +933,103 @@ async fn pruning_counts_what_it_deleted_not_the_change_in_table_size() {
         "and only the aged rows went"
     );
 }
+
+/// Paging over rows that tie must not repeat or lose any of them.
+///
+/// Ties are the normal case, not an edge one: `merge` stamps a whole batch with
+/// one `Utc::now()`, and a feed that publishes no dates leaves `published_at`
+/// NONE on every item, so a single poll can produce two hundred rows that
+/// compare exactly equal under `ORDER BY published_at DESC, fetched_at DESC`.
+/// Without a unique tiebreak SurrealDB's unstable sort permutes that block on
+/// each execution, and page two returns rows page one already showed while
+/// others are never returned at all.
+///
+/// This checks the property end to end; it is NOT the guard. Whether a given
+/// run permutes the tied block is the sort implementation's business, and the
+/// in-memory engine happens not to for sixty rows — so this test passes against
+/// the broken query. The guard that actually fails on the defect is
+/// `tests/offset_paging_needs_a_total_order.rs`, which reads the `ORDER BY`.
+#[tokio::test]
+async fn paging_over_tied_items_visits_each_exactly_once() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/tied.xml").await;
+
+    // Every item identical in both sort keys: no dates, one instant.
+    let at = chrono::Utc::now();
+    const N: usize = 60;
+    for i in 0..N {
+        let mut it = item(&source, &format!("fp-{i}"), &format!("Story {i}"));
+        it.published_at = None;
+        it.fetched_at = at;
+        store.items().insert(&it).await.unwrap();
+    }
+
+    // Page through, twice over, so a permutation between calls shows up.
+    const PAGE: usize = 7;
+    let mut seen: Vec<String> = Vec::new();
+    let mut offset = 0;
+    loop {
+        let page = store
+            .items()
+            .list(&ItemFilter {
+                limit: PAGE,
+                offset,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        if page.is_empty() {
+            break;
+        }
+        seen.extend(page.iter().map(|i| i.fingerprint.clone()));
+        offset += PAGE;
+        assert!(offset < N * 4, "paging did not terminate");
+    }
+
+    let unique: std::collections::BTreeSet<&String> = seen.iter().collect();
+    assert_eq!(
+        unique.len(),
+        seen.len(),
+        "an item was returned on two pages: the order is not total, so the tied \
+         block moves under the offset"
+    );
+    assert_eq!(
+        unique.len(),
+        N,
+        "paging returned {} of {N} items — the rest are unreachable",
+        unique.len()
+    );
+}
+
+/// Tagging with a topic that does not exist must fail, not store a dangling id.
+///
+/// `docs/data-model.md` says an item never carries the id of a topic that is
+/// not there, and nothing scrubs one afterwards. The API resolves the topic a
+/// round trip before the write, which leaves room for a `DELETE /topics/{id}`
+/// in between, so the existence check belongs in the same transaction as the
+/// write.
+#[tokio::test]
+async fn tagging_with_a_topic_that_does_not_exist_is_refused() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/tags.xml").await;
+    let id = store
+        .items()
+        .insert(&item(&source, "fp-tag", "Taggable"))
+        .await
+        .unwrap()
+        .expect("a new item");
+
+    let ghost = TopicId::new("ghost");
+    let err = store.items().add_topic(&id, &ghost).await;
+    assert!(
+        err.is_err(),
+        "tagging with a topic that was never created must be refused"
+    );
+
+    let fresh = store.items().get(&id).await.unwrap().expect("the item");
+    assert!(
+        fresh.topics.is_empty(),
+        "the item must not carry a topic that does not exist: {:?}",
+        fresh.topics
+    );
+}
