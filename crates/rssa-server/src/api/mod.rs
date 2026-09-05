@@ -71,11 +71,29 @@ pub fn router(engine: Engine) -> Router {
         None => api,
     };
 
+    // No CORS layer, deliberately.
+    //
+    // This used to be `CorsLayer::permissive()`, which is
+    // `Access-Control-Allow-Origin: *` with any method and any header, applied
+    // outside the bearer-token middleware. Nothing rssa ships is a browser —
+    // the CLI and the TUI are native HTTP clients, and the same-origin policy
+    // does not apply to them — so those headers bought nothing and cost the
+    // whole database.
+    //
+    // The default deployment is loopback with no token, which `Config::validate`
+    // treats as safe: a non-loopback listener refuses to start without one. That
+    // reasoning holds only because a remote attacker cannot reach 127.0.0.1 —
+    // and permissive CORS handed the reach to every web page the user had open.
+    // `fetch('http://127.0.0.1:8787/api/v1/items')` from any site read every
+    // stored article, and a preflighted `DELETE /api/v1/domains/{id}` removed a
+    // site with all its feeds and items.
+    //
+    // If a browser client is ever wanted, add an explicit allow-list of origins
+    // from the config. Do not reintroduce `permissive()`.
     Router::new()
         .route("/healthz", get(health))
         .nest("/api/v1", api)
         .layer(tower_http::trace::TraceLayer::new_for_http())
-        .layer(tower_http::cors::CorsLayer::permissive())
         .with_state(state)
 }
 

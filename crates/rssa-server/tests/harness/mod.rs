@@ -127,6 +127,10 @@ pub struct Harness {
     /// hours of real time to reach — a long backoff window, an aged item — and
     /// then assert on behaviour through the public API as usual.
     pub store: rssa_store::Store,
+    /// `http://host:port` of the server, for the handful of assertions that
+    /// have to be made about the HTTP layer itself rather than about a call —
+    /// response headers, for instance.
+    pub base: String,
     cancel: tokio_util::sync::CancellationToken,
 }
 
@@ -181,6 +185,7 @@ impl Harness {
             client,
             origin,
             store,
+            base: format!("http://{addr}"),
             cancel,
         }
     }

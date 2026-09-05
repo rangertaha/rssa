@@ -4481,6 +4481,7 @@ dependencies = [
  "chrono",
  "futures",
  "humantime",
+ "reqwest",
  "rssa-client",
  "rssa-core",
  "rssa-plugins",

@@ -35,6 +35,11 @@
 //! evidence for `HttpClient::get`. When you add a trait method with a name
 //! common enough to collide, add it there too: the sentinel test will not tell
 //! you, because a colliding name looks like a pass.
+//!
+//! Three of the eight methods needed that treatment, and the first attempt at
+//! this file listed only one of them — `flush` was passing on
+//! `std::io::stdout().flush()`, and `build` on reqwest's builder. Assume a
+//! short method name collides until you have checked that it does not.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -109,7 +114,15 @@ fn plugin_trait_methods() -> BTreeSet<String> {
 /// the trait itself, or the context that hands it out, leaves only the real
 /// callers: `robots.rs` holds an `Arc<dyn HttpClient>`, and the downloaders
 /// reach it through `FetchCtx`.
-const AMBIGUOUS: &[(&str, &str, &[&str])] = &[("get", "http.get(", &["HttpClient", "FetchCtx"])];
+const AMBIGUOUS: &[(&str, &str, &[&str])] = &[
+    // `.get(` is HashMap, BTreeMap, the store's repositories, and half of std.
+    ("get", "http.get(", &["HttpClient", "FetchCtx"]),
+    // `.flush(` is every `std::io::Write` in the CLI and in the JSONL exporter,
+    // including one inside the exporter that implements this very trait.
+    ("flush", "exporter.flush(", &["Exporter"]),
+    // `.build(` is reqwest's, tokio's, and every other builder in the tree.
+    ("build", ".build(cfg)", &["Registry", "PluginConfig"]),
+];
 
 /// Non-test source of the whole workspace, file by file.
 ///

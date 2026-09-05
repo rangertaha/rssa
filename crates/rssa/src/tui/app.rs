@@ -305,8 +305,17 @@ impl App {
                     ),
                     // The breakdown, not just the total: "+3 new" on a feed
                     // that carried forty entries invites the question this
-                    // answers. `merged`, `duplicates` and `filtered` had no
-                    // reader anywhere before this line.
+                    // answers.
+                    //
+                    // Logged whether or not anything was stored, and that is
+                    // the point rather than an afterthought. Gating on
+                    // `stored > 0` left the steady-state poll — forty entries
+                    // arrive, `dedupe` recognises all forty, nothing is new —
+                    // logging nothing at all, which is exactly the run whose
+                    // outcome looks inexplicable. It also meant `duplicates`
+                    // and `merged` still had no reachable reader in the case
+                    // they were added for. `RunStarted` already logs a line per
+                    // poll, so this does not change the shape of the log.
                     RunStatus::Ok if stats.stored > 0 => self.log(
                         LogLevel::Info,
                         format!(
@@ -316,7 +325,19 @@ impl App {
                             stats.describe()
                         ),
                     ),
-                    _ => {}
+                    RunStatus::Ok => self.log(
+                        LogLevel::Info,
+                        format!(
+                            "{} nothing new ({})",
+                            self.feed_label(&source.0),
+                            stats.describe()
+                        ),
+                    ),
+                    RunStatus::Unchanged => self.log(
+                        LogLevel::Info,
+                        format!("{} unchanged (304)", self.feed_label(&source.0)),
+                    ),
+                    RunStatus::Skipped | RunStatus::Running => {}
                 }
                 // The feed's counters and status changed, so re-read them.
                 self.refresh_feed(&source.0).await;
@@ -751,6 +772,49 @@ mod tests {
             feed("3", "https://b.example.com/feed", 12, SourceStatus::Ok),
         ];
         app
+    }
+
+    #[tokio::test]
+    async fn a_poll_that_stores_nothing_still_says_what_happened() {
+        // The run every aggregator does most often: forty entries arrive, all
+        // forty are already stored, nothing is new. That outcome used to be
+        // logged as nothing at all, because the only `RunFinished` line was
+        // gated on `stored > 0` — so the one run whose result looks
+        // inexplicable was the one the log stayed silent about.
+        //
+        // It is also what made `BatchStats::duplicates` and `merged` unread in
+        // practice. `handoff_fields_have_consumers` could not see that: it
+        // checks that `describe()` names each counter, not that anything ever
+        // calls `describe()` on a batch that has any. This test is the other
+        // half, and it belongs here, at the call site.
+        let mut app = app();
+        app.apply(rssa_core::bus::Event::RunFinished {
+            run_id: Default::default(),
+            source: rssa_core::model::SourceId::new("1"),
+            status: rssa_core::model::RunStatus::Ok,
+            stats: rssa_core::plugin::BatchStats {
+                found: 40,
+                duplicates: 40,
+                ..Default::default()
+            },
+            elapsed_ms: 12,
+            error: None,
+            transient: false,
+            at: chrono::Utc::now(),
+        })
+        .await;
+
+        let line = app
+            .log
+            .iter()
+            .map(|l| l.text.clone())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            line.contains("40 found") && line.contains("40 duplicate"),
+            "a completed run must account for itself even when it stored \
+             nothing: {line:?}"
+        );
     }
 
     #[test]

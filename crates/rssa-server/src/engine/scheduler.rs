@@ -25,7 +25,19 @@ use tokio_util::sync::CancellationToken;
 /// One timer: a source, one of its schedule expressions, and when it next fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
+    /// When this timer fires: the schedule's own time plus the source's jitter.
     at: DateTime<Utc>,
+    /// The schedule's own time, before jitter — and what the NEXT one is
+    /// computed from.
+    ///
+    /// Keeping both is the whole point. Rescheduling from `at` fed the jittered
+    /// time back into the schedule and then added the jitter again, so every
+    /// hop grew by one jitter: with the stock 30s jitter, `@every 1m` polled
+    /// every 90 seconds, permanently, while `schedule.rs` and
+    /// `docs/scheduler.md` both say `@every` is a fixed period from the last
+    /// fire. Jitter is meant to be a constant offset that spreads sources
+    /// apart, not an addition to everyone's interval.
+    base: DateTime<Utc>,
     source: SourceId,
     /// Index into the source's `schedules`, so a source with two identical
     /// expressions still gets two independent timers.
@@ -117,9 +129,10 @@ impl Planner {
         }
 
         for (slot, schedule) in schedules.iter().enumerate() {
-            if let Some(at) = self.next_fire(&id, schedule, now) {
+            if let Some((at, base)) = self.next_fire(&id, schedule, now) {
                 self.heap.push(Reverse(Entry {
                     at,
+                    base,
                     source: id.clone(),
                     slot,
                 }));
@@ -183,10 +196,22 @@ impl Planner {
             let expr = schedule.expr().to_string();
 
             // Reschedule from the planned time, not from `now`, so a late tick
-            // does not make every subsequent fire drift later.
-            if let Some(next) = self.next_fire(&entry.source, schedule, entry.at.max(now)) {
+            // does not make every subsequent fire drift later — and from the
+            // UNJITTERED time, so the jitter stays an offset instead of being
+            // added to the interval again on every hop.
+            //
+            // `now - jitter` is the floor rather than `now`: the two differ by
+            // exactly the jitter at a punctual tick, so comparing against `now`
+            // itself always won and reintroduced the compounding it was written
+            // to avoid. Against `now - jitter` a punctual tick keeps the planned
+            // base, and a daemon that stalled for hours still skips every
+            // occurrence it missed — in one step, not one loop iteration each.
+            let jitter = self.jitter_of(&entry.source);
+            let after = entry.base.max(now - jitter);
+            if let Some((at, base)) = self.next_fire(&entry.source, schedule, after) {
                 self.heap.push(Reverse(Entry {
-                    at: next,
+                    at,
+                    base,
                     ..entry.clone()
                 }));
             }
@@ -200,16 +225,26 @@ impl Planner {
         due
     }
 
-    /// The next fire time, offset by this source's stable jitter.
+    /// This source's stable jitter: the same value every time, derived from its
+    /// id, so two feeds on one schedule are spread apart but neither wanders.
+    fn jitter_of(&self, id: &SourceId) -> chrono::Duration {
+        chrono::Duration::from_std(jitter_for(id.as_str(), self.config.jitter)).unwrap_or_default()
+    }
+
+    /// The next fire time and the schedule time it came from.
+    ///
+    /// Both are returned because the caller needs both: the jittered one to
+    /// sleep until, and the plain one to compute the hop after this. Returning
+    /// only the jittered time is what let it compound.
     fn next_fire(
         &self,
         id: &SourceId,
         schedule: &Schedule,
         after: DateTime<Utc>,
-    ) -> Option<DateTime<Utc>> {
+    ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
         let base = schedule.next_after(after)?;
-        let jitter = jitter_for(id.as_str(), self.config.jitter);
-        base.checked_add_signed(chrono::Duration::from_std(jitter).ok()?)
+        let at = base.checked_add_signed(self.jitter_of(id))?;
+        Some((at, base))
     }
 }
 
@@ -610,6 +645,76 @@ mod tests {
         for t in [a, b] {
             assert!(t >= at("2026-09-04T11:00:00Z"));
             assert!(t < at("2026-09-04T11:10:00Z"));
+        }
+    }
+
+    #[test]
+    fn jitter_offsets_a_schedule_without_lengthening_its_period() {
+        // Jitter spreads sources apart; it must not change how often any of
+        // them runs. Rescheduling from the *jittered* time fed it back into the
+        // schedule and added it again, so every hop grew by one jitter: with
+        // the stock 30s jitter, `@every 1m` polled every 90 seconds — forever,
+        // and silently, because nothing compares a fire time to the one before
+        // it. Every timing test in this file used a zero-jitter planner, which
+        // is precisely the configuration in which the bug cannot appear.
+        let mut p = Planner::new(SchedulerConfig {
+            jitter: std::time::Duration::from_secs(30),
+            ..Default::default()
+        });
+        let id = SourceId::new("s1");
+        let start = at("2026-09-04T10:00:00Z");
+        p.upsert(&source("s1", &["@every 1m"]), start);
+
+        let mut fires = Vec::new();
+        for _ in 0..5 {
+            // Fire exactly on time: a punctual tick is the case in which the
+            // compounding was invisible, because `now` and the planned time
+            // agree except for the jitter.
+            let next = p.next_run_of(&id).expect("the timer is always re-armed");
+            p.take_due(next);
+            fires.push(next);
+        }
+
+        for pair in fires.windows(2) {
+            assert_eq!(
+                (pair[1] - pair[0]).num_seconds(),
+                60,
+                "`@every 1m` means every minute, whatever the jitter. Fires: {fires:?}"
+            );
+        }
+
+        // ...and the jitter is still there, as a constant offset.
+        assert_eq!(
+            (fires[0] - start).num_seconds(),
+            60 + jitter_for("s1", std::time::Duration::from_secs(30)).as_secs() as i64,
+            "the first fire is the schedule's own time plus this source's jitter"
+        );
+    }
+
+    #[test]
+    fn a_cron_schedule_keeps_every_one_of_its_occurrences_under_jitter() {
+        // The same compounding, in the shape that loses runs rather than
+        // stretching them: a quarter-hourly feed must fire four times an hour.
+        let mut p = Planner::new(SchedulerConfig {
+            jitter: std::time::Duration::from_secs(300),
+            ..Default::default()
+        });
+        let id = SourceId::new("s1");
+        p.upsert(&source("s1", &["*/15 * * * *"]), at("2026-09-04T10:00:00Z"));
+
+        let mut fires = Vec::new();
+        for _ in 0..4 {
+            let next = p.next_run_of(&id).expect("the timer is always re-armed");
+            p.take_due(next);
+            fires.push(next);
+        }
+
+        for pair in fires.windows(2) {
+            assert_eq!(
+                (pair[1] - pair[0]).num_minutes(),
+                15,
+                "no occurrence may be skipped: {fires:?}"
+            );
         }
     }
 

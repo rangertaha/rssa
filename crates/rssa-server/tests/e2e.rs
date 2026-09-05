@@ -1259,3 +1259,56 @@ async fn an_adopted_title_is_cleaned_and_bounded() {
          inside it: {title:?}"
     );
 }
+
+#[tokio::test]
+async fn the_api_sends_no_cross_origin_headers() {
+    // The default deployment is loopback with no token, and `Config::validate`
+    // calls that safe because a non-loopback listener refuses to start without
+    // one. That reasoning holds only while a remote attacker cannot reach
+    // 127.0.0.1 — and `CorsLayer::permissive()`, which sat outside the bearer
+    // middleware, handed the reach to every web page the user had open. Any
+    // site could read the whole item store, and preflight a DELETE that removed
+    // a domain with every feed and item beneath it.
+    //
+    // Nothing rssa ships is a browser, so the correct number of CORS headers is
+    // zero. A browser client would need an explicit origin allow-list.
+    let h = harness::Harness::start().await;
+    let http = reqwest::Client::new();
+
+    let response = http
+        .get(format!("{}/api/v1/feeds", h.base))
+        .header("Origin", "https://evil.example")
+        .send()
+        .await
+        .expect("the API answers");
+
+    assert!(response.status().is_success());
+    for header in [
+        "access-control-allow-origin",
+        "access-control-allow-credentials",
+    ] {
+        assert!(
+            response.headers().get(header).is_none(),
+            "{header} must not be sent: it is what lets a page on another \
+             origin read this response. Got {:?}",
+            response.headers().get(header)
+        );
+    }
+
+    // The preflight for a destructive verb must not be answered either.
+    let preflight = http
+        .request(reqwest::Method::OPTIONS, format!("{}/api/v1/feeds", h.base))
+        .header("Origin", "https://evil.example")
+        .header("Access-Control-Request-Method", "DELETE")
+        .send()
+        .await
+        .expect("the API answers a preflight somehow");
+
+    assert!(
+        preflight
+            .headers()
+            .get("access-control-allow-methods")
+            .is_none(),
+        "a preflight must not be granted; that is what authorises the DELETE"
+    );
+}

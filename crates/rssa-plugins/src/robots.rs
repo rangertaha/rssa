@@ -27,6 +27,13 @@
 //! a refresh blipped — and the refresh comes due precisely when a long-running
 //! daemon has the most work queued against that host.
 //!
+//! `Crawl-delay` is parsed but **not honoured**. It had an accessor that
+//! nothing called — a capability advertised and never delivered, which is worse
+//! than not offering it. The politeness lever rssa actually has is
+//! `scheduler.per_host_concurrent`, which bounds simultaneous connections to
+//! one publisher; spacing successive requests out in time is a separate feature
+//! with its own configuration, and it does not exist yet.
+//!
 //! Loads are **single-flight per host**: twenty feeds on one publisher coming
 //! due together issue one `robots.txt` request between them, not twenty. That is
 //! what "one extra request per host per TTL" at the top of this file means, and
@@ -82,15 +89,6 @@ impl Entry {
             Rules::Known(None) | Rules::Unavailable => true,
         }
     }
-
-    fn crawl_delay(&self) -> Option<Duration> {
-        match &self.rules {
-            Rules::Known(Some(robot)) => robot
-                .delay
-                .map(|secs| Duration::from_secs_f32(secs.max(0.0))),
-            Rules::Known(None) | Rules::Unavailable => None,
-        }
-    }
 }
 
 /// Per-host robots.txt rules, fetched on demand and cached.
@@ -130,21 +128,47 @@ impl Robots {
             }
         }
 
-        let refreshed = self.load(url, held.take()).await;
-        let allowed = refreshed.allows(url);
-        *held = Some(refreshed);
-        allowed
-    }
+        // Nothing is removed from the slot before the request. An earlier
+        // version passed `held.take()` into the load, which empties the slot
+        // and only then suspends — so a dropped future (the download lane runs
+        // every `allows` inside a `select!` on the fetch timeout and the
+        // cancellation token) left the slot at `None`. The nineteen other feeds
+        // waiting on this host's lock would then see an empty cache, and one
+        // more transient failure would give them `Unavailable`, which allows
+        // everything. Preserving the rules through a failed refresh was the
+        // entire point of the commit that introduced it.
+        let refreshed = self.fetch_rules(url).await;
 
-    /// The host's `Crawl-delay`, if it declares one.
-    pub async fn crawl_delay(&self, url: &Url) -> Option<Duration> {
-        let key = host_key(url)?;
-        let slot = {
-            let hosts = self.hosts.read().await;
-            hosts.get(&key).cloned()
-        }?;
-        let held = slot.lock().await;
-        held.as_ref().and_then(|e| e.crawl_delay())
+        match refreshed {
+            Some(rules) => {
+                *held = Some(Entry {
+                    rules,
+                    fetched_at: Instant::now(),
+                    refresh_failed: false,
+                });
+            }
+            // Unreachable. Keep what the host already told us, if anything, and
+            // put it on the short retry clock.
+            None => match held.as_mut() {
+                Some(entry) if matches!(entry.rules, Rules::Known(_)) => {
+                    tracing::debug!(
+                        %url,
+                        "keeping the rules this host last gave us; the refresh failed"
+                    );
+                    entry.fetched_at = Instant::now();
+                    entry.refresh_failed = true;
+                }
+                _ => {
+                    *held = Some(Entry {
+                        rules: Rules::Unavailable,
+                        fetched_at: Instant::now(),
+                        refresh_failed: false,
+                    })
+                }
+            },
+        }
+
+        held.as_ref().expect("just written").allows(url)
     }
 
     /// The lock for one host, created on first use.
@@ -160,14 +184,15 @@ impl Robots {
             .clone()
     }
 
-    /// Fetch and parse a host's robots.txt, falling back to `previous`.
+    /// Fetch and parse a host's robots.txt.
     ///
-    /// `previous` is what we already knew. A failed request must not throw it
-    /// away: rules the host gave us are better evidence about that host than
-    /// the permissive assumption we make for a host we have never reached.
-    async fn load(&self, url: &Url, previous: Option<Entry>) -> Entry {
-        let rules = match self.fetch(url).await {
-            RobotsTxt::Body(body) => Rules::Known(
+    /// `None` means the request did not complete, which is different from a
+    /// host that answered "no rules" — see the module header. The caller keeps
+    /// whatever it already knew in that case, which is why this returns the
+    /// outcome rather than writing the cache itself.
+    async fn fetch_rules(&self, url: &Url) -> Option<Rules> {
+        match self.fetch(url).await {
+            RobotsTxt::Body(body) => Some(Rules::Known(
                 match texting_robots::Robot::new(&self.user_agent, body.as_bytes()) {
                     Ok(robot) => Some(robot),
                     Err(e) => {
@@ -177,30 +202,9 @@ impl Robots {
                         None
                     }
                 },
-            ),
-            RobotsTxt::NoRules => Rules::Known(None),
-            RobotsTxt::Unavailable => {
-                if let Some(previous) = previous {
-                    if matches!(previous.rules, Rules::Known(_)) {
-                        tracing::debug!(
-                            %url,
-                            "keeping the rules this host last gave us; the refresh failed"
-                        );
-                        return Entry {
-                            rules: previous.rules,
-                            fetched_at: Instant::now(),
-                            refresh_failed: true,
-                        };
-                    }
-                }
-                Rules::Unavailable
-            }
-        };
-
-        Entry {
-            rules,
-            fetched_at: Instant::now(),
-            refresh_failed: false,
+            )),
+            RobotsTxt::NoRules => Some(Rules::Known(None)),
+            RobotsTxt::Unavailable => None,
         }
     }
 
@@ -315,6 +319,47 @@ mod tests {
             http.request_count("https://example.com/robots.txt") > before,
             "rules kept through a failed refresh are re-asked for within \
              minutes, not held for the full TTL"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refresh_abandoned_mid_request_leaves_the_rules_in_place() {
+        // Every `allows` runs inside the download lane's `select!` on the fetch
+        // timeout and the cancellation token, so its future is dropped, not
+        // awaited to completion. A version of this code emptied the host's slot
+        // *before* awaiting the request; dropping the future then left the
+        // cache at `None`, and the next transient failure turned a host that
+        // says `Disallow: /` into one that allows everything.
+        let http = Arc::new(
+            FakeHttpClient::new()
+                .with(
+                    "https://example.com/robots.txt",
+                    "User-agent: *\nDisallow: /\n",
+                    "text/plain",
+                )
+                .slow(Duration::from_millis(200)),
+        );
+        let robots = Arc::new(Robots::new(http.clone(), "rssa-test"));
+
+        assert!(!robots.allows(&url("https://example.com/feed.xml")).await);
+
+        // The answer falls due, and the refresh is abandoned part-way.
+        robots.age_entries(TTL + Duration::from_secs(1)).await;
+        let refreshing = {
+            let robots = robots.clone();
+            tokio::spawn(async move { robots.allows(&url("https://example.com/feed.xml")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        refreshing.abort();
+        let _ = refreshing.await;
+
+        // The next attempt fails outright, so nothing new is learned.
+        http.fail_next("https://example.com/robots.txt", 10);
+        assert!(
+            !robots.allows(&url("https://example.com/feed.xml")).await,
+            "an abandoned refresh must leave the cache exactly as it found it: \
+             the host still says Disallow: /, and nothing since has said \
+             otherwise"
         );
     }
 
@@ -516,18 +561,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_declared_crawl_delay_is_reported() {
+    async fn a_crawl_delay_does_not_stop_the_rest_of_the_file_being_honoured() {
+        // `Crawl-delay` is not honoured — see the module header — but a file
+        // that declares one still has rules, and they must apply. This replaces
+        // a test that asserted an accessor nothing called ever returned the
+        // right number, which was true and worth nothing.
         let http = FakeHttpClient::new().with(
             "https://example.com/robots.txt",
-            "User-agent: *\nCrawl-delay: 10\n",
+            "User-agent: *\nCrawl-delay: 10\nDisallow: /private\n",
             "text/plain",
         );
         let robots = Robots::new(Arc::new(http), "rssa/0.1");
 
-        robots.allows(&url("https://example.com/x")).await;
-        assert_eq!(
-            robots.crawl_delay(&url("https://example.com/x")).await,
-            Some(Duration::from_secs(10))
-        );
+        assert!(robots.allows(&url("https://example.com/x")).await);
+        assert!(!robots.allows(&url("https://example.com/private/x")).await);
     }
 }
