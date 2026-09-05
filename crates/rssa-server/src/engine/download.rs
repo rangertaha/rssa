@@ -201,10 +201,9 @@ async fn fetch_one(
 
     tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err(Error::transient(
-            name,
-            anyhow::anyhow!("cancelled during shutdown"),
-        )),
+        // Not a failure: see `Error::Cancelled`. Recording this as one gave
+        // every feed mid-fetch at restart a failure and a backoff.
+        _ = cancel.cancelled() => Err(Error::cancelled(name)),
         result = tokio::time::timeout(pool.config.timeout, fetch) => match result {
             Ok(r) => r,
             Err(_) => Err(Error::transient(

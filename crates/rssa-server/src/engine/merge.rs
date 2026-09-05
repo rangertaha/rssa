@@ -38,6 +38,10 @@ struct Pending {
     /// `(downloader name, items)` for each downloader that produced items.
     contributions: Vec<(String, Vec<RawItem>)>,
     errors: Vec<String>,
+    /// Whether every failure so far was our own shutdown rather than a fault
+    /// of the source. Such a run is `Skipped`, which the bookkeeper does not
+    /// charge against the source.
+    all_cancelled: bool,
     /// Whether every failure so far was transient. A run is only treated as
     /// permanently broken when nothing that failed might succeed next time.
     all_transient: bool,
@@ -84,6 +88,7 @@ pub async fn run(
             reported: 0,
             contributions: Vec::new(),
             errors: Vec::new(),
+            all_cancelled: true,
             all_transient: true,
             any_not_modified: false,
             started: std::time::Instant::now(),
@@ -153,6 +158,7 @@ pub async fn run(
             Err(e) => {
                 // A run counts as permanently broken only when nothing that
                 // failed might succeed next time.
+                entry.all_cancelled &= e.cancelled;
                 entry.all_transient &= e.transient;
                 entry
                     .errors
@@ -169,6 +175,7 @@ pub async fn run(
             domain,
             contributions,
             errors,
+            all_cancelled,
             all_transient,
             any_not_modified,
             started,
@@ -185,7 +192,10 @@ pub async fn run(
         // Nothing to process: report the run and move on without troubling the
         // pipeline. An unchanged feed takes this path on almost every poll.
         if items.is_empty() {
-            let status = if !errors.is_empty() {
+            let status = if !errors.is_empty() && all_cancelled {
+                // We stopped it, so it is not the source's failure.
+                RunStatus::Skipped
+            } else if !errors.is_empty() {
                 RunStatus::Failed
             } else if any_not_modified {
                 RunStatus::Unchanged
@@ -564,6 +574,7 @@ mod tests {
             Err(DownloadError {
                 message: "connection refused".into(),
                 transient: true,
+                cancelled: false,
             }),
         )])
         .await;

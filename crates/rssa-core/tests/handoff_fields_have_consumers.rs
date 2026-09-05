@@ -19,6 +19,7 @@
 //! crate, so Rust's own dead-code analysis considers them used by definition
 //! and will never help.
 
+
 use rssa_core::bus::{DownloadError, DownloadResult};
 use rssa_core::model::{DomainId, SourceId};
 use rssa_core::plugin::{CacheHints, Fetched};
@@ -55,6 +56,7 @@ fn every_download_result_field_is_consumed() {
         outcome: Err(DownloadError {
             message: String::new(),
             transient: true,
+            cancelled: false,
         }),
     };
 
@@ -75,6 +77,29 @@ fn every_download_result_field_is_consumed() {
         // hard the bookkeeper backs the source off.
         outcome: _,
     } = result;
+}
+
+#[test]
+fn every_download_error_field_is_consumed() {
+    // Constructing `DownloadResult` above is not enough: it only proves the
+    // fields exist. The error's own fields decide what happens to the source,
+    // so they get their own exhaustive destructure.
+    let DownloadError {
+        // merge.rs → the run's `error`, shown by `rssa feed show` and the TUI.
+        message: _,
+        // bookkeeper.rs — a transient failure is retried soon; a permanent one
+        // (robots.txt says no) backs the source off far harder.
+        transient: _,
+        // merge.rs — a fetch abandoned at shutdown is not a failure at all. The
+        // run becomes `Skipped` and the backoff curve is left alone. Without
+        // this, a systemd restart gave every feed mid-fetch a failure, and a
+        // restart loop walked healthy sources up the curve.
+        cancelled: _,
+    } = DownloadError {
+        message: String::new(),
+        transient: true,
+        cancelled: false,
+    };
 }
 
 #[test]

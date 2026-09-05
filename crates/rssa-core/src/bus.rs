@@ -103,6 +103,14 @@ pub struct DownloadError {
     pub message: String,
     /// Whether the engine should retry with backoff rather than give up.
     pub transient: bool,
+    /// The fetch was abandoned because the engine is stopping.
+    ///
+    /// Distinct from a failure, because it is not the publisher's fault. A run
+    /// abandoned at shutdown used to be recorded as `Failed`, so every source
+    /// mid-fetch when the daemon restarted gained a failure and a backoff — and
+    /// a restart loop walked perfectly healthy feeds up the curve.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 impl From<&crate::Error> for DownloadError {
@@ -110,6 +118,7 @@ impl From<&crate::Error> for DownloadError {
         Self {
             message: e.to_string(),
             transient: e.is_transient(),
+            cancelled: e.is_cancelled(),
         }
     }
 }

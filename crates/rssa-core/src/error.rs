@@ -31,6 +31,13 @@ pub enum Error {
     #[error("invalid schedule `{expr}`: {reason}")]
     Schedule { expr: String, reason: String },
 
+    /// Abandoned because the engine is shutting down.
+    ///
+    /// Kept apart from every other failure so the bookkeeper does not charge a
+    /// source for our own shutdown.
+    #[error("{0} was cancelled: the engine is stopping")]
+    Cancelled(String),
+
     #[error("http error: {0}")]
     Http(String),
 
@@ -72,12 +79,22 @@ impl Error {
         Error::Store(msg.to_string())
     }
 
+    /// Abandoned because the engine is stopping, not because anything failed.
+    pub fn cancelled(what: impl Into<String>) -> Self {
+        Error::Cancelled(what.into())
+    }
+
     /// Whether the engine should retry rather than give up.
     pub fn is_transient(&self) -> bool {
         match self {
             Error::Plugin { transient, .. } => *transient,
-            Error::Http(_) => true,
+            Error::Http(_) | Error::Cancelled(_) => true,
             _ => false,
         }
+    }
+
+    /// Whether this is our own shutdown rather than a fault of the source.
+    pub fn is_cancelled(&self) -> bool {
+        matches!(self, Error::Cancelled(_))
     }
 }
