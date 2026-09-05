@@ -1,7 +1,7 @@
 //! Topic records and their tagging rules.
 
 use crate::dto::{json_to_value, table, TopicRow};
-use crate::repo::{db_err, is_unique_violation};
+use crate::repo::{atomic, db_err, is_unique_violation};
 use crate::Store;
 use rssa_core::model::{Topic, TopicId, TopicRule};
 use rssa_core::{Error, Result};
@@ -185,11 +185,11 @@ impl<'a> Topics<'a> {
     pub async fn delete(&self, id: &TopicId) -> Result<()> {
         self.store
             .db()
-            .query(
+            .query(atomic(
                 "UPDATE item SET topics -= type::record($tb, $id)
                  WHERE type::record($tb, $id) IN topics;
                  DELETE type::record($tb, $id);",
-            )
+            ))
             .bind(("tb", table::TOPIC))
             .bind(("id", id.0.clone()))
             .await

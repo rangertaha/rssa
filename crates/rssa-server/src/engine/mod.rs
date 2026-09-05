@@ -82,15 +82,16 @@ impl Engine {
 
         // `[http].respect_robots` is enforced by wrapping the client, so every
         // downloader is covered rather than each having to opt in.
+        // `PolicedClient` owns the redirect loop either way: the transport under
+        // it does not follow redirects at all, so that each hop can be checked
+        // before it is requested rather than after the whole chain has run.
         let transport: HttpClientRef = Arc::new(ReqwestClient::new(&config.http)?);
+        let policed = rssa_plugins::http::PolicedClient::new(transport, config.http.max_redirects);
         let http: HttpClientRef = if config.http.respect_robots {
-            Arc::new(rssa_plugins::http::RobotsAwareClient::new(
-                transport,
-                config.http.user_agent.clone(),
-            ))
+            Arc::new(policed.with_robots(config.http.user_agent.clone()))
         } else {
             tracing::warn!("http.respect_robots is off; rssa will fetch disallowed paths");
-            transport
+            Arc::new(policed)
         };
 
         // Downloader options from the config, layered under each source's own.

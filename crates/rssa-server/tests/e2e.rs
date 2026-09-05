@@ -1312,3 +1312,62 @@ async fn the_api_sends_no_cross_origin_headers() {
         "a preflight must not be granted; that is what authorises the DELETE"
     );
 }
+
+#[tokio::test]
+async fn a_disabled_feed_does_not_report_itself_healthy() {
+    // Runnability depends on `enabled` and `status`; only `status` was ever
+    // shown. Nothing writes `SourceStatus::Disabled` — the store's `update`
+    // sets `enabled` and leaves `status` alone — so `rssa feed update --disable`
+    // left the row reading `ok`, and both the CLI and the TUI painted the feed
+    // green and healthy while it would never be fetched again. The `OFF` label
+    // and its grey were unreachable code.
+    let h = harness::Harness::start().await;
+
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    h.client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let disabled = h.client.feed(&feed.id).await.unwrap();
+    assert!(!disabled.enabled);
+    assert_eq!(
+        rssa_core::model::display_status(disabled.enabled, disabled.status),
+        rssa_core::model::SourceStatus::Disabled,
+        "a feed that will never be fetched must not be shown as healthy"
+    );
+
+    // Re-enabling restores whatever the feed's real state was.
+    h.client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let back = h.client.feed(&feed.id).await.unwrap();
+    assert_ne!(
+        rssa_core::model::display_status(back.enabled, back.status),
+        rssa_core::model::SourceStatus::Disabled,
+        "and turning it back on must not leave it looking off"
+    );
+}

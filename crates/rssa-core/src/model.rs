@@ -108,11 +108,32 @@ pub struct Source {
     pub updated_at: DateTime<Utc>,
 }
 
+/// The status to SHOW for a source, which is not always the one stored.
+///
+/// Runnability has always depended on two fields — `enabled` and `status` — and
+/// only one of them was ever displayed. Nothing writes `SourceStatus::Disabled`
+/// (the store's `update` sets `enabled` and leaves `status` alone), so
+/// `rssa feed update --disable` left the row reading `ok` and both the CLI and
+/// the TUI reported the feed healthy and green while it would never be fetched
+/// again. The whole-domain switch disables children through the same call, so
+/// turning off a site did the same thing to every feed under it.
+///
+/// Every place that renders a source's state goes through this, and so does
+/// [`Source::is_runnable`], so the answer shown and the answer acted on cannot
+/// drift apart. That the `Disabled` variant existed with a label, a colour and
+/// no writer is what the three "declared and never consumed" guards are about.
+pub fn display_status(enabled: bool, status: SourceStatus) -> SourceStatus {
+    if enabled {
+        status
+    } else {
+        SourceStatus::Disabled
+    }
+}
+
 impl Source {
     /// Whether the scheduler should consider this source right now.
     pub fn is_runnable(&self, now: DateTime<Utc>) -> bool {
-        self.enabled
-            && self.status != SourceStatus::Disabled
+        display_status(self.enabled, self.status) != SourceStatus::Disabled
             && self.backoff_until.is_none_or(|until| now >= until)
     }
 }

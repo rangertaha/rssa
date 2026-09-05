@@ -243,3 +243,71 @@ async fn nats_builds_without_a_broker_and_reports_itself_degraded() {
         .unwrap();
     assert!(matches!(exporter.health().await, Health::Degraded { .. }));
 }
+
+/// A one-shot origin that answers every request with `status` and `headers`,
+/// and records the request line it received.
+///
+/// Raw TCP rather than a web framework: what is under test is precisely what
+/// reqwest puts on the wire when it meets a redirect, and this crate has no
+/// HTTP server among its dev-dependencies for a reason.
+async fn one_shot(
+    status_line: &'static str,
+    extra_headers: &'static str,
+) -> (String, tokio::task::JoinHandle<String>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+
+    let handle = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut buf = vec![0u8; 4096];
+        let n = socket.read(&mut buf).await.unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        let response =
+            format!("HTTP/1.1 {status_line}\r\n{extra_headers}Content-Length: 0\r\n\r\n");
+        let _ = socket.write_all(response.as_bytes()).await;
+        let _ = socket.shutdown().await;
+        request
+    });
+
+    (format!("http://{addr}/hook"), handle)
+}
+
+#[tokio::test]
+async fn a_redirected_webhook_fails_loudly_instead_of_delivering_nothing() {
+    // reqwest's default policy follows up to ten redirects, and on a 301 it
+    // turns a POST into a bodyless GET: payload gone, Content-Type gone. The
+    // target answers 200 to the empty GET, the exporter sees success, and every
+    // item is reported delivered. A webhook whose `http://` URL the endpoint
+    // upgrades to `https://` — close to universal — therefore delivered nothing
+    // at all, on every run, with the run recorded `ok`.
+    let (url, server) = one_shot("301 Moved Permanently", "Location: /moved\r\n").await;
+
+    let store = Store::memory().await.unwrap();
+    let exporter = registry(store)
+        .await
+        .exporter(
+            "webhook",
+            &cfg(&[("url", toml::Value::String(url.clone()))]),
+        )
+        .unwrap();
+
+    let err = exporter
+        .export(&batch(vec![item("fp-1", "One")]))
+        .await
+        .expect_err("a redirect must not be reported as a successful delivery");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("/moved"),
+        "the error should name where the endpoint moved to, so the operator can \
+         repoint the config: {message}"
+    );
+
+    let request = server.await.unwrap();
+    assert!(
+        request.starts_with("POST "),
+        "the one request made must be the POST, not a followed-up GET: {request:?}"
+    );
+}

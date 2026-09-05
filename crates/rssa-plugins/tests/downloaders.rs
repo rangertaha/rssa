@@ -474,7 +474,7 @@ async fn try_fetch_polite(
     url: &str,
 ) -> rssa_core::Result<Fetched> {
     let downloader = registry().downloader(name, &PluginConfig::empty())?;
-    let polite = rssa_plugins::http::RobotsAwareClient::new(Arc::new(http), "rssa/0.1");
+    let polite = rssa_plugins::http::PolicedClient::new(Arc::new(http), 5).with_robots("rssa/0.1");
     let ctx = FetchCtx {
         http: Arc::new(polite),
         run_id: uuid::Uuid::new_v4(),
@@ -552,4 +552,76 @@ fn the_language_code_table_has_no_wrong_or_duplicated_mappings() {
     // An unknown code is passed through, so a typo filters nothing rather than
     // everything.
     assert_eq!(to_iso_639_3("zz"), "zz");
+}
+
+#[tokio::test]
+async fn a_redirect_into_a_disallowed_path_is_refused() {
+    // robots.txt used to be checked only against the URL the caller named,
+    // while the client underneath followed up to five redirects on its own. A
+    // feed at an allowed path that 302s to a disallowed one was therefore
+    // fetched, parsed and stored — on every poll, with `respect_robots` on and
+    // reporting itself obeyed. A policy that sees only the first hop is not a
+    // policy.
+    let http = FakeHttpClient::new()
+        .with(
+            "https://example.com/robots.txt",
+            "User-agent: *\nDisallow: /private\n",
+            "text/plain",
+        )
+        .redirecting(
+            "https://example.com/feed.xml",
+            "https://example.com/private/feed.xml",
+        )
+        .with(
+            "https://example.com/private/feed.xml",
+            RSS,
+            "application/rss+xml",
+        );
+
+    let err = try_fetch_polite("feed", http, "https://example.com/feed.xml")
+        .await
+        .expect_err("the redirect target is disallowed");
+    assert!(
+        err.to_string().contains("private"),
+        "the error must name the hop that was refused, not the one asked for: {err}"
+    );
+}
+
+#[tokio::test]
+async fn plugin_headers_do_not_follow_a_redirect_to_another_host() {
+    // `jsonapi` documents its `headers` table as the place to put an API key.
+    // reqwest strips only the `Authorization` family across origins, so
+    // following redirects internally sent that key to whatever host the
+    // endpoint named.
+    use rssa_core::plugin::{HttpClient, HttpRequest};
+
+    let http = Arc::new(
+        FakeHttpClient::new()
+            .redirecting("https://example.com/api", "https://elsewhere.example/api")
+            .with("https://elsewhere.example/api", "[]", "application/json"),
+    );
+    let client = rssa_plugins::http::PolicedClient::new(http.clone(), 5);
+
+    let mut request = HttpRequest::default();
+    request.headers.insert("X-Api-Key".into(), "s3cret".into());
+
+    client
+        .get(
+            &url::Url::parse("https://example.com/api").unwrap(),
+            request,
+        )
+        .await
+        .expect("the redirect is followed");
+
+    let requests = http.requests();
+    assert_eq!(requests.len(), 2, "one hop, then the target");
+    assert!(
+        requests[0].1.headers.contains_key("X-Api-Key"),
+        "the key goes to the host the operator named"
+    );
+    assert!(
+        requests[1].1.headers.is_empty(),
+        "and not to the one that host redirected to: {:?}",
+        requests[1].1.headers
+    );
 }

@@ -202,6 +202,12 @@ pub struct HttpResponse {
     pub last_modified: Option<String>,
     pub content_type: Option<String>,
     /// The URL actually fetched, after redirects.
+    ///
+    /// For a **3xx** response this is where the redirect points, already
+    /// resolved against the request URL. A client that follows redirects itself
+    /// never returns one of these; `ReqwestClient` does, because following them
+    /// blindly is what let a request skip the robots.txt check and carry an API
+    /// key to a host the operator never named. See `PolicedClient`.
     pub final_url: Url,
 }
 

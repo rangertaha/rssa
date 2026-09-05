@@ -6,7 +6,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rssa_client::{Feed, PluginInfo, SearchHit};
-use rssa_core::model::{Domain, Item, Run, SourceStatus, Topic};
+use rssa_core::model::{display_status, Domain, Item, Run, SourceStatus, Topic};
 use std::io::Write;
 
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
@@ -144,7 +144,7 @@ pub fn print_feeds(feeds: &[Feed]) {
                 ago(f.last_run),
                 until(f.next_run),
                 f.item_count.to_string(),
-                status_label(f.status).to_string(),
+                status_label(display_status(f.enabled, f.status)).to_string(),
             ]
         })
         .collect();

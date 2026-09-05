@@ -49,8 +49,23 @@ impl WebhookExporter {
                 "exporters.webhook is enabled but has no `url`",
             ));
         }
+        // Redirects are NOT followed, and that is deliberate.
+        //
+        // reqwest's default policy follows up to ten, and on a 301, 302 or 303
+        // it turns a POST into a bodyless GET — dropping the payload, the
+        // `Content-Type` and the `Content-Length`. The redirect target then
+        // answers 200 to that empty GET, `post()` sees success, and `export`
+        // reports every item delivered. A webhook configured with a `http://`
+        // URL that the endpoint upgrades to `https://` — which is close to
+        // universal — therefore delivered nothing, run after run, silently, and
+        // the run was recorded `ok`.
+        //
+        // A moved webhook is a configuration change the operator has to make,
+        // not something to paper over with a request that no longer carries the
+        // data. The 3xx now arrives as itself and fails the export loudly.
         let client = reqwest::Client::builder()
             .timeout(options.timeout)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("building the client: {e}")))?;
         Ok(Self { options, client })
@@ -73,6 +88,22 @@ impl WebhookExporter {
             return Err(Error::transient(
                 NAME,
                 anyhow::anyhow!("{} returned {}", self.options.url, response.status()),
+            ));
+        }
+        if response.status().is_redirection() {
+            let target = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("(no Location header)");
+            return Err(Error::plugin(
+                NAME,
+                anyhow::anyhow!(
+                    "{} redirects to {target}; point `exporters.webhook.url` at it directly. \
+                     Following the redirect would turn this POST into an empty GET and every \
+                     item would be dropped while the export reported success.",
+                    self.options.url
+                ),
             ));
         }
         if !response.status().is_success() {

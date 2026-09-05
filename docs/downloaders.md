@@ -107,6 +107,14 @@ single-flight, so twenty feeds on one publisher coming due together share one
 request rather than issuing twenty. Rules aimed at `rssa` specifically take
 precedence over `User-agent: *`.
 
+**Every hop of a redirect is checked, not just the URL you named.** The HTTP
+client does not follow redirects itself; the policy layer follows them one at a
+time so it can ask about each target before requesting it. A feed at an allowed
+path that `302`s to a disallowed one used to be fetched, parsed and stored on
+every poll, with `respect_robots` on and reporting itself obeyed. Headers a
+downloader supplied — `jsonapi`'s API key, for instance — are dropped the moment
+a redirect crosses to another origin.
+
 Failure is deliberately permissive. A host with no robots.txt, or one that
 cannot be reached or parsed, is treated as allowing everything — that is what
 the standard says a missing file means, and refusing to fetch anything because

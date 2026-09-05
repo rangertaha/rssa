@@ -1,7 +1,7 @@
 //! Source records — the URIs the scheduler fires on.
 
 use crate::dto::{config_map_to_json, json_to_value, status_str, table, SourceRow};
-use crate::repo::{db_err, is_unique_violation};
+use crate::repo::{atomic, db_err, is_unique_violation};
 use crate::Store;
 use rssa_core::model::{Domain, DomainId, Source, SourceId, SourceStatus};
 use rssa_core::{Error, Result};
@@ -376,12 +376,12 @@ impl<'a> Sources<'a> {
     pub async fn delete(&self, id: &SourceId) -> Result<()> {
         self.store
             .db()
-            .query(
+            .query(atomic(
                 "DELETE item WHERE source = type::record($tb, $id);
                  DELETE run  WHERE source = type::record($tb, $id);
                  UPDATE source SET parent = NONE WHERE parent = type::record($tb, $id);
                  DELETE type::record($tb, $id);",
-            )
+            ))
             .bind(("tb", table::SOURCE))
             .bind(("id", id.0.clone()))
             .await

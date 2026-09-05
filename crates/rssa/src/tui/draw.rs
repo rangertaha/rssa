@@ -12,7 +12,7 @@ use ratatui::widgets::{
     Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Table, TableState, Wrap,
 };
 use ratatui::Frame;
-use rssa_core::model::SourceStatus;
+use rssa_core::model::{display_status, SourceStatus};
 
 pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -264,7 +264,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows: Vec<[Cell; _]> = ordered
         .iter()
         .map(|(depth, f)| {
-            let (status_text, status_color) = status_style(f.status);
+            let (status_text, status_color) = status_style(display_status(f.enabled, f.status));
             // A discovered child is indented one step under its parent, which is
             // the DOMAIN -> URI -> URI chain made visible. Indenting by the real
             // depth rather than by "has a parent" is what makes a grandchild sit

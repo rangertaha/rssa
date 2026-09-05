@@ -20,11 +20,19 @@ pub struct ReqwestClient {
 
 impl ReqwestClient {
     pub fn new(cfg: &HttpConfig) -> Result<Self> {
+        // Redirects are NOT followed here — `PolicedClient` follows them one hop
+        // at a time so that each hop can be checked. reqwest following them
+        // internally made the whole chain invisible: only the URL the caller
+        // named was checked against robots.txt, so a `302` to a `Disallow`ed
+        // path was fetched, parsed and stored on every poll; and reqwest strips
+        // only `Authorization`-family headers on a cross-host redirect, so the
+        // `X-Api-Key` that `jsonapi` documents as the place to put a key was
+        // re-sent to whatever host the endpoint named.
         let client = reqwest::Client::builder()
             .user_agent(&cfg.user_agent)
             .timeout(cfg.timeout)
             .connect_timeout(cfg.connect_timeout)
-            .redirect(reqwest::redirect::Policy::limited(cfg.max_redirects))
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::Http(format!("building the HTTP client: {e}")))?;
         Ok(Self {
@@ -99,6 +107,30 @@ impl HttpClient for ReqwestClient {
             });
         }
 
+        // A redirect is returned rather than followed, with `final_url` pointing
+        // at the target. The caller decides whether that target may be fetched.
+        if status.is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|l| url.join(l).ok());
+            return match location {
+                Some(target) => Ok(HttpResponse {
+                    status: status.as_u16(),
+                    body: Vec::new(),
+                    etag,
+                    last_modified,
+                    content_type,
+                    final_url: target,
+                }),
+                None => Err(Error::plugin(
+                    "http",
+                    anyhow::anyhow!("{url}: returned {status} with no usable Location"),
+                )),
+            };
+        }
+
         if status.is_server_error() || status.as_u16() == 429 {
             return Err(Error::transient(
                 "http",
@@ -159,38 +191,112 @@ async fn read_capped(mut response: reqwest::Response, cap: usize, url: &Url) -> 
     Ok(body)
 }
 
-/// Wraps another client and refuses anything the host's robots.txt disallows.
+/// Follows redirects one hop at a time, applying policy to every hop.
 ///
 /// This sits in front of every downloader rather than inside each one, so a
-/// third-party plugin honours robots.txt without having to remember to — and
-/// so `[http].respect_robots` is a property of the system, not a convention.
-pub struct RobotsAwareClient {
+/// third-party plugin honours robots.txt without having to remember to — and so
+/// `[http].respect_robots` is a property of the system, not a convention.
+///
+/// **Why it owns the redirect loop.** It used to check the URL it was handed
+/// and then delegate to a client that followed redirects internally, which made
+/// the rest of the chain invisible. Two things went wrong there, and both are
+/// the same mistake: a policy that sees only the first hop is not a policy.
+///
+/// - A feed at an allowed path that `302`s to a `Disallow`ed one was fetched,
+///   parsed and stored — on every poll, with `respect_robots` on and reporting
+///   itself obeyed.
+/// - Plugin-supplied headers went wherever the chain led. reqwest strips
+///   `Authorization`, `Cookie` and `Proxy-Authorization` across origins but
+///   nothing else, and `jsonapi` documents its `headers` table as the place to
+///   put an API key. A redirect to another host took the key with it.
+///
+/// Now each hop is checked before it is requested, and headers the plugin
+/// supplied are dropped the moment the origin changes.
+pub struct PolicedClient {
     inner: Arc<dyn HttpClient>,
-    robots: crate::robots::Robots,
+    robots: Option<crate::robots::Robots>,
+    max_redirects: usize,
 }
 
-impl RobotsAwareClient {
-    pub fn new(inner: Arc<dyn HttpClient>, user_agent: impl Into<String>) -> Self {
-        let robots = crate::robots::Robots::new(inner.clone(), user_agent);
-        Self { inner, robots }
+impl PolicedClient {
+    /// Follow redirects, without a robots.txt check.
+    ///
+    /// What `[http].respect_robots = false` gets: the hop loop is still needed,
+    /// because the client underneath does not follow redirects at all.
+    pub fn new(inner: Arc<dyn HttpClient>, max_redirects: usize) -> Self {
+        Self {
+            inner,
+            robots: None,
+            max_redirects,
+        }
+    }
+
+    /// Check every hop against the host's robots.txt.
+    pub fn with_robots(mut self, user_agent: impl Into<String>) -> Self {
+        self.robots = Some(crate::robots::Robots::new(self.inner.clone(), user_agent));
+        self
+    }
+
+    async fn allowed(&self, url: &Url) -> Result<()> {
+        let Some(robots) = &self.robots else {
+            return Ok(());
+        };
+        // robots.txt itself is always fetchable; asking permission to ask
+        // permission does not terminate.
+        if url.path() == "/robots.txt" || robots.allows(url).await {
+            return Ok(());
+        }
+        Err(Error::plugin(
+            "robots",
+            anyhow::anyhow!(
+                "{url} is disallowed by that host's robots.txt \
+                 (set http.respect_robots = false to override)"
+            ),
+        ))
     }
 }
 
+/// Two URLs share an origin when scheme, host and port all match.
+fn same_origin(a: &Url, b: &Url) -> bool {
+    a.scheme() == b.scheme()
+        && a.host_str() == b.host_str()
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
 #[async_trait]
-impl HttpClient for RobotsAwareClient {
+impl HttpClient for PolicedClient {
     async fn get(&self, url: &Url, req: HttpRequest) -> Result<HttpResponse> {
-        // robots.txt itself is always fetchable; asking permission to ask
-        // permission does not terminate.
-        if url.path() != "/robots.txt" && !self.robots.allows(url).await {
-            return Err(Error::plugin(
-                "robots",
-                anyhow::anyhow!(
-                    "{url} is disallowed by that host's robots.txt \
-                     (set http.respect_robots = false to override)"
-                ),
-            ));
+        let mut current = url.clone();
+        let mut request = req;
+
+        for _ in 0..=self.max_redirects {
+            self.allowed(&current).await?;
+            let response = self.inner.get(&current, request.clone()).await?;
+
+            if !(300..400).contains(&response.status) {
+                return Ok(response);
+            }
+
+            let next = response.final_url.clone();
+            // Cross-origin: the headers the plugin supplied were addressed to
+            // the host it named, not to whatever that host points at.
+            if !same_origin(&current, &next) && !request.headers.is_empty() {
+                tracing::debug!(
+                    from = %current, to = %next,
+                    "dropping plugin headers across a redirect to another origin"
+                );
+                request.headers.clear();
+            }
+            current = next;
         }
-        self.inner.get(url, req).await
+
+        Err(Error::plugin(
+            "http",
+            anyhow::anyhow!(
+                "{url}: more than {} redirects; the last was to {current}",
+                self.max_redirects
+            ),
+        ))
     }
 }
 
@@ -297,6 +403,27 @@ impl FakeHttpClient {
                 last_modified: None,
                 content_type: Some(content_type.to_string()),
                 final_url: parsed,
+            },
+        );
+        self
+    }
+
+    /// Answer `url` with a redirect to `target`.
+    ///
+    /// The response carries `final_url = target`, which is the contract
+    /// [`HttpResponse::final_url`] declares for a 3xx: where it points, already
+    /// resolved. `PolicedClient` is what follows it.
+    pub fn redirecting(mut self, url: &str, target: &str) -> Self {
+        let target = Url::parse(target).expect("valid test URL");
+        self.responses.insert(
+            url.to_string(),
+            HttpResponse {
+                status: 302,
+                body: Vec::new(),
+                etag: None,
+                last_modified: None,
+                content_type: None,
+                final_url: target,
             },
         );
         self
