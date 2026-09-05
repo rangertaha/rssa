@@ -95,8 +95,9 @@
   <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 178 268 L 222 268"/>
 
   <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="442" y="242" width="164" height="52" rx="8"/>
-  <text class="lbl" x="524" y="264" text-anchor="middle">in backoff?</text>
-  <text class="xs" x="524" y="281" text-anchor="middle">skip, keep the slot</text>
+  <text class="lbl" x="524" y="258" text-anchor="middle">load the source</text>
+  <text class="xs" x="524" y="274" text-anchor="middle">fresh from the store —</text>
+  <text class="xs" x="524" y="286" text-anchor="middle">in backoff? skip it</text>
   <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 394 268 L 438 268"/>
 
   <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="658" y="242" width="182" height="52" rx="8"/>

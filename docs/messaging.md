@@ -52,8 +52,14 @@ events           = 1024   # the broadcast bus
 scheduler_cmds   = 64     # API → scheduler
 ```
 
-If the TUI shows jobs being dropped, `fetch_jobs` is too small for the number of
-feeds firing at once — or `max_concurrent` is too small for them to drain.
+A dropped job says **why**. `JobDropped` carries a `reason`, because the two
+causes need different responses and telling an operator to raise a capacity when
+the fault was a database read sends them to fix the wrong thing:
+
+| `reason` | Means | Do |
+|---|---|---|
+| `queue_full` | The fetch queue was full when a timer fired | Raise `engine.fetch_jobs`, or `scheduler.max_concurrent` so it drains faster |
+| `source_unreadable` | The source could not be read from the store | Look at the database, not the capacities |
 
 ## Live changes
 

@@ -13,7 +13,7 @@ either at a remote machine costs a flag.
 
 ![The rssa engine lanes](docs/diagrams/engine.svg)
 
-Four lanes, joined by tokio channels. Every box is a plugin, selected by name in
+Five lanes carry the work, joined by tokio channels, with three more watching. Every box is a plugin, selected by name in
 `config.toml`; `surrealdb` is an exporter with no special status. A URI can be
 fetched by several downloaders at once, and their results are merged into one
 item that keeps the best of each.
@@ -102,7 +102,7 @@ Diagram-first, in [`docs/`](docs/README.md):
 | | |
 |---|---|
 | [Architecture](docs/architecture.md) | The process boundary, and why the clients are thin |
-| [Engine](docs/engine.md) | The four lanes and what owns which task |
+| [Engine](docs/engine.md) | The five lanes, the three watchers, and shutdown ordering |
 | [Messaging](docs/messaging.md) | Channel topology, message types, backpressure |
 | [Plugins](docs/plugins.md) | The registry, the three traits, writing your own |
 | [Downloaders](docs/downloaders.md) | `feed`, `html`, `jsonapi`, and discovery |

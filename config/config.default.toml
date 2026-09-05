@@ -137,7 +137,9 @@ enabled = true
 [downloaders.jsonapi]
 # Generic JSON endpoint with a configurable field mapping.
 enabled = false
-# url = "https://example.com/v2/news"
+#
+# The endpoint is the SOURCE's url — `rssa feed create <url> -d jsonapi` — not a
+# setting here. These options describe how to read the response.
 # items_path = "articles"
 # Extra request headers, sent on every fetch. This is where an API key goes.
 # [downloaders.jsonapi.headers]

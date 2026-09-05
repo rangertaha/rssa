@@ -2,8 +2,8 @@
 
 ![The rssa engine lanes](diagrams/engine.svg)
 
-Five tasks, each owning one stage of the work, connected only by channels. No
-lane calls the next one directly.
+Eight tasks: five lanes that carry the work, and three that watch it. The lanes
+are connected only by channels — no lane calls the next one directly.
 
 | Lane | Task | Responsibility |
 |---|---|---|
@@ -13,12 +13,18 @@ lane calls the next one directly.
 | Pipeline | [`pipeline.rs`](../crates/rssa-server/src/engine/pipeline.rs) | Run the configured stages in order |
 | Exporters | [`export.rs`](../crates/rssa-server/src/engine/export.rs) | Hand the result to every enabled exporter |
 
-A sixth task, the [bookkeeper](../crates/rssa-server/src/engine/bookkeeper.rs),
-subscribes to the event bus rather than sitting in the flow. It writes down what
+Three further tasks sit outside the flow. The
+[bookkeeper](../crates/rssa-server/src/engine/bookkeeper.rs) subscribes to the
+event bus rather than being called by a lane. It writes down what
 happened: the `run` record, the source's status, and the backoff a failing feed
 has earned. Keeping it out of the lanes means every write to a source's outcome
 fields has exactly one author, so they cannot be updated from two directions and
 disagree.
+
+The [retention sweep](../crates/rssa-server/src/engine/retention.rs) prunes aged
+rows on a timer, and the metrics lane publishes the counters the TUI's meters
+run on — and reports a plugin whose health has changed, which is why that event
+has a publisher at all.
 
 ## Why merge is a task and not a stage
 
@@ -47,14 +53,29 @@ Both permits are held for the whole fetch, and each downloader runs under
 
 ## Shutdown
 
-One `CancellationToken` reaches every task. On SIGINT or SIGTERM:
+**Only the scheduler watches the cancellation token.** Every lane after it lives
+exactly as long as its input — `merge::run` does not even take a token. That is
+not an incidental detail: two earlier attempts had the lanes leave on the token
+instead, and both lost work. The download lane deliberately waits for its
+in-flight fetches before returning, so a fetch outstanding at SIGTERM reports
+*after* cancellation; a merge task that had already left on the token dropped
+that result, and the run row stayed `running` forever.
 
-1. The API stops accepting connections.
-2. The token is cancelled; the scheduler stops emitting jobs first.
-3. Each lane finishes what it holds and closes its output, so the ones
-   downstream drain in order.
-4. Every exporter's `flush()` is called — a buffering exporter gets to write out.
-5. If that has not finished in ten seconds, the engine says so and stops anyway.
+On SIGINT or SIGTERM:
+
+1. The API stops accepting connections, and the SSE streams end.
+2. The token is cancelled. The scheduler stops emitting jobs and returns.
+3. Returning drops its sender, which closes the downloader lane's input. That
+   closure cascades: each lane finishes what it holds, returns, and closes the
+   next one's input in turn. Work already in flight is finished, not discarded.
+4. Every exporter's `flush()` is called on the way out, so a buffering exporter
+   writes out.
+5. If the lanes have not finished within ten seconds, the engine says so and
+   moves on.
+6. **Only then** is the bookkeeper released, via a separate `lanes_done` signal,
+   and given five seconds more. It has to outlive the lanes it records for,
+   because they publish run completions as they drain — stopping it alongside
+   them dropped exactly the records the drain existed to write.
 
 ## Next
 

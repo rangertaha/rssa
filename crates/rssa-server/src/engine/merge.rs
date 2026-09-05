@@ -257,10 +257,8 @@ const MAX_DISCOVERED_PER_RUN: usize = 50;
 /// being reported as errors — rediscovering the same feed on every scan is the
 /// normal case.
 ///
-/// Each also inherits the parent's domain *record*, registered into the shared
-/// map the way the two other source-creation paths do. This was the one path
-/// that created sources without registering them, and it left the download
-/// lane to invent a `Domain` for every discovered URI it fetched.
+/// Each inherits the parent's domain and its schedules, so a discovered feed is
+/// polled as often as the page it was found on.
 async fn register_discovered(
     store: &rssa_store::Store,
     commands: &mpsc::Sender<SchedulerCmd>,

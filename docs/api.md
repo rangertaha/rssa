@@ -59,7 +59,7 @@ out keeps its stored value. A field it *does* name is replaced whole — includi
 `config`, which is the one nested object among them:
 
 ```bash
-# was {"html": {"article_selector": "article.post"}}
+# was {"html": {"item_selector": "article.post"}}
 curl -s -X PATCH "$RSSA_SERVER/api/v1/feeds/$id" \
   -H 'content-type: application/json' \
   -d '{"config": {"feed": {"timeout_ms": 5000}}}'
@@ -95,7 +95,9 @@ data: {"event":"run_started","run_id":"…","source":"…","url":"…","trigger"
 data: {"event":"run_finished","run_id":"…","status":"ok","stats":{"found":30,"stored":4},…}
 data: {"event":"items_stored","run_id":"…","items":["…"],…}
 data: {"event":"metrics","fetches_active":12,"queue_depth":47,"items_per_min":340.0,…}
-data: {"event":"job_dropped","source":"…","at":"…"}
+data: {"event":"job_dropped","source":"…","reason":"queue_full","at":"…"}
+data: {"event":"plugin_health","kind":"exporter","name":"nats","health":{"state":"degraded",…}}
+data: {"event":"source_updated","source":"…","at":"…"}
 data: {"event":"lagged","missed":18}
 ```
 

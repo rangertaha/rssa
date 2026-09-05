@@ -89,8 +89,9 @@
   <text class="lbl mono" x="150" y="264" text-anchor="middle">Downloader</text>
   <text class="xs mono" x="150" y="288" text-anchor="middle">fetch(ctx, target)</text>
   <text class="xs mono" x="150" y="304" text-anchor="middle">→ Fetched</text>
-  <text class="xs" x="150" y="326" text-anchor="middle">items · discovered URIs</text>
-  <text class="xs" x="150" y="342" text-anchor="middle">ETag / Last-Modified</text>
+  <text class="xs" x="150" y="322" text-anchor="middle">items · discovered URIs</text>
+  <text class="xs" x="150" y="336" text-anchor="middle">ETag / Last-Modified</text>
+  <text class="xs" x="150" y="350" text-anchor="middle">title · not_modified</text>
 
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="314" y="238" width="252" height="122" rx="8"/>
   <text class="lbl mono" x="440" y="264" text-anchor="middle">Stage</text>

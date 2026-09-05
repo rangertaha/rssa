@@ -67,7 +67,7 @@ max  = "6h"
 factor = 2.0
 
 [http]
-user_agent      = "rssa/0.1.0"
+user_agent      = "rssa/0.1.1"
 timeout         = "20s"
 connect_timeout = "10s"
 max_redirects   = 5
@@ -117,7 +117,13 @@ The config is checked at startup, not at the first fetch. Refused outright:
 - every exporter disabled, which would fetch items and discard them;
 - a `default_schedules` entry that will not parse;
 - a `pipeline.stages` entry, or an enabled plugin, that is not registered — the
-  error lists what *is* available.
+  error lists what *is* available;
+- an empty `pipeline.stages`;
+- a zero `scheduler.max_concurrent` or `per_host_concurrent`;
+- a `scheduler.backoff.factor` below 1.0, which would shorten the wait each time;
+- a zero `[engine]` capacity — tokio's channels panic on one, so catching it
+  here is the difference between a config error and a crash at startup;
+- a zero `retention.interval` while retention is set to prune something.
 
 ## Next
 

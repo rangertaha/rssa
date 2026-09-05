@@ -44,14 +44,14 @@ domain *and* is stored on the domain itself, so the answer can be read back.
 
 ```sql
 DEFINE INDEX source_url    ON source FIELDS url         UNIQUE;
-DEFINE INDEX item_fp       ON item   FIELDS fingerprint UNIQUE;
+DEFINE INDEX item_fingerprint ON item FIELDS fingerprint UNIQUE;
 ```
 
 `source_url` is why every `rssa feed` verb can address a feed by its URL rather
 than by an id nobody wants to type, and why tracking the same feed twice is
 refused rather than silently duplicated.
 
-`item_fp` makes deduplication a **database guarantee** rather than a hope. The
+`item_fingerprint` makes deduplication a **database guarantee** rather than a hope. The
 `dedupe` stage is an optimisation on top of it: it avoids doing work that would
 be thrown away, but correctness does not depend on it. Two concurrent runs of
 one source race, and only the database can settle that.

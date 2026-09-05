@@ -13,7 +13,7 @@ writer.
 
 ![rssa system architecture](diagrams/architecture.svg)
 
-**The engine is four lanes of plugins**, joined by tokio channels. A scheduler
+**The engine is five lanes of plugins**, joined by tokio channels. A scheduler
 fires, downloaders fetch, their results merge, a pipeline of stages transforms,
 and every enabled exporter receives the result.
 
@@ -24,7 +24,7 @@ and every enabled exporter receives the result.
 | Page | What it covers |
 |---|---|
 | [Architecture](architecture.md) | The process boundary, and why the clients are thin |
-| [Engine](engine.md) | The four lanes and what owns which task |
+| [Engine](engine.md) | The five lanes, the three watchers, and shutdown ordering |
 | [Messaging](messaging.md) | Channel topology, message types, backpressure |
 | [Plugins](plugins.md) | The registry, the three traits, writing your own |
 | [Downloaders](downloaders.md) | `feed`, `html`, `jsonapi`, and discovery |

@@ -2,12 +2,17 @@
 
 ![The plugin registry](diagrams/plugins.svg)
 
-Every box in the [engine diagram](diagrams/engine.svg) is a plugin. Downloaders,
+Every box in the lanes of the [engine diagram](diagrams/engine.svg) is a plugin. Downloaders,
 pipeline stages and exporters are all trait objects registered by name and
 selected from `config.toml`. `surrealdb` is an exporter with no special status;
 the framework would work identically if you deleted it and wrote your own.
 
 ## The three traits
+
+All three carry `health()`, and all three are asked: `GET /api/v1/plugins`
+reports what they answer, and a change is pushed on the event stream. Implement
+it if your plugin can be unwell in a way an operator would want to see — a dead
+upstream API, a broker that has gone.
 
 ```rust
 #[async_trait]
@@ -32,6 +37,52 @@ pub trait Exporter: Send + Sync {
 
 A stage returning fewer items than it was given *is* filtering — there is no
 separate filter concept to learn.
+
+## What a downloader is given, and what it returns
+
+```rust
+pub struct FetchCtx {
+    pub http: HttpClientRef,   // use THIS, not your own client
+    pub run_id: Uuid,
+    pub cancel: CancellationToken,
+}
+
+pub struct Target<'a> {
+    pub source: &'a Source,    // carries etag / last_modified to send
+    pub url: &'a Url,
+}
+
+pub struct Fetched {
+    pub items: Vec<RawItem>,
+    pub discovered: Vec<Url>,      // becomes child sources — this is what `feed scan` does
+    pub cache: CacheHints,         // ETag / Last-Modified for the next fetch
+    pub not_modified: bool,        // set on a 304; the run is recorded as Unchanged
+    pub title: Option<String>,     // the feed's own name; adopted if the source has none
+}
+```
+
+Use the injected `http` client rather than building your own: it already
+enforces `robots.txt`, the configured user agent, timeouts, the redirect policy
+and the body-size cap. Rolling your own opts out of all of that silently.
+
+Fill in every `Fetched` field you can. Each has a consumer, and leaving one
+unset is not neutral — an empty `title` means the feed cannot be found by name
+in `rssa feed list -q` or the TUI's filter, and an empty `cache` means every
+poll re-downloads the whole body.
+
+## Failing well
+
+Which constructor you use decides how hard a failing source is retried:
+
+```rust
+Err(Error::transient(NAME, e))  // a timeout, a 5xx, a DNS blip — retry soon
+Err(Error::plugin(NAME, e))     // a 404, an unparseable document — will not fix itself
+```
+
+A permanent failure starts five steps up the backoff curve — roughly half an
+hour rather than one minute on the first strike. Marking a transient fault
+permanent puts a working feed on a long retry curve; marking a permanent one
+transient hammers a publisher who is never going to answer differently.
 
 ## Factories
 
@@ -89,10 +140,13 @@ impl ExporterFactory for EchoFactory {
 }
 ```
 
-Register it and it is indistinguishable from a built-in:
+Register it and it is indistinguishable from a built-in. The builder has one
+method per kind:
 
 ```rust
 let registry = rssa_plugins::builder(store)
+    .downloader(MyDownloaderFactory)
+    .stage(MyStageFactory)
     .exporter(EchoFactory)
     .build()?;
 ```
@@ -141,6 +195,12 @@ stage       normalize    0.1.0    yes      Canonicalizes URLs, cleans text and s
 …
 exporter    surrealdb    0.1.0    yes      Stores items in the embedded SurrealDB database
 ```
+
+Each row carries whether the config enables it and what the running instance
+says about its health — for exporters and stages that is the live instance, and
+for downloaders, which are built per fetch, one is built and asked. A health
+change is also pushed on the [event stream](api.md) as `plugin_health`, so the
+TUI shows it without polling.
 
 The TUI has the same list under its Plugins tab, and `GET /api/v1/plugins`
 returns it as JSON. A framework you cannot inspect at runtime is a framework you

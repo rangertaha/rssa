@@ -1,6 +1,6 @@
 //! The rssa server: the engine plus its HTTP API.
 //!
-//! One process owns everything — the embedded database, the four engine lanes,
+//! One process owns everything — the embedded database, the engine lanes,
 //! and the API the CLI and TUI talk to. That is the deployment picture in
 //! `rssa.png`: `CLI` and `TUI` on one side, and a single box holding `API`,
 //! `Engine` and `SurrealDB` on the other.

@@ -64,7 +64,7 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<PluginVie
             // Enabled but with no live instance: a downloader, which is built
             // per fetch. Whether its configuration can produce one is the
             // useful thing to say, and it catches misconfiguration.
-            None => configured_ok(&state, &meta),
+            None => downloader_health(&state, &meta).await,
         };
 
         views.push(PluginView {
@@ -77,11 +77,15 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<PluginVie
     Ok(Json(views))
 }
 
-/// Whether an enabled plugin's configuration can produce an instance at all.
+/// Ask a downloader how it is.
 ///
-/// Only meaningful for downloaders, which are built per fetch and so have no
-/// live instance to ask.
-fn configured_ok(state: &AppState, meta: &PluginMeta) -> Health {
+/// Downloaders are built per fetch, so unlike exporters and stages there is no
+/// long-lived instance to consult. One is built here — which also reports a
+/// configuration that cannot produce an instance at all, e.g. a required option
+/// missing — and then actually ASKED. An earlier version built it and threw it
+/// away, so a downloader author who implemented `health()` to report a dead
+/// upstream got silence, while the endpoint claimed to surface exactly that.
+async fn downloader_health(state: &AppState, meta: &PluginMeta) -> Health {
     use rssa_core::plugin::PluginKind;
 
     if meta.kind != PluginKind::Downloader {
@@ -93,7 +97,7 @@ fn configured_ok(state: &AppState, meta: &PluginMeta) -> Health {
         .registry
         .downloader(meta.name, &state.engine.config.downloader_config(meta.name))
     {
-        Ok(_) => Health::Ok,
+        Ok(downloader) => downloader.health().await,
         Err(e) => Health::Down {
             reason: e.to_string(),
         },

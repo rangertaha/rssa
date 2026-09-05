@@ -1,4 +1,4 @@
-//! The engine: the four lanes, wired together with tokio channels.
+//! The engine: five lanes of work, and three tasks that watch, wired together with tokio channels.
 //!
 //! ```text
 //! Scheduler --jobs--> Downloaders --results--> Merge --merged--> Pipeline --exported--> Exporters
