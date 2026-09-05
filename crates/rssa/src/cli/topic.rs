@@ -177,7 +177,11 @@ pub async fn run(client: &Client, command: TopicCommand, json: bool) -> Result<(
                 return Ok(());
             }
             client.remove_topic(&name).await?;
-            println!("removed topic `{name}`");
+            if json {
+                format::print_json(&serde_json::json!({ "removed": name }))?;
+            } else {
+                println!("removed topic `{name}`");
+            }
         }
     }
 

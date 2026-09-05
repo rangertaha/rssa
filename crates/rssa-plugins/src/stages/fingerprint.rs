@@ -84,10 +84,17 @@ impl Fingerprint {
             // and whichever arrived second was silently dropped by `dedupe` as
             // a duplicate and never stored or exported.
             //
-            // So a guid that is not itself a URL is scoped to its source. That
-            // is what the standard says it means, and it is what `per_source`
-            // does for everything else.
-            if !looks_like_url(value) {
+            // So a guid that is a bare token — no scheme, not a URI at all —
+            // is scoped to its source. That is what the standard says it means.
+            //
+            // Anything with a scheme is left global, and that distinction
+            // matters: an Atom `<id>` arrives in this same field, and RFC 4287
+            // requires it to be a universally unique and permanent IRI —
+            // usually `tag:` or `urn:uuid:`. Scoping those would split a story
+            // carried by a publisher's main feed and their section feed into
+            // two items, which is precisely what `per_source = false` exists to
+            // prevent.
+            if !has_a_scheme(value) {
                 return format!("g\x1f{}\x1f{value}", item.source.as_str());
             }
             return format!("u\x1f{value}");
@@ -103,14 +110,27 @@ impl Fingerprint {
     }
 }
 
-/// Whether an identifier is a URL, and so globally unique on its own.
+/// Whether an identifier is a URI, and so meant to be globally unique.
 ///
-/// Deliberately shallow: a scheme and `://`. Anything cleverer would be a
-/// judgement that changes fingerprints when it is refined, and a fingerprint
-/// that changes is an article stored twice.
-fn looks_like_url(value: &str) -> bool {
+/// `http://`, `https://`, `tag:`, `urn:uuid:` — anything with a scheme. What is
+/// left is a bare token like `1234`, which RSS only requires to be unique
+/// within one feed.
+///
+/// Deliberately shallow, and it must stay that way: refining this judgement
+/// changes fingerprints, and a fingerprint that changes is an article stored
+/// twice. RFC 3986 says a scheme is a letter followed by letters, digits, `+`,
+/// `-` or `.`, then a colon.
+fn has_a_scheme(value: &str) -> bool {
     let value = value.trim();
-    value.starts_with("http://") || value.starts_with("https://")
+    let Some(colon) = value.find(':') else {
+        return false;
+    };
+    let scheme = &value[..colon];
+    !scheme.is_empty()
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
 }
 
 #[async_trait]
@@ -208,12 +228,25 @@ mod tests {
             "two publishers numbering their own entries must not share an item"
         );
 
-        // A guid that IS a URL identifies a story globally, so the same story
+        // A guid that is a URI identifies a story globally, so the same story
         // syndicated to two feeds still merges into one item — which is the
         // whole point of `per_source = false`.
         a.guid = Some("https://origin.example/story".into());
         b.guid = Some("https://origin.example/story".into());
         assert_eq!(f.compute(&a), f.compute(&b));
+
+        // Including an Atom `<id>`, which arrives in this same field and which
+        // RFC 4287 requires to be universally unique. Scoping those would split
+        // a publisher's main feed from their section feed.
+        for id in ["tag:example.com,2026:post-1", "urn:uuid:0c4c9f30-1b2c-4"] {
+            a.guid = Some(id.into());
+            b.guid = Some(id.into());
+            assert_eq!(
+                f.compute(&a),
+                f.compute(&b),
+                "`{id}` is a URI and identifies the story, not the feed"
+            );
+        }
     }
 
     #[test]

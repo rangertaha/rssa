@@ -766,3 +766,107 @@ async fn a_redirecting_robots_txt_is_still_followed_and_honoured() {
          failure: {err}"
     );
 }
+
+#[tokio::test]
+async fn a_page_advertising_a_flood_of_feeds_does_not_pin_a_worker_thread() {
+    // Discovery de-duplicated with a linear `contains` over an uncapped Vec, so
+    // the loop was quadratic in the number of `<link rel=alternate>` elements a
+    // publisher chose to emit — and it is synchronous, with no await point, so
+    // the fetch timeout around it cannot interrupt it. A page under the 16 MiB
+    // body limit can carry hundreds of thousands of them; a few such sources
+    // pin every tokio worker and the daemon stops.
+    let mut page = String::from("<html><head>");
+    for i in 0..40_000 {
+        page.push_str(&format!(
+            "<link rel=\"alternate\" type=\"application/rss+xml\" href=\"/f{i}.xml\">"
+        ));
+    }
+    page.push_str("</head><body></body></html>");
+
+    let http = FakeHttpClient::new().with("https://example.com/", &page[..], "text/html");
+
+    let started = std::time::Instant::now();
+    let fetched = try_fetch(
+        "feed",
+        http,
+        "https://example.com/",
+        toml::Value::Table(Default::default()),
+    )
+    .await
+    .expect("an HTML page falls back to discovery");
+
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(5),
+        "40k advertised feeds took {:?}; the de-duplication must not be \
+         quadratic",
+        started.elapsed()
+    );
+    assert!(
+        fetched.discovered.len() <= 1_000,
+        "and the result is capped: {}",
+        fetched.discovered.len()
+    );
+}
+
+#[tokio::test]
+async fn a_documents_base_href_governs_its_relative_links() {
+    // HTML has had `<base href>` since 1993 and CMSs emit it. Resolving against
+    // the request URL instead sent every scraped link to the wrong path — and
+    // those links are fingerprinted and stored as real articles, then, with
+    // discovery on, registered as child sources that 404 on every poll.
+    const PAGE: &str = r#"<html><head>
+        <base href="https://example.com/">
+        <link rel="alternate" type="application/rss+xml" href="feed.xml">
+      </head><body>
+        <article><h2><a href="story-1">One</a></h2></article>
+      </body></html>"#;
+
+    let http = FakeHttpClient::new().with("https://example.com/news/index.html", PAGE, "text/html");
+    let mut cfg = toml::value::Table::new();
+    cfg.insert(
+        "item_selector".into(),
+        toml::Value::String("article".into()),
+    );
+    cfg.insert("title_selector".into(), toml::Value::String("h2 a".into()));
+    cfg.insert("link_selector".into(), toml::Value::String("h2 a".into()));
+    cfg.insert("discover_links".into(), toml::Value::Boolean(true));
+
+    let fetched = try_fetch(
+        "html",
+        http,
+        "https://example.com/news/index.html",
+        toml::Value::Table(cfg),
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(
+        fetched.items[0].url.as_deref(),
+        Some("https://example.com/story-1"),
+        "the page says its base is `/`, not `/news/`"
+    );
+}
+
+#[tokio::test]
+async fn feed_discovery_honours_base_href_too() {
+    const PAGE: &str = r#"<html><head>
+        <base href="https://example.com/">
+        <link rel="alternate" type="application/rss+xml" href="feed.xml">
+      </head><body></body></html>"#;
+
+    let http = FakeHttpClient::new().with("https://example.com/news/index.html", PAGE, "text/html");
+    let fetched = try_fetch(
+        "feed",
+        http,
+        "https://example.com/news/index.html",
+        toml::Value::Table(Default::default()),
+    )
+    .await
+    .expect("an HTML page falls back to discovery");
+
+    assert_eq!(
+        fetched.discovered.first().map(|u| u.as_str()),
+        Some("https://example.com/feed.xml"),
+        "an advertised feed discovered at the wrong path fails on every poll"
+    );
+}

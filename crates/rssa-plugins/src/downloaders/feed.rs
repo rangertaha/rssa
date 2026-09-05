@@ -167,9 +167,32 @@ pub fn discover_feed_links(html: &str, base: &Url) -> Vec<Url> {
         return Vec::new();
     };
     let document = Html::parse_document(html);
+    // The page's own `<base href>` governs its relative links; see
+    // `html::base_of`. Without it an advertised feed at `href="feed.xml"` was
+    // discovered at the wrong path and failed on every poll.
+    let base = &crate::downloaders::html::base_of(&document, base);
+    // A set for the duplicate check and a cap on the result.
+    //
+    // This was a `Vec` with a linear `contains`, uncapped. A page can carry as
+    // many `<link rel=alternate>` elements as fit under the 16 MiB body limit —
+    // hundreds of thousands at about fifty bytes each — and the loop is then
+    // quadratic in that. Worse, it is synchronous with no await point, so the
+    // fetch timeout wrapping it cannot interrupt it: the tokio worker thread is
+    // pinned for minutes, and a handful of such pages starves the runtime and
+    // freezes the daemon.
+    //
+    // The cap is generous. Nothing downstream wants more anyway: `html` keeps
+    // 100 and merge registers at most 50 per run.
+    const MAX_LINKS: usize = 1_000;
+
+    let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
 
     for element in document.select(&selector) {
+        if out.len() >= MAX_LINKS {
+            tracing::debug!(%base, "stopping at {MAX_LINKS} advertised feeds");
+            break;
+        }
         let ty = element
             .value()
             .attr("type")
@@ -181,7 +204,7 @@ pub fn discover_feed_links(html: &str, base: &Url) -> Vec<Url> {
         }
         if let Some(href) = element.value().attr("href") {
             if let Ok(url) = base.join(href) {
-                if !out.contains(&url) {
+                if seen.insert(url.clone()) {
                     out.push(url);
                 }
             }

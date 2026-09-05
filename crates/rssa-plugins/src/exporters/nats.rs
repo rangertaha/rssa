@@ -86,6 +86,22 @@ impl Exporter for NatsExporter {
                 .map_err(|e| Error::transient(NAME, anyhow::anyhow!("publishing: {e}")))?;
         }
 
+        // Flushed before the batch is reported as exported.
+        //
+        // `publish` only pushes a command onto an in-process channel; it
+        // returns `Ok` whether or not the broker is reachable, and on a
+        // reconnect the client replaces its connection and discards whatever
+        // was still in the old write buffer. So a broker restart silently ate
+        // every queued item while `export` returned "all delivered" and the run
+        // was recorded `ok`. `flush` waits for the server to acknowledge what
+        // has been written, which is what makes the report true.
+        //
+        // One round trip per batch, not per item.
+        client
+            .flush()
+            .await
+            .map_err(|e| Error::transient(NAME, anyhow::anyhow!("flushing: {e}")))?;
+
         Ok(ExportReport::exported(batch.items.len()))
     }
 
@@ -100,10 +116,22 @@ impl Exporter for NatsExporter {
     }
 
     async fn health(&self) -> Health {
-        match self.client.get() {
-            Some(_) => Health::Ok,
-            None => Health::Degraded {
+        // The connection's actual state, not merely whether we ever had one.
+        // Reporting `Ok` for the lifetime of a `OnceCell` meant a broker that
+        // had been down for hours still showed green in `rssa plugin list` and
+        // in the TUI, which is the one screen an operator looks at to find out.
+        let Some(client) = self.client.get() else {
+            return Health::Degraded {
                 reason: "not connected yet".into(),
+            };
+        };
+        match client.connection_state() {
+            async_nats::connection::State::Connected => Health::Ok,
+            async_nats::connection::State::Pending => Health::Degraded {
+                reason: "reconnecting".into(),
+            },
+            async_nats::connection::State::Disconnected => Health::Down {
+                reason: "disconnected from the broker".into(),
             },
         }
     }

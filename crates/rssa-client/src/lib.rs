@@ -295,11 +295,13 @@ impl Client {
             .await
     }
 
-    pub async fn fetch_feed(&self, id_or_url: &str) -> Result<()> {
-        let _: serde_json::Value = self
-            .post(&format!("/api/v1/feeds/{}/fetch", encode(id_or_url)), &())
-            .await?;
-        Ok(())
+    /// Returns the server's answer, which names the run it queued.
+    ///
+    /// It used to be discarded, so `rssa feed fetch --json` printed prose and
+    /// there was no way to learn the run id a fetch had started.
+    pub async fn fetch_feed(&self, id_or_url: &str) -> Result<serde_json::Value> {
+        self.post(&format!("/api/v1/feeds/{}/fetch", encode(id_or_url)), &())
+            .await
     }
 
     pub async fn feed_runs(&self, id_or_url: &str, limit: usize) -> Result<Vec<Run>> {

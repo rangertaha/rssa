@@ -75,6 +75,13 @@ impl HtmlDownloader {
     /// fetch so it can be tested against fixture HTML with no network.
     pub fn scrape(&self, html: &str, base: &Url) -> (Vec<RawItem>, Vec<Url>) {
         let document = Html::parse_document(html);
+        // `<base href>` if the document declares one, which is what every
+        // relative URL on the page is relative to. Resolving against the
+        // request URL instead sent every scraped link to the wrong path — and
+        // those links are then fingerprinted and stored as real articles, and
+        // with discovery on, registered as child sources that 404 on every
+        // poll.
+        let base = &base_of(&document, base);
         let mut items = Vec::new();
 
         if let Ok(item_sel) = Selector::parse(&self.options.item_selector) {
@@ -210,6 +217,25 @@ fn same_host_links(document: &Html, base: &Url, limit: usize) -> Vec<Url> {
 }
 
 /// Collapse the runs of whitespace that HTML extraction always produces.
+/// The URL relative links on this page resolve against.
+///
+/// A document's own `<base href>` when it declares one, and the URL it was
+/// fetched from otherwise. HTML has had this element since 1993 and CMSs emit
+/// it; ignoring it meant `<a href="story-1">` on a page fetched at
+/// `/news/index.html` resolved to `/news/story-1` when the page said the base
+/// was `/`.
+///
+/// A relative `<base href>` is itself resolved against the request URL, which
+/// is what the HTML standard says.
+pub(crate) fn base_of(document: &Html, requested: &Url) -> Url {
+    Selector::parse("base[href]")
+        .ok()
+        .and_then(|sel| document.select(&sel).next())
+        .and_then(|e| e.value().attr("href"))
+        .and_then(|href| requested.join(href).ok())
+        .unwrap_or_else(|| requested.clone())
+}
+
 pub fn collapse_whitespace(s: &str) -> String {
     s.split_whitespace().collect::<Vec<_>>().join(" ")
 }

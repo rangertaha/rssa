@@ -96,6 +96,19 @@ impl Exporter for JsonlExporter {
             file.write_all(payload.as_bytes())
                 .await
                 .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("writing items: {e}")))?;
+
+            // Flushed before the batch is reported as exported.
+            //
+            // `tokio::fs::File` buffers: `write_all` copies into its own buffer
+            // and returns `Ok` immediately, stashing any error to be surfaced
+            // on the NEXT write. So a full disk let one batch report every item
+            // written when nothing had reached the file, and the `ENOSPC`
+            // arrived attached to the following batch — blaming the wrong run,
+            // and if there was no following batch, appearing only as a warning
+            // during shutdown. `flush` is what turns "queued" into "written".
+            file.flush()
+                .await
+                .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("writing items: {e}")))?;
         }
 
         Ok(ExportReport::exported(batch.items.len()))
@@ -103,9 +116,16 @@ impl Exporter for JsonlExporter {
 
     async fn flush(&self) -> Result<()> {
         if let Some(file) = self.file.lock().await.as_mut() {
+            // `sync_all`, not just `flush`. Flushing hands the bytes to the
+            // kernel; this is the shutdown path, and a reader of this file
+            // after a power loss wants them on the disk. `export` flushes after
+            // every batch, so this is the only place the extra cost is paid.
             file.flush()
                 .await
                 .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("flushing items: {e}")))?;
+            file.sync_all()
+                .await
+                .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("syncing items: {e}")))?;
         }
         Ok(())
     }

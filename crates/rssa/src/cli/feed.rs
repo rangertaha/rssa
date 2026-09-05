@@ -108,7 +108,12 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
             if json {
                 format::print_json(&feeds)?;
             } else {
-                format::print_feeds(&feeds);
+                // An empty result means something different when the caller
+                // narrowed the list — and the server does not validate
+                // `?status=`, so a typo produces an empty list rather than an
+                // error.
+                let narrowed = domain.is_some() || status.is_some() || filter.is_some();
+                format::print_feeds_filtered(&feeds, narrowed);
             }
         }
 
@@ -190,7 +195,11 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
                 }
             }
             client.remove_feed(&url).await?;
-            println!("removed {url}");
+            if json {
+                format::print_json(&serde_json::json!({ "removed": url }))?;
+            } else {
+                println!("removed {url}");
+            }
         }
 
         FeedCommand::Scan { url, schedule } => {
@@ -203,8 +212,12 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
         }
 
         FeedCommand::Fetch { url } => {
-            client.fetch_feed(&url).await?;
-            println!("queued a fetch of {url}");
+            let queued = client.fetch_feed(&url).await?;
+            if json {
+                format::print_json(&queued)?;
+            } else {
+                println!("queued a fetch of {url}");
+            }
         }
 
         FeedCommand::Runs { url, limit } => {

@@ -320,7 +320,7 @@ fn error_rate(sources: &[rssa_core::model::Source]) -> f64 {
 ///
 /// Refused at startup, where a misconfiguration is a message rather than a
 /// month of missing items.
-fn validate_stage_order(stages: &[String]) -> Result<()> {
+pub fn validate_stage_order(stages: &[String]) -> Result<()> {
     let position = |name: &str| stages.iter().position(|s| s == name);
 
     let Some(fingerprint) = position(rssa_plugins::stages::fingerprint::NAME) else {
@@ -331,20 +331,39 @@ fn validate_stage_order(stages: &[String]) -> Result<()> {
         )));
     };
 
-    for after in [
-        rssa_plugins::stages::dedupe::NAME,
-        rssa_plugins::stages::extract::NAME,
-    ] {
-        if let Some(at) = position(after) {
-            if at < fingerprint {
-                return Err(Error::config(format!(
-                    "pipeline.stages puts `{after}` before `{}`, which cannot work: \
-                     `{after}` reads the identity `{}` computes. Order them the \
-                     other way round.",
-                    rssa_plugins::stages::fingerprint::NAME,
-                    rssa_plugins::stages::fingerprint::NAME
-                )));
-            }
+    // `dedupe` is the only stage that READS the identity, so it is the only one
+    // whose position is a correctness question.
+    let dedupe = rssa_plugins::stages::dedupe::NAME;
+    if let Some(at) = position(dedupe) {
+        if at < fingerprint {
+            return Err(Error::config(format!(
+                "pipeline.stages puts `{dedupe}` before `{}`, which cannot work: \
+                 `{dedupe}` compares the identity `{}` computes, and before it \
+                 has run there is nothing to compare. It matches nothing and \
+                 silently does nothing. Order them the other way round.",
+                rssa_plugins::stages::fingerprint::NAME,
+                rssa_plugins::stages::fingerprint::NAME
+            )));
+        }
+    }
+
+    // `extract` before `dedupe` is a COST, not a fault: it fetches an article
+    // per item, including items about to be recognised as already stored. A
+    // warning, because refusing to start would turn a wasteful-but-working
+    // install into an outage on its next restart — and an earlier version of
+    // this function did exactly that, on the additional false premise that
+    // `extract` reads the fingerprint. It does not; it reads `content`.
+    if let (Some(extract), Some(dedupe)) = (
+        position(rssa_plugins::stages::extract::NAME),
+        position(dedupe),
+    ) {
+        if extract < dedupe {
+            tracing::warn!(
+                "pipeline.stages puts `{}` before `{dedupe}`, so every already-stored \
+                 item costs an article fetch on every poll. Moving it after `{dedupe}` \
+                 pays that only for items that are actually new.",
+                rssa_plugins::stages::extract::NAME
+            );
         }
     }
 
@@ -487,10 +506,14 @@ mod stage_order_tests {
     }
 
     #[test]
-    fn extract_before_fingerprint_is_refused() {
-        let err = validate_stage_order(&stages(&["extract", "normalize", "fingerprint"]))
-            .expect_err("extract cannot precede fingerprint");
-        assert!(err.to_string().contains("extract"), "{err}");
+    fn extract_before_dedupe_is_wasteful_but_allowed() {
+        // It costs an article fetch per already-stored item per poll, which is
+        // worth a warning — and nothing more. Refusing to start would turn a
+        // working install into an outage on its next restart, and an earlier
+        // version of this check did exactly that, on the further false premise
+        // that `extract` reads the fingerprint. It reads `content`.
+        validate_stage_order(&stages(&["normalize", "extract", "fingerprint", "dedupe"]))
+            .expect("wasteful is not the same as broken");
     }
 
     #[test]

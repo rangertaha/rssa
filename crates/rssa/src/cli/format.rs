@@ -128,9 +128,22 @@ pub fn table<const N: usize>(headers: &[&str; N], rows: &[[String; N]]) {
     }
 }
 
-pub fn print_feeds(feeds: &[Feed]) {
+/// `filtered` says whether the caller narrowed the list, which changes what an
+/// empty result means.
+///
+/// "No feeds tracked. Add one with `rssa feed create <url>`." is true and
+/// helpful for an empty install, and actively misleading for
+/// `rssa feed list --status error` on two hundred healthy feeds — where the
+/// server does not validate `?status=` either, so a typo like `--status okay`
+/// says the same thing. The API already learned this lesson for `--domain`,
+/// which 404s rather than returning an empty list.
+pub fn print_feeds_filtered(feeds: &[Feed], filtered: bool) {
     if feeds.is_empty() {
-        println!("No feeds tracked. Add one with `rssa feed create <url>`.");
+        if filtered {
+            println!("No feeds match. Drop the filters to see everything.");
+        } else {
+            println!("No feeds tracked. Add one with `rssa feed create <url>`.");
+        }
         return;
     }
 
@@ -160,18 +173,40 @@ pub fn print_feeds(feeds: &[Feed]) {
     if !failing.is_empty() {
         println!();
         for feed in failing {
-            let when = match feed.backoff_until {
-                Some(at) => format!(", retrying in {}", until(Some(at))),
-                None => String::new(),
-            };
             println!(
                 "  {} ({} failure(s){}): {}",
                 feed.url,
                 feed.failure_count,
-                when,
+                retry_note(feed),
                 feed.last_error.as_deref().unwrap_or("")
             );
         }
+    }
+}
+
+/// When this feed will next be retried, if it will be.
+///
+/// Built from the same two facts the server uses, not from `backoff_until`
+/// alone. That field is a deadline the server sets and never clears until the
+/// next success, so reading it raw produced two wrong lines:
+///
+/// - Past the deadline but before the next cron tick — up to 55 minutes on an
+///   hourly feed — `until()` returns the word "due", which rendered as
+///   "retrying in due".
+/// - A feed switched off keeps its `backoff_until`, `failure_count` and
+///   `last_error`, because `Sources::update` deliberately does not touch them.
+///   So a disabled feed printed "(3 failure(s), retrying in 47m)" underneath a
+///   row whose status column read OFF, and while `/stats` counted it as not
+///   failing at all.
+fn retry_note(feed: &Feed) -> String {
+    if !feed.enabled {
+        return ", not retrying while disabled".to_string();
+    }
+    match feed.backoff_until {
+        Some(at) if at > Utc::now() => format!(", retrying in {}", until(Some(at))),
+        // The backoff has expired; the next attempt is whenever the schedule
+        // next comes round, which is the NEXT column on the row above.
+        _ => String::new(),
     }
 }
 

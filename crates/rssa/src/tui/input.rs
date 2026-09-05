@@ -256,7 +256,7 @@ async fn fetch_selected(app: &mut App) {
         return;
     };
     match app.client.fetch_feed(&feed.id).await {
-        Ok(()) => app.set_status(format!(
+        Ok(_) => app.set_status(format!(
             "queued a fetch of {}",
             super::app::short_url(&feed.url)
         )),

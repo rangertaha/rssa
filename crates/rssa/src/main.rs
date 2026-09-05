@@ -132,6 +132,19 @@ async fn serve(
     );
 
     if check {
+        // Everything `Engine::start` would refuse, refused here too.
+        //
+        // `Config::validate` has already run, but it cannot see the pipeline's
+        // stage ORDER — a chain missing `fingerprint` parses perfectly and then
+        // stores nothing for the life of the database. That check lived only
+        // behind `Server::bind`, so `--check` printed a tidy config and exited
+        // 0 for a configuration the daemon then refused to start on: under
+        // systemd with `Restart=on-failure`, a crash loop the pre-flight check
+        // said would not happen. A check that does not check what starting
+        // checks is worse than no check.
+        rssa_server::engine::validate_stage_order(&config.pipeline.stages)
+            .context("the pipeline configuration is not usable")?;
+
         println!("config: {}", paths.config_file.display());
         println!("data:   {}", paths.data_dir.display());
         println!();

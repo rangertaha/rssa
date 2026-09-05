@@ -85,7 +85,11 @@ pub async fn run(client: &Client, command: DomainCommand, json: bool) -> Result<
             }
 
             client.remove_domain(&host).await?;
-            println!("removed {host}");
+            if json {
+                format::print_json(&serde_json::json!({ "removed": host }))?;
+            } else {
+                println!("removed {host}");
+            }
         }
     }
 
