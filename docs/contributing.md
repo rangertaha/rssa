@@ -80,6 +80,7 @@ HTTP server, no terminal.
 cargo fmt --all
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
 All three must be clean. CI runs the same, plus a check that every diagram is

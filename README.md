@@ -173,6 +173,7 @@ because the API can create and delete feeds. Point the CLI at it with
 cargo test --workspace          # unit, integration and end-to-end
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
 The end-to-end suite in

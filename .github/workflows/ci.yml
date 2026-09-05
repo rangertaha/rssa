@@ -28,6 +28,14 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # The same gate the project's own docs describe, and the one that has
+      # actually caught things: two broken intra-doc links shipped because this
+      # step existed only in a developer's shell.
+      - name: Docs
+        run: cargo doc --workspace --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+
       # The diagrams are hand-authored, so a malformed one would otherwise only
       # be noticed when someone opened the docs.
       - name: Diagrams are well-formed
