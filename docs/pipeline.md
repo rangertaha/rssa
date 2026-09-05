@@ -71,6 +71,27 @@ per_source = false   # true: the same story in two feeds is stored twice
 prefer_guid = false  # true: trust the publisher's guid over the URL
 ```
 
+## `language`: detecting, and filtering on, the language
+
+Detection needs a paragraph to work with — a five-word headline cannot separate
+Danish from Norwegian — so a short item is left with no language rather than a
+guessed one:
+
+```toml
+[pipeline.options.language]
+min_confidence = 0.5
+min_chars      = 40
+only           = ["en", "de"]   # empty keeps everything
+```
+
+`only` accepts **either** ISO 639-1 (`"en"`) or the ISO 639-3 codes detection
+actually reports (`"eng"`); they are normalised before being compared, so
+whichever you reach for is the one that works.
+
+An item whose language could not be determined is **kept**, not dropped.
+Filtering it out would silently discard exactly the short headlines that are
+most likely to be in the language being asked for.
+
 ## `extract`: recovering a truncated body
 
 Most feeds ship a teaser. The `extract` stage visits the article itself and

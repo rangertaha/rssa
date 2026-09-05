@@ -37,7 +37,8 @@ pub struct JsonApiOptions {
     /// Dotted path to the array of items. Empty means the body is the array.
     pub items_path: String,
     pub fields: FieldMap,
-    /// Extra request headers, for API keys.
+    /// Extra request headers, sent on every fetch. This is where an API key
+    /// goes — `Authorization`, `X-Api-Key`, whatever the endpoint wants.
     pub headers: std::collections::BTreeMap<String, String>,
     pub max_items: usize,
 }
@@ -155,6 +156,7 @@ impl Downloader for JsonApiDownloader {
             etag: target.source.etag.clone(),
             last_modified: target.source.last_modified.clone(),
             accept: Some("application/json".into()),
+            headers: self.options.headers.clone(),
         };
 
         let response = ctx.http.get(target.url, request).await?;

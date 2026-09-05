@@ -69,6 +69,9 @@ items_path = "articles"      # dotted path to the array; empty = the body is the
 title     = "headline.main"  # dotted paths descend into nested objects
 url       = "web_url"
 published = "pub_date"
+
+[downloaders.jsonapi.headers]  # sent on every fetch; this is where a key goes
+X-Api-Key = "your-key-here"
 ```
 
 Dates are parsed from RFC 3339, RFC 2822, and the usual `%Y-%m-%d[ T]%H:%M:%S`
@@ -106,6 +109,13 @@ Failure is deliberately permissive. A host with no robots.txt, or one that
 cannot be reached or parsed, is treated as allowing everything — that is what
 the standard says a missing file means, and refusing to fetch anything because
 a side-channel request failed would take the aggregator down with it.
+
+Permissive is not the same as durable, though, and the cache keeps the two
+apart. An *answer* — the file, or a 404 saying there is none — is trusted for
+the full six hours. A host that could not be **reached** at all is retried after
+five minutes instead, because "we could not ask" is a guess rather than a
+permission: one timeout should not buy six hours of crawling a host whose file
+turns out to read `Disallow: /`.
 
 A disallowed URL fails its run with a message that names the override:
 

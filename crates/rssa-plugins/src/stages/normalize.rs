@@ -121,21 +121,68 @@ fn is_tracking_param(key: &str) -> bool {
     TRACKING_PREFIXES.iter().any(|p| key.starts_with(p)) || TRACKING_PARAMS.contains(&key.as_str())
 }
 
+/// How far past a `<` we will look for the `>` that closes it. A real tag in a
+/// feed title or summary is short; anything longer is prose that happened to
+/// contain a `<`, and reading it as markup would eat a paragraph.
+const MAX_TAG_LEN: usize = 2048;
+
 /// Strip tags and collapse whitespace, leaving readable plain text.
+///
+/// Bare `<` and `>` are prose, not markup, and are kept as written. That
+/// matters more than it sounds: feed-rs decodes entities before rssa sees them,
+/// so a title of `&lt;3 the new Rust release` arrives here as `<3 the new Rust
+/// release`. Treating that `<` as an unclosed tag emptied the title, and
+/// `require_title` then dropped the item from the batch — losing the story
+/// outright, where leaving a stray `<` in it costs nothing.
 pub fn clean_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
-    let mut in_tag = false;
-    for ch in input.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => in_tag = false,
-            c if !in_tag => out.push(c),
-            _ => {}
+    let mut rest = input;
+    while let Some(open) = rest.find('<') {
+        out.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        match tag_end(after) {
+            // Markup: drop it, `>` included.
+            Some(close) => rest = &after[close + 1..],
+            // Not markup: keep the `<` and carry on from just after it.
+            None => {
+                out.push('<');
+                rest = after;
+            }
         }
     }
+    out.push_str(rest);
+
     let decoded = decode_entities(&out);
     decoded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
+
+/// Offset of the `>` that closes a tag opening just after a `<`, or `None` when
+/// what follows is not a tag at all.
+///
+/// Stopping at a second `<` is what keeps this linear: a `<` inside a tag is not
+/// valid markup, so meeting one proves the first `<` was literal text, and the
+/// next iteration resumes scanning from there rather than re-reading the run.
+fn tag_end(after: &str) -> Option<usize> {
+    let first = after.chars().next()?;
+    if !(first.is_ascii_alphabetic() || matches!(first, '/' | '!' | '?')) {
+        return None;
+    }
+    let window = MAX_TAG_LEN.min(after.len());
+    let bytes = &after.as_bytes()[..window];
+    let at = bytes.iter().position(|&b| b == b'>' || b == b'<')?;
+    (bytes[at] == b'>').then_some(at)
+}
+
+/// The furthest a `;` can be from its `&` and still terminate an entity we
+/// recognise — `&#x2014;` is the longest at 7. A `;` beyond that is ordinary
+/// punctuation, so the search window is bounded rather than the found index.
+///
+/// The distinction is the whole point. Searching the entire remainder and then
+/// discarding a match that turned out to be too far away made this quadratic: a
+/// summary of 8 MiB of bare `&` — well inside the 16 MiB body cap, and cleaned
+/// before it is truncated — rescanned megabytes per byte and stalled the
+/// pipeline task for hours on a single item.
+const MAX_ENTITY_SPAN: usize = 11;
 
 /// Decode the handful of entities that actually appear in feed titles.
 fn decode_entities(s: &str) -> String {
@@ -144,7 +191,9 @@ fn decode_entities(s: &str) -> String {
     while let Some(start) = rest.find('&') {
         out.push_str(&rest[..start]);
         let tail = &rest[start..];
-        let Some(end) = tail.find(';').filter(|e| *e <= 10) else {
+        // `;` is ASCII, so a hit in the byte window is always a char boundary.
+        let window = MAX_ENTITY_SPAN.min(tail.len());
+        let Some(end) = tail.as_bytes()[..window].iter().position(|&b| b == b';') else {
             out.push('&');
             rest = &tail[1..];
             continue;
@@ -331,6 +380,52 @@ mod tests {
     fn an_unknown_entity_is_left_alone_rather_than_eaten() {
         assert_eq!(clean_text("100 &widget; wide"), "100 &widget; wide");
         assert_eq!(clean_text("A & B"), "A & B");
+    }
+
+    #[test]
+    fn a_bare_less_than_is_prose_and_does_not_swallow_the_rest() {
+        // feed-rs decodes entities before we see them, so `&lt;3` arrives as
+        // `<3`. This used to return "", and require_title then dropped the item.
+        assert_eq!(
+            clean_text("<3 the new Rust release"),
+            "<3 the new Rust release"
+        );
+        assert_eq!(clean_text("Revenue < 4% but > 5%"), "Revenue < 4% but > 5%");
+        // A `<` that opens something tag-shaped but never closes is still prose.
+        assert_eq!(clean_text("compare a<b and c"), "compare a<b and c");
+        // Real markup is still stripped, closing tags included.
+        assert_eq!(clean_text("<em>Real</em> markup goes"), "Real markup goes");
+        assert_eq!(clean_text("<!-- note -->kept"), "kept");
+    }
+
+    #[test]
+    fn a_flood_of_ampersands_does_not_take_quadratic_time() {
+        // A description of nothing but `&` fits easily inside the 16 MiB body
+        // cap, and clean_text runs before truncation. Searching the whole
+        // remainder for a `;` once per byte made this an effective hang.
+        let input = "&".repeat(1024 * 1024);
+        let start = std::time::Instant::now();
+        let out = clean_text(&input);
+        let elapsed = start.elapsed();
+        assert_eq!(out.len(), input.len(), "every & is kept as written");
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "1 MiB of bare & took {elapsed:?}; the scan is not bounded"
+        );
+    }
+
+    #[test]
+    fn a_flood_of_unclosed_tags_does_not_take_quadratic_time() {
+        // The other half of the same shape: `<` with no `>` in sight.
+        let input = "<a".repeat(512 * 1024);
+        let start = std::time::Instant::now();
+        let out = clean_text(&input);
+        let elapsed = start.elapsed();
+        assert_eq!(out.len(), input.len());
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "1 MiB of `<a` took {elapsed:?}; the tag scan is not bounded"
+        );
     }
 
     #[test]

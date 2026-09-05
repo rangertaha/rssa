@@ -400,6 +400,66 @@ async fn jsonapi_reads_a_mapped_payload_over_http() {
 }
 
 #[tokio::test]
+async fn jsonapi_sends_the_configured_headers() {
+    // `headers` was accepted, validated and stored, but never reached the
+    // request — so an endpoint needing an API key answered 401 and rssa
+    // reported it as a plugin error rather than as the dropped header it was.
+    let url = "https://api.example.com/news";
+    let http = Arc::new(FakeHttpClient::new().with(url, r#"{"articles":[]}"#, "application/json"));
+
+    let cfg = toml::Value::Table(toml::map::Map::from_iter([
+        (
+            "items_path".to_string(),
+            toml::Value::String("articles".into()),
+        ),
+        (
+            "headers".to_string(),
+            toml::Value::Table(toml::map::Map::from_iter([
+                (
+                    "X-Api-Key".to_string(),
+                    toml::Value::String("PLACEHOLDER-NOT-A-REAL-KEY".into()),
+                ),
+                (
+                    "Authorization".to_string(),
+                    toml::Value::String("Bearer PLACEHOLDER".into()),
+                ),
+            ])),
+        ),
+    ]));
+
+    let downloader = registry()
+        .downloader("jsonapi", &PluginConfig::new(cfg))
+        .unwrap();
+    let ctx = FetchCtx {
+        http: http.clone(),
+        run_id: uuid::Uuid::new_v4(),
+        cancel: Default::default(),
+    };
+    let src = source(url);
+    let dom = domain();
+    let target = Target {
+        source: &src,
+        domain: &dom,
+        url: &src.url,
+    };
+    downloader.fetch(&ctx, &target).await.unwrap();
+
+    let requests = http.requests();
+    assert_eq!(requests.len(), 1);
+    let sent = &requests[0].1;
+    assert_eq!(
+        sent.headers.get("X-Api-Key").map(String::as_str),
+        Some("PLACEHOLDER-NOT-A-REAL-KEY")
+    );
+    assert_eq!(
+        sent.headers.get("Authorization").map(String::as_str),
+        Some("Bearer PLACEHOLDER")
+    );
+    // The conditional-request handling is untouched by them.
+    assert_eq!(sent.accept.as_deref(), Some("application/json"));
+}
+
+#[tokio::test]
 async fn jsonapi_reports_invalid_json_clearly() {
     let url = "https://api.example.com/news";
     let http = FakeHttpClient::new().with(url, "{ not json", "application/json");

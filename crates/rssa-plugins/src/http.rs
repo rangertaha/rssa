@@ -50,6 +50,21 @@ impl HttpClient for ReqwestClient {
             request = request.header(reqwest::header::ACCEPT, accept);
         }
 
+        // Plugin-supplied headers last, so a downloader can override the
+        // defaults above when an endpoint insists on something unusual.
+        for (name, value) in &req.headers {
+            // Validate here rather than letting reqwest fail at send time: the
+            // error then names the header the user actually mistyped. The value
+            // is deliberately left out of it — these carry API keys.
+            let name = reqwest::header::HeaderName::try_from(name.as_str()).map_err(|_| {
+                Error::plugin("http", anyhow::anyhow!("invalid header name {name:?}"))
+            })?;
+            let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+                Error::plugin("http", anyhow::anyhow!("invalid value for header {name:?}"))
+            })?;
+            request = request.header(name, value);
+        }
+
         let response = request.send().await.map_err(|e| {
             // Timeouts, connection resets and DNS failures deserve a retry;
             // a malformed URL does not.
@@ -181,15 +196,60 @@ impl HttpClient for RobotsAwareClient {
 
 /// An [`HttpClient`] that serves canned responses. For tests, so downloader
 /// behaviour can be exercised without a network.
+///
+/// It also records every request, because some of what a downloader does is
+/// only visible in what it *sends* — an API key header that never leaves the
+/// process looks exactly like one that was never configured.
 pub struct FakeHttpClient {
     responses: std::collections::HashMap<String, HttpResponse>,
+    state: std::sync::Mutex<FakeState>,
+}
+
+#[derive(Default)]
+struct FakeState {
+    /// Transient failures still owed per URL, so a test can make a fetch blip
+    /// once and then succeed — the shape caching has to survive.
+    failures: std::collections::HashMap<String, usize>,
+    requests: Vec<(Url, HttpRequest)>,
 }
 
 impl FakeHttpClient {
     pub fn new() -> Self {
         Self {
             responses: Default::default(),
+            state: Default::default(),
         }
+    }
+
+    /// Fail the next `count` requests for `url` transiently, as a timeout or a
+    /// 5xx would, before serving whatever else is configured.
+    pub fn failing_transiently(self, url: &str, count: usize) -> Self {
+        self.state
+            .lock()
+            .expect("the fake client's lock is never poisoned")
+            .failures
+            .insert(url.to_string(), count);
+        self
+    }
+
+    /// Every request made, in order.
+    pub fn requests(&self) -> Vec<(Url, HttpRequest)> {
+        self.state
+            .lock()
+            .expect("the fake client's lock is never poisoned")
+            .requests
+            .clone()
+    }
+
+    /// How many times `url` was requested.
+    pub fn request_count(&self, url: &str) -> usize {
+        self.state
+            .lock()
+            .expect("the fake client's lock is never poisoned")
+            .requests
+            .iter()
+            .filter(|(u, _)| u.as_str() == url)
+            .count()
     }
 
     pub fn with(mut self, url: &str, body: impl Into<Vec<u8>>, content_type: &str) -> Self {
@@ -233,10 +293,30 @@ impl Default for FakeHttpClient {
 
 #[async_trait]
 impl HttpClient for FakeHttpClient {
-    async fn get(&self, url: &Url, _req: HttpRequest) -> Result<HttpResponse> {
+    async fn get(&self, url: &Url, req: HttpRequest) -> Result<HttpResponse> {
+        {
+            let mut state = self
+                .state
+                .lock()
+                .expect("the fake client's lock is never poisoned");
+            state.requests.push((url.clone(), req));
+
+            if let Some(owed) = state.failures.get_mut(url.as_str()) {
+                if *owed > 0 {
+                    *owed -= 1;
+                    return Err(Error::transient(
+                        "http",
+                        anyhow::anyhow!("{url}: simulated network failure"),
+                    ));
+                }
+            }
+        }
+
         self.responses
             .get(url.as_str())
             .cloned()
+            // A URL with no canned response stands in for a 404: an answer, and
+            // a permanent one.
             .ok_or_else(|| Error::plugin("http", anyhow::anyhow!("no canned response for {url}")))
     }
 }

@@ -11,6 +11,13 @@
 //! that cannot be reached, is treated as allowing everything. That is what the
 //! standard says a missing file means, and refusing to fetch anything because a
 //! side-channel request failed would take the whole aggregator down with it.
+//!
+//! But permissive and *durable* are different things, and conflating them is a
+//! real breach. "No rules" and "we could not ask" are cached separately: an
+//! answer lasts the full TTL, while an unreachable host is retried within
+//! minutes. Otherwise a single timeout against a host whose file reads
+//! `Disallow: /` would buy six hours of crawling exactly what it forbade, with
+//! `respect_robots` still switched on and reporting itself as obeyed.
 
 use rssa_core::plugin::{HttpClient, HttpRequest};
 use std::collections::HashMap;
@@ -19,33 +26,53 @@ use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
 use url::Url;
 
-/// How long a fetched robots.txt is trusted before being re-read.
+/// How long an answer from the host is trusted before being re-read.
 const TTL: Duration = Duration::from_secs(6 * 3600);
+
+/// How long an *unreachable* host is trusted. Short on purpose: allowing
+/// everything is a guess made under uncertainty, not something the host told us,
+/// and a guess should not outlive the blip that forced it.
+const UNAVAILABLE_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// What we know about one host's rules.
 struct Entry {
-    /// `None` when the host has no usable robots.txt — everything is allowed.
-    matcher: Option<texting_robots::Robot>,
+    rules: Rules,
     fetched_at: Instant,
+}
+
+/// What the host actually told us — as distinct from what we assume when it
+/// tells us nothing. Both allow, but they are worth very different TTLs.
+enum Rules {
+    /// The host answered. `None` means it serves no usable robots.txt, which
+    /// the standard says allows everything.
+    Known(Option<texting_robots::Robot>),
+    /// The request did not complete, so we know nothing about this host.
+    Unavailable,
 }
 
 impl Entry {
     fn is_stale(&self) -> bool {
-        self.fetched_at.elapsed() > TTL
+        let ttl = match self.rules {
+            Rules::Known(_) => TTL,
+            Rules::Unavailable => UNAVAILABLE_TTL,
+        };
+        self.fetched_at.elapsed() > ttl
     }
 
     fn allows(&self, url: &Url) -> bool {
-        match &self.matcher {
-            Some(robot) => robot.allowed(url.as_str()),
-            None => true,
+        match &self.rules {
+            Rules::Known(Some(robot)) => robot.allowed(url.as_str()),
+            Rules::Known(None) | Rules::Unavailable => true,
         }
     }
 
     fn crawl_delay(&self) -> Option<Duration> {
-        self.matcher
-            .as_ref()
-            .and_then(|r| r.delay)
-            .map(|secs| Duration::from_secs_f32(secs.max(0.0)))
+        match &self.rules {
+            Rules::Known(Some(robot)) => robot
+                .delay
+                .map(|secs| Duration::from_secs_f32(secs.max(0.0))),
+            Rules::Known(None) | Rules::Unavailable => None,
+        }
     }
 }
 
@@ -95,36 +122,49 @@ impl Robots {
 
     /// Fetch and parse a host's robots.txt.
     async fn load(&self, url: &Url) -> Entry {
-        let matcher = self.fetch(url).await.and_then(|body| {
-            match texting_robots::Robot::new(&self.user_agent, body.as_bytes()) {
-                Ok(robot) => Some(robot),
-                Err(e) => {
-                    // An unparseable file is not a reason to stop fetching.
-                    tracing::debug!(%url, "ignoring an unparseable robots.txt: {e}");
-                    None
-                }
-            }
-        });
+        let rules = match self.fetch(url).await {
+            RobotsTxt::Body(body) => Rules::Known(
+                match texting_robots::Robot::new(&self.user_agent, body.as_bytes()) {
+                    Ok(robot) => Some(robot),
+                    Err(e) => {
+                        // An unparseable file is not a reason to stop fetching,
+                        // and re-reading it sooner would not make it parse.
+                        tracing::debug!(%url, "ignoring an unparseable robots.txt: {e}");
+                        None
+                    }
+                },
+            ),
+            RobotsTxt::NoRules => Rules::Known(None),
+            RobotsTxt::Unavailable => Rules::Unavailable,
+        };
 
         Entry {
-            matcher,
+            rules,
             fetched_at: Instant::now(),
         }
     }
 
-    async fn fetch(&self, url: &Url) -> Option<String> {
+    async fn fetch(&self, url: &Url) -> RobotsTxt {
         let mut robots_url = url.clone();
         robots_url.set_path("/robots.txt");
         robots_url.set_query(None);
         robots_url.set_fragment(None);
 
         match self.http.get(&robots_url, HttpRequest::default()).await {
-            Ok(response) if response.status == 200 => Some(response.text().into_owned()),
-            // 404 is the common case and means "no rules".
-            Ok(_) => None,
+            Ok(response) if response.status == 200 => RobotsTxt::Body(response.text().into_owned()),
+            // Some other status the server chose to return. It answered.
+            Ok(_) => RobotsTxt::NoRules,
+            // A timeout, a connection reset or a 5xx is our failure to ask, not
+            // the host's answer. Assume nothing and come back shortly.
+            Err(e) if e.is_transient() => {
+                tracing::debug!(%robots_url, "could not reach robots.txt, retrying shortly: {e}");
+                RobotsTxt::Unavailable
+            }
+            // 404 is the overwhelmingly common case here, and it is an answer:
+            // the host serves no rules, and will still serve none in an hour.
             Err(e) => {
-                tracing::debug!(%robots_url, "could not read robots.txt: {e}");
-                None
+                tracing::debug!(%robots_url, "host serves no robots.txt: {e}");
+                RobotsTxt::NoRules
             }
         }
     }
@@ -133,6 +173,27 @@ impl Robots {
     pub async fn clear(&self) {
         self.hosts.write().await.clear();
     }
+
+    /// Backdate every cached entry, so a test can watch a TTL expire without
+    /// waiting out the clock.
+    #[cfg(test)]
+    async fn age_entries(&self, by: Duration) {
+        for entry in self.hosts.write().await.values_mut() {
+            entry.fetched_at = entry
+                .fetched_at
+                .checked_sub(by)
+                .expect("the test clock does not run off the start of time");
+        }
+    }
+}
+
+/// The outcome of one attempt to read a host's robots.txt.
+enum RobotsTxt {
+    Body(String),
+    /// The host answered that it has no rules for us.
+    NoRules,
+    /// We could not get an answer at all.
+    Unavailable,
 }
 
 /// Rules are per scheme+host+port, since those are different origins.
@@ -241,6 +302,76 @@ mod tests {
 
         assert!(!robots.allows(&url("https://a.example.com/x")).await);
         assert!(robots.allows(&url("https://b.example.com/x")).await);
+    }
+
+    #[tokio::test]
+    async fn a_blip_does_not_buy_six_hours_of_crawling_a_forbidden_host() {
+        // One timeout used to be cached as "allow everything" for the full TTL,
+        // so a host saying `Disallow: /` got crawled anyway until the evening.
+        let http = Arc::new(
+            FakeHttpClient::new()
+                .with(
+                    "https://example.com/robots.txt",
+                    "User-agent: *\nDisallow: /\n",
+                    "text/plain",
+                )
+                .failing_transiently("https://example.com/robots.txt", 1),
+        );
+        let robots = Robots::new(http.clone(), "rssa/0.1");
+
+        // The first check cannot reach the file, so it allows — as documented.
+        assert!(robots.allows(&url("https://example.com/feed.xml")).await);
+
+        // Past the short TTL, but nowhere near the full one.
+        robots
+            .age_entries(UNAVAILABLE_TTL + Duration::from_secs(1))
+            .await;
+
+        // The retry gets through, and the host's real rules take effect.
+        assert!(!robots.allows(&url("https://example.com/feed.xml")).await);
+        assert_eq!(
+            http.request_count("https://example.com/robots.txt"),
+            2,
+            "the failed read should have been retried"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_not_refetched_on_the_transient_schedule() {
+        // The other side of the trade: a 404 is a real answer, so it must not
+        // turn into a request every five minutes for the rest of the day.
+        let http = Arc::new(FakeHttpClient::new());
+        let robots = Robots::new(http.clone(), "rssa/0.1");
+
+        assert!(robots.allows(&url("https://example.com/a")).await);
+        assert_eq!(http.request_count("https://example.com/robots.txt"), 1);
+
+        robots
+            .age_entries(UNAVAILABLE_TTL + Duration::from_secs(1))
+            .await;
+        assert!(robots.allows(&url("https://example.com/a")).await);
+
+        assert_eq!(
+            http.request_count("https://example.com/robots.txt"),
+            1,
+            "a 404 is an answer and should last the full TTL"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_host_still_allows_while_it_is_unreachable() {
+        // The permissive default is deliberate and stays: a host we cannot
+        // reach must not take the aggregator down with it.
+        let http = Arc::new(
+            FakeHttpClient::new().failing_transiently("https://example.com/robots.txt", 10),
+        );
+        let robots = Robots::new(http, "rssa/0.1");
+
+        assert!(robots.allows(&url("https://example.com/anything")).await);
+        robots
+            .age_entries(UNAVAILABLE_TTL + Duration::from_secs(1))
+            .await;
+        assert!(robots.allows(&url("https://example.com/anything")).await);
     }
 
     #[tokio::test]
