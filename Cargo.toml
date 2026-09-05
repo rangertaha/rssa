@@ -18,11 +18,17 @@ repository = "https://github.com/rangertaha/rssa"
 authors = ["Rangertaha"]
 
 [workspace.dependencies]
-rssa-core = { path = "crates/rssa-core", version = "0.1.0" }
-rssa-store = { path = "crates/rssa-store", version = "0.1.0" }
-rssa-plugins = { path = "crates/rssa-plugins", version = "0.1.0" }
-rssa-server = { path = "crates/rssa-server", version = "0.1.0" }
-rssa-client = { path = "crates/rssa-client", version = "0.1.0" }
+# These `version` requirements are what a crates.io consumer resolves against,
+# and Cargo has no way to say "the workspace version" here — so they are
+# duplicated by hand and must be bumped alongside `workspace.package.version`
+# above. `crates/rssa-core/tests/workspace_versions_agree.rs` fails the build
+# when they drift, because they had already drifted a release behind and
+# nothing said so.
+rssa-core = { path = "crates/rssa-core", version = "0.1.1" }
+rssa-store = { path = "crates/rssa-store", version = "0.1.1" }
+rssa-plugins = { path = "crates/rssa-plugins", version = "0.1.1" }
+rssa-server = { path = "crates/rssa-server", version = "0.1.1" }
+rssa-client = { path = "crates/rssa-client", version = "0.1.1" }
 
 anyhow = "1.0"
 thiserror = "2.0"

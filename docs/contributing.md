@@ -34,20 +34,25 @@ remembering, make forgetting fail the build.
 
 ## The guards, and what each is for
 
-Two tests exist purely to stop a class of mistake recurring. If you change
-either, check it still fails when you reintroduce the thing it guards — one of
-them originally passed while the very defect it was written for was present.
+Some tests exist purely to stop a class of mistake recurring. If you change one,
+check it still fails when you reintroduce the thing it guards. That is not a
+formality: **two of them shipped passing while the defect they were written for
+was present**, and a later audit found a third had a whole struct missing from
+its coverage. A guard that covers most of a boundary reads exactly like one that
+covers all of it, so audit a guard the way you audit the code it guards.
 
 | Guard | Stops |
 |---|---|
 | [`events_have_publishers.rs`](../crates/rssa-core/tests/events_have_publishers.rs) | An `Event` variant with a handler and no publisher. Parses the variants out of the source, so a new one is covered without anyone extending a list. |
 | [`handoff_fields_have_consumers.rs`](../crates/rssa-core/tests/handoff_fields_have_consumers.rs) | A field on a cross-crate hand-off struct that nothing reads. Destructures exhaustively, so adding a field forces you to name its consumer. |
-| [`plugin_methods_have_callers.rs`](../crates/rssa-core/tests/plugin_methods_have_callers.rs) | A plugin trait method the engine never calls — an instruction to plugin authors that the system ignores. |
+| [`plugin_methods_have_callers.rs`](../crates/rssa-core/tests/plugin_methods_have_callers.rs) | A plugin trait method nothing calls — an instruction to plugin authors that the system ignores. A method whose name collides with something common (`get`) is matched against its receiver, because a bare name search passed for `HttpClient::get` by hitting `HashMap::get`. |
+| [`workspace_versions_agree.rs`](../crates/rssa-core/tests/workspace_versions_agree.rs) | The five internal `version` requirements drifting from `workspace.package.version`. Cargo cannot inherit a version there, and a caret requirement hides the drift until the first minor bump breaks `cargo publish` on a release tag. |
 
 Rust cannot catch any of them: a `pub` variant, field or default-bodied trait
 method in a library crate counts as used by definition.
 
-All three guard **one class**, which recurred four times before it was cornered:
+The first three guard **one class**, which recurred four times before it was
+cornered:
 *a value computed, or a capability declared, that nothing consumes* — so the
 feature reports success while silently not existing. It appeared as an event
 with no publisher, a struct field with no reader, and a trait method with no
