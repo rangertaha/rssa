@@ -581,7 +581,24 @@ fn status_line(frame: &mut Frame, app: &App, area: Rect) {
 }
 
 fn footer(frame: &mut Frame, app: &App, area: Rect) {
+    // Only the keys that actually act in THIS view.
+    //
+    // The footer used to advertise F7/F8/F9 everywhere. They were once
+    // dispatched everywhere too — and acted on a feed that was not on screen.
+    // Gating the actions without gating the footer would have swapped a loud
+    // wrong action for a silent dead key, which is not an improvement.
     let keys: &[(&str, &str)] = match app.view {
+        View::Feeds => &[
+            ("F1", "Help"),
+            ("F3", "Search"),
+            ("F4", "Filter"),
+            ("F5", "Tree"),
+            ("F6", "Sort"),
+            ("F7", "Fetch"),
+            ("F8", "Toggle"),
+            ("F9", "Del"),
+            ("F10", "Quit"),
+        ],
         View::Items => &[
             ("F1", "Help"),
             ("F3", "Search"),
@@ -592,15 +609,11 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             ("o", "Open"),
             ("F10", "Quit"),
         ],
-        _ => &[
+        View::Domains | View::Plugins | View::Log => &[
             ("F1", "Help"),
             ("F3", "Search"),
             ("F4", "Filter"),
-            ("F5", "Tree"),
-            ("F6", "Sort"),
-            ("F7", "Fetch"),
-            ("F8", "Toggle"),
-            ("F9", "Del"),
+            ("Tab", "View"),
             ("F10", "Quit"),
         ],
     };
@@ -661,7 +674,10 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  Enter             drill in (feed → its items, item → read)"),
         Line::from("  Esc               back, or clear the filter"),
         Line::from(""),
-        Line::from(Span::styled("  Feeds", Style::default().fg(Color::Green))),
+        Line::from(Span::styled(
+            "  Feeds view only",
+            Style::default().fg(Color::Green),
+        )),
         Line::from("  F5 / t            tree view (domain → uri → uri)"),
         Line::from("  F6 / s            cycle sort column"),
         Line::from("  r                 reverse the sort"),
@@ -669,7 +685,10 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  F8 / e            enable / disable"),
         Line::from("  F9 / d            delete (asks first)"),
         Line::from(""),
-        Line::from(Span::styled("  Items", Style::default().fg(Color::Green))),
+        Line::from(Span::styled(
+            "  Items view only",
+            Style::default().fg(Color::Green),
+        )),
         Line::from("  m                 mark read / unread"),
         Line::from("  *                 star"),
         Line::from("  o                 open in $BROWSER"),

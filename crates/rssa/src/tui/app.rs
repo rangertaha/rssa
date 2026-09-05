@@ -333,13 +333,17 @@ impl App {
                 }
             }
 
-            Event::JobDropped { source, .. } => self.log(
-                LogLevel::Warn,
-                format!(
-                    "{}: fetch queue full, run dropped — raise engine.fetch_jobs",
-                    self.feed_label(&source.0)
-                ),
-            ),
+            Event::JobDropped { source, reason, .. } => {
+                use rssa_core::bus::DropReason;
+                let advice = match reason {
+                    DropReason::QueueFull => "fetch queue full — raise engine.fetch_jobs",
+                    DropReason::SourceUnreadable => "could not read the feed from the database",
+                };
+                self.log(
+                    LogLevel::Warn,
+                    format!("{}: run dropped, {advice}", self.feed_label(&source.0)),
+                )
+            }
 
             Event::SourceUpdated { source, .. } => self.refresh_feed(&source.0).await,
 

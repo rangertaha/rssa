@@ -45,6 +45,20 @@ impl Origin {
                         ([(axum::http::header::CONTENT_TYPE, "text/html")], index)
                     }),
                 )
+                // A feed that takes its time, so a test can shut the server down
+                // while a fetch is genuinely still in flight — the case the
+                // bookkeeper's ordering exists for, and which a fast local origin
+                // cannot produce.
+                .route(
+                    "/slow-feed.xml",
+                    get(move || async move {
+                        tokio::time::sleep(Duration::from_millis(1500)).await;
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "application/rss+xml")],
+                            feed,
+                        )
+                    }),
+                )
                 // A URL that always fails, for exercising the failure path.
                 .route(
                     "/broken",

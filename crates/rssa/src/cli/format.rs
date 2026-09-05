@@ -363,6 +363,7 @@ pub fn print_plugins(plugins: &[PluginInfo]) {
                 p.name.clone(),
                 p.version.clone(),
                 if p.enabled { "yes" } else { "no" }.to_string(),
+                health_label(&p.health),
                 p.description.clone(),
             ]
         })
@@ -372,6 +373,20 @@ pub fn print_plugins(plugins: &[PluginInfo]) {
         &["KIND", "NAME", "VERSION", "ENABLED", "DESCRIPTION"],
         &rows,
     );
+}
+
+/// A plugin's health, short enough for a table cell.
+///
+/// The reason is included for anything not Ok — "Down" alone tells an operator
+/// there is a problem but not which one, and the whole point of surfacing
+/// health is to shorten that gap.
+fn health_label(health: &rssa_core::plugin::Health) -> String {
+    use rssa_core::plugin::Health;
+    match health {
+        Health::Ok => "ok".to_string(),
+        Health::Degraded { reason } => format!("degraded: {}", truncate(reason, 40)),
+        Health::Down { reason } => format!("down: {}", truncate(reason, 40)),
+    }
 }
 
 pub fn truncate(s: &str, max: usize) -> String {

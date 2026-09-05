@@ -7,7 +7,7 @@
 use futures::Stream;
 use rssa_core::bus::{Event, Metrics};
 use rssa_core::model::{Domain, Item, Run, Topic, TopicRule};
-use rssa_core::plugin::PluginKind;
+use rssa_core::plugin::{Health, PluginKind};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -116,6 +116,17 @@ pub struct PluginInfo {
     pub version: String,
     pub description: String,
     pub enabled: bool,
+    /// What the running plugin says about itself.
+    ///
+    /// Defaulted rather than required so an older server that does not send it
+    /// still deserializes — but present, because omitting it is how the server
+    /// came to compute health that no client could see.
+    #[serde(default = "health_ok")]
+    pub health: Health,
+}
+
+fn health_ok() -> Health {
+    Health::Ok
 }
 
 /// Filters for listing items.

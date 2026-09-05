@@ -22,7 +22,6 @@ use rssa_core::plugin::{Batch, BatchStats};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
-use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// Results accumulated for one run, until every downloader has reported.
@@ -62,20 +61,21 @@ pub async fn run(
     events: EventBus,
     store: rssa_store::Store,
     domains: Arc<Mutex<HashMap<SourceId, Domain>>>,
-    cancel: CancellationToken,
 ) {
     let mut pending: HashMap<Uuid, Pending> = HashMap::new();
 
     loop {
-        // recv first: a downloader result already in the queue completes its
-        // run rather than leaving the run row open forever.
-        let result = tokio::select! {
-            biased;
-            r = results.recv() => match r {
-                Some(r) => r,
-                None => break,
-            },
-            _ = cancel.cancelled() => break,
+        // Exits when the input CLOSES, not when the token is cancelled.
+        //
+        // The download lane deliberately waits for its in-flight fetches before
+        // returning, and returning is what drops the last `results` sender. A
+        // fetch outstanding at SIGTERM therefore reports AFTER cancellation —
+        // so leaving on the token discarded precisely the results the shutdown
+        // path exists to preserve, and the run row stayed open forever.
+        //
+        // `serve` caps the whole drain, so this cannot hang the process.
+        let Some(result) = results.recv().await else {
+            break;
         };
 
         let run_id = result.run_id;
@@ -98,6 +98,27 @@ pub async fn run(
                 if fetched.not_modified {
                     entry.any_not_modified = true;
                 }
+                // Adopt the feed's own title when the source has none.
+                //
+                // Every downloader has always reported this and nothing ever
+                // read it, so a source's title was only ever what a human
+                // typed — which is almost never, since `feed create` takes a
+                // URL. Two filters match on it (`GET /feeds?q=` and the TUI's
+                // F4), so `rssa feed list -q "Hacker News"` matched nothing.
+                //
+                // Only when it is unset: a title the user chose is theirs, and
+                // a publisher renaming their feed should not overwrite it.
+                if let Some(title) = fetched
+                    .title
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                {
+                    if let Err(e) = adopt_title(&store, &result.source, title).await {
+                        tracing::debug!(source = %result.source, "could not store the title: {e}");
+                    }
+                }
+
                 // Store the HTTP validators so the next fetch of this source can
                 // be conditional. This task is the only one that sees them.
                 if fetched.cache.etag.is_some() || fetched.cache.last_modified.is_some() {
@@ -199,6 +220,32 @@ pub async fn run(
             break; // pipeline gone; we are shutting down
         }
     }
+}
+
+/// Give a source the title its feed reports, if it does not already have one.
+async fn adopt_title(
+    store: &rssa_store::Store,
+    source: &SourceId,
+    title: &str,
+) -> rssa_core::Result<()> {
+    let Some(existing) = store.sources().get(source).await? else {
+        return Ok(());
+    };
+    if existing.title.is_some() {
+        return Ok(());
+    }
+
+    store
+        .sources()
+        .update(
+            source,
+            rssa_store::repo::SourceUpdate {
+                title: Some(title.to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(())
 }
 
 /// Cap on how many URIs one fetch may add. Discovery on a large site can
@@ -445,7 +492,6 @@ mod tests {
             channels.events.clone(),
             store,
             Arc::new(Mutex::new(HashMap::new())),
-            CancellationToken::new(),
         ));
 
         for result in results {

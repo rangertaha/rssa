@@ -40,8 +40,24 @@ pub struct Engine {
     topics: Arc<RwLock<Arc<Vec<Topic>>>>,
     domains: Arc<Mutex<HashMap<SourceId, Domain>>>,
     pool: Arc<download::Pool>,
+    /// The exporter instances the engine is actually running.
+    ///
+    /// Health has to come from these. Building a fresh instance to ask was
+    /// meaningless for anything stateful: a `NatsExporter` connects lazily, so
+    /// a newly built one always reported "not connected yet" — a healthy broker
+    /// looked degraded, and a broker that had genuinely dropped still went
+    /// unnoticed, which was the case the health check existed for.
+    exporters: Arc<Vec<export::Named>>,
+    /// Likewise for the stage chain.
+    stages: Arc<pipeline::Pipeline>,
     started: std::time::Instant,
     cancel: CancellationToken,
+    /// Cancelled once every work lane has finished draining.
+    ///
+    /// The bookkeeper waits on this rather than on `cancel`, because it has to
+    /// outlive the lanes whose completions it records — they publish as they
+    /// drain, and an in-flight fetch is deliberately allowed to finish.
+    lanes_done: CancellationToken,
     jobs_capacity: usize,
     jobs: mpsc::Sender<bus::FetchJob>,
 }
@@ -55,7 +71,11 @@ impl Engine {
         config: Arc<Config>,
         registry: Arc<Registry>,
         cancel: CancellationToken,
-    ) -> Result<(Engine, tokio::task::JoinSet<()>)> {
+    ) -> Result<(
+        Engine,
+        tokio::task::JoinSet<()>,
+        tokio::task::JoinHandle<()>,
+    )> {
         validate_plugin_names(&config, &registry)?;
 
         let (channels, receivers) = bus::channels(config.engine);
@@ -146,11 +166,10 @@ impl Engine {
             channels.events.clone(),
             store.clone(),
             domains.clone(),
-            cancel.clone(),
         ));
 
         tasks.spawn(pipeline::run(
-            pipeline,
+            pipeline.clone(),
             receivers.merged,
             channels.exported.clone(),
             channels.events.clone(),
@@ -158,15 +177,16 @@ impl Engine {
         ));
 
         // Subscribed before any lane can publish, so no run is missed.
-        tasks.spawn(bookkeeper::run(
+        let lanes_done = CancellationToken::new();
+        let recorder = tokio::spawn(bookkeeper::run(
             store.clone(),
             config.scheduler.backoff.clone(),
             channels.events.clone(),
-            cancel.clone(),
+            lanes_done.clone(),
         ));
 
         tasks.spawn(export::run(
-            exporters,
+            exporters.clone(),
             receivers.exported,
             channels.events.clone(),
             store.clone(),
@@ -182,8 +202,11 @@ impl Engine {
             topics,
             domains,
             pool: pool.clone(),
+            exporters: exporters.clone(),
+            stages: pipeline.clone(),
             started: std::time::Instant::now(),
             cancel: cancel.clone(),
+            lanes_done: lanes_done.clone(),
             jobs_capacity: config.engine.fetch_jobs,
             jobs: channels.jobs.clone(),
         };
@@ -200,7 +223,7 @@ impl Engine {
             cancel,
         ));
 
-        Ok((engine, tasks))
+        Ok((engine, tasks, recorder))
     }
 
     /// Tell the scheduler that a source changed, so it re-plans without a restart.
@@ -228,6 +251,25 @@ impl Engine {
 
     pub fn cancel_token(&self) -> CancellationToken {
         self.cancel.clone()
+    }
+
+    /// Health of the exporter instances the engine is running, by name.
+    pub async fn exporter_health(&self) -> Vec<(String, rssa_core::plugin::Health)> {
+        let mut out = Vec::new();
+        for named in self.exporters.iter() {
+            out.push((named.name.clone(), named.exporter.health().await));
+        }
+        out
+    }
+
+    /// Health of the live pipeline stages, by name.
+    pub async fn stage_health(&self) -> Vec<(String, rssa_core::plugin::Health)> {
+        self.stages.health().await
+    }
+
+    /// Signal that every work lane has finished, releasing the bookkeeper.
+    pub fn lanes_finished(&self) {
+        self.lanes_done.cancel();
     }
 
     /// A snapshot of the live counters, for `GET /api/v1/stats` and the TUI.
@@ -341,10 +383,16 @@ async fn scheduler_lane(
     }
 }
 
-/// Publish counters on a timer, driving the TUI's header meters.
+/// Publish counters on a timer, driving the TUI's header meters, and report a
+/// plugin whose health has changed.
 async fn metrics_lane(engine: Engine, events: EventBus, cancel: CancellationToken) {
     let mut ticker = tokio::time::interval(std::time::Duration::from_secs(2));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    // Only transitions are worth an event. Publishing the current state every
+    // tick — or on every request, as an earlier version did — filled the TUI's
+    // log with the same line forever.
+    let mut last: HashMap<String, rssa_core::plugin::Health> = HashMap::new();
 
     loop {
         tokio::select! {
@@ -356,6 +404,23 @@ async fn metrics_lane(engine: Engine, events: EventBus, cancel: CancellationToke
                     continue;
                 }
                 events.publish(rssa_core::bus::Event::Metrics(engine.metrics().await));
+
+                for (name, health) in engine.exporter_health().await {
+                    if last.get(&name) == Some(&health) {
+                        continue;
+                    }
+                    // Skip the first observation of a healthy plugin: starting
+                    // up well is not news.
+                    if !(last.is_empty() && matches!(health, rssa_core::plugin::Health::Ok)) {
+                        events.publish(rssa_core::bus::Event::PluginHealth {
+                            kind: rssa_core::plugin::PluginKind::Exporter,
+                            name: name.clone(),
+                            health: health.clone(),
+                            at: chrono::Utc::now(),
+                        });
+                    }
+                    last.insert(name, health);
+                }
             }
         }
     }

@@ -1034,3 +1034,177 @@ async fn disabling_a_domain_is_recorded_on_the_domain_itself() {
     assert!(reenabled.enabled);
     assert!(h.client.domains().await.unwrap().iter().all(|d| d.enabled));
 }
+
+#[tokio::test]
+async fn a_feed_adopts_the_title_its_publisher_reports() {
+    // Every downloader reported `Fetched::title` and nothing read it, so a
+    // source's title was only ever what a human typed — which is almost never,
+    // because `feed create` takes a URL. Both the API's ?q= filter and the
+    // TUI's F4 match on that title, so searching for a feed by its name found
+    // nothing. This is the consumer that field never had.
+    let h = Harness::start().await;
+
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // The fixture feed's <title> is "Example News".
+    eventually("the feed to adopt its publisher's title", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| f.title.as_deref() == Some("Example News"))
+    })
+    .await;
+
+    // Which is what makes the documented filter work.
+    let found = h
+        .client
+        .feeds_filtered(None, None, Some("example news"))
+        .await
+        .unwrap();
+    assert_eq!(found.len(), 1, "a feed should be findable by its title");
+}
+
+#[tokio::test]
+async fn a_title_the_user_chose_is_not_overwritten_by_the_publisher() {
+    let h = Harness::start().await;
+
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    h.client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                title: Some("My name for it".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    h.client.fetch_feed(&feed.id).await.unwrap();
+    eventually("the fetch to complete", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| f.item_count == 2)
+    })
+    .await;
+
+    assert_eq!(
+        h.client.feed(&feed.id).await.unwrap().title.as_deref(),
+        Some("My name for it"),
+        "a publisher renaming their feed must not overwrite the user's name for it"
+    );
+}
+
+#[tokio::test]
+async fn a_run_in_flight_at_shutdown_is_not_left_open_forever() {
+    // The bookkeeper is the only task that closes a `run` row, and it used to
+    // stop alongside the lanes it records for — so the completions they publish
+    // while draining reached a bus nobody was reading, and the rows stayed
+    // `status = running, finished_at = NULL` permanently. A quiet-window guess
+    // did not fix it either: an in-flight fetch is deliberately allowed to
+    // finish, so the bus falls silent for seconds while a run is still coming.
+    //
+    // It now waits on a separate token that `serve` cancels only after the work
+    // lanes have drained.
+    use std::time::Duration;
+
+    let origin = harness::Origin::start().await;
+
+    let mut config = rssa_core::config::Config::default();
+    config.server.listen = "127.0.0.1:0".into();
+    // A file-backed database, so the rows survive the process we are stopping.
+    let dir = std::env::temp_dir().join(format!("rssa-shutdown-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).unwrap();
+    config.database.url = format!("surrealkv://{}/db", dir.display());
+    config.scheduler.catch_up_on_start = false;
+    config.validate().unwrap();
+
+    let server = rssa_server::Server::bind(config.clone(), &dir)
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+    let store = server.engine.store.clone();
+
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        server
+            .serve(async {
+                let _ = stop_rx.await;
+            })
+            .await
+    });
+
+    let client = rssa_client::Client::new(&format!("http://{addr}"), None).unwrap();
+    for _ in 0..100 {
+        if client.healthy().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let feed = client
+        .create_feed(&CreateFeed {
+            // The slow route, so the fetch is genuinely still in flight when
+            // the server is told to stop. Against the fast route everything
+            // completes first and the test passes whether the fix is present
+            // or not — which is worse than no test.
+            url: origin.url("/slow-feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    // Stop while the fetch is still outstanding.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stop_tx.send(()).ok();
+
+    tokio::time::timeout(Duration::from_secs(25), serving)
+        .await
+        .expect("the server must shut down")
+        .expect("the serve task must not panic")
+        .expect("serving must end cleanly");
+
+    // Every run the daemon opened must have been closed before it stopped.
+    let runs = store
+        .runs()
+        .recent(Some(&rssa_core::model::SourceId::new(&feed.id)), 20)
+        .await
+        .unwrap();
+
+    let open: Vec<_> = runs
+        .iter()
+        .filter(|r| r.finished_at.is_none())
+        .map(|r| r.id.clone())
+        .collect();
+    assert!(
+        open.is_empty(),
+        "{} run(s) left open after shutdown: {open:?}",
+        open.len()
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}

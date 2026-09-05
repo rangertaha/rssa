@@ -28,6 +28,9 @@ use tokio_util::sync::CancellationToken;
 pub struct Server {
     pub engine: Engine,
     tasks: tokio::task::JoinSet<()>,
+    /// The bookkeeper, joined AFTER the work lanes so the completions they
+    /// publish while draining are recorded rather than lost.
+    recorder: tokio::task::JoinHandle<()>,
     listener: tokio::net::TcpListener,
     cancel: CancellationToken,
 }
@@ -49,7 +52,7 @@ impl Server {
         let registry = Arc::new(rssa_plugins::registry(store.clone())?);
         let cancel = CancellationToken::new();
 
-        let (engine, tasks) =
+        let (engine, tasks, recorder) =
             Engine::start(store, config.clone(), registry, cancel.clone()).await?;
 
         let listener = tokio::net::TcpListener::bind(&config.server.listen)
@@ -66,6 +69,7 @@ impl Server {
         Ok(Server {
             engine,
             tasks,
+            recorder,
             listener,
             cancel,
         })
@@ -108,6 +112,17 @@ impl Server {
             .is_err()
         {
             tracing::warn!("engine did not drain within 10s; stopping anyway");
+        }
+
+        // Only NOW release the bookkeeper. The lanes publish run completions as
+        // they drain, so stopping it alongside them dropped exactly the records
+        // the drain existed to write, leaving run rows `running` forever.
+        self.engine.lanes_finished();
+        if tokio::time::timeout(std::time::Duration::from_secs(5), self.recorder)
+            .await
+            .is_err()
+        {
+            tracing::warn!("bookkeeper did not finish within 5s; stopping anyway");
         }
 
         tracing::info!("stopped");

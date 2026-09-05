@@ -33,7 +33,7 @@ pub async fn run(
     store: Store,
     backoff: BackoffConfig,
     events: EventBus,
-    cancel: CancellationToken,
+    lanes_done: CancellationToken,
 ) {
     let mut stream = events.subscribe();
     // Engine run id -> the `run` record it opened.
@@ -64,7 +64,15 @@ pub async fn run(
                 }
                 Err(RecvError::Closed) => break,
             },
-            _ = cancel.cancelled() => {
+            // Not the engine's cancel token: this task must OUTLIVE the lanes
+            // it records for. `lanes_done` is cancelled once they have all
+            // finished draining, so every completion they published on the way
+            // out has been recorded before this stops.
+            //
+            // A quiet-window guess was tried and could not work: in-flight
+            // fetches are deliberately allowed to finish, so the bus falls
+            // silent for seconds while a run is still coming.
+            _ = lanes_done.cancelled() => {
                 drain_remaining(&mut stream, &store, &backoff, &mut open).await;
                 break;
             }
@@ -156,8 +164,16 @@ async fn drain_remaining(
     while std::time::Instant::now() < deadline {
         match tokio::time::timeout(QUIET, stream.recv()).await {
             Ok(Ok(event)) => record(store, backoff, open, event).await,
-            // Quiet, or the bus closed: nothing more is coming.
-            Err(_) | Ok(Err(_)) => break,
+            // Falling behind is the LIKELIEST thing to happen while several
+            // lanes drain at once, and the steady loop treats it as "keep
+            // going". Treating it as "stop" here discarded every remaining
+            // completion in the same burst.
+            Ok(Err(RecvError::Lagged(n))) => {
+                tracing::warn!("bookkeeper missed {n} event(s) while draining");
+                open.clear();
+            }
+            // The bus closed, or nothing more is coming.
+            Err(_) | Ok(Err(RecvError::Closed)) => break,
         }
     }
 }

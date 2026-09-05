@@ -306,15 +306,19 @@ async fn sleep_until(deadline: Option<DateTime<Utc>>) {
 /// [`Tracked`]. It costs one point read per fire, which is nothing beside the
 /// HTTP request it is deciding about.
 async fn dispatch_due(store: &Store, channels: &Channels, due: Due, now: DateTime<Utc>) {
-    // One retry, because this read is now the only thing standing between a
-    // timer and a fetch: a momentary database error used to mean that
-    // occurrence simply never happened, and for an `@daily` source that is a
-    // whole day missed with nothing but an error line to show for it.
+    // One retry, because this read is the only thing standing between a timer
+    // and a fetch: a momentary database error used to mean that occurrence
+    // simply never happened, and for an `@daily` source that is a whole day.
+    //
+    // The retry does NOT sleep. Dispatch runs sequentially inside the tick, so
+    // 200 sources due together turned a database blip into 50 seconds during
+    // which the scheduler could service no commands and could not observe
+    // cancellation — blowing straight past the shutdown budget. An immediate
+    // second attempt catches the blip that matters without holding the loop.
     let loaded = match store.sources().get(&due.source).await {
         Ok(found) => Ok(found),
         Err(first) => {
             tracing::debug!(source = %due.source, "retrying a failed source read: {first}");
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
             store.sources().get(&due.source).await
         }
     };
@@ -329,6 +333,7 @@ async fn dispatch_due(store: &Store, channels: &Channels, due: Due, now: DateTim
             tracing::error!(source = %due.source, "could not load a due source: {e}");
             channels.events.publish(Event::JobDropped {
                 source: due.source.clone(),
+                reason: rssa_core::bus::DropReason::SourceUnreadable,
                 at: Utc::now(),
             });
             return;
@@ -358,6 +363,7 @@ async fn dispatch(channels: &Channels, job: FetchJob) {
             tracing::warn!(%source, "fetch queue is full; dropping this run");
             channels.events.publish(Event::JobDropped {
                 source,
+                reason: rssa_core::bus::DropReason::QueueFull,
                 at: Utc::now(),
             });
         }

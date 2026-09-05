@@ -6,7 +6,6 @@
 use super::{ApiResult, AppState};
 use axum::extract::State;
 use axum::Json;
-use rssa_core::bus::Event;
 use rssa_core::plugin::{Health, PluginMeta};
 use serde::Serialize;
 
@@ -29,8 +28,22 @@ pub struct PluginView {
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<PluginView>>> {
     use rssa_core::plugin::PluginKind;
+    use std::collections::HashMap;
 
     let config = &state.engine.config;
+
+    // Health of the instances the engine is ACTUALLY running, not of freshly
+    // built ones. A fresh `NatsExporter` connects lazily, so asking it reported
+    // "not connected yet" whatever the live broker was doing — a healthy one
+    // looked degraded, and a dropped one still went unnoticed.
+    let live: HashMap<String, Health> = state
+        .engine
+        .exporter_health()
+        .await
+        .into_iter()
+        .chain(state.engine.stage_health().await)
+        .collect();
+
     let mut views = Vec::new();
 
     for meta in state.engine.registry.describe() {
@@ -40,19 +53,19 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<PluginVie
             PluginKind::Stage => config.pipeline.stages.iter().any(|s| s == meta.name),
         };
 
-        let health = health_of(&state, &meta).await;
-
-        // Anything not well is worth telling the TUI about without it having to
-        // poll this endpoint. This is also the publisher `Event::PluginHealth`
-        // never had — the TUI has handled it since the day it was written.
-        if !matches!(health, Health::Ok) {
-            state.engine.events.publish(Event::PluginHealth {
-                kind: meta.kind,
-                name: meta.name.to_string(),
-                health: health.clone(),
-                at: chrono::Utc::now(),
-            });
-        }
+        let health = match live.get(meta.name) {
+            // A running instance speaks for itself.
+            Some(health) => health.clone(),
+            // Not running. For anything disabled that is the whole story — a
+            // plugin the operator switched off is not unhealthy, and reporting
+            // it as Down filled the TUI log with warnings about a webhook
+            // nobody configured.
+            None if !enabled => Health::Ok,
+            // Enabled but with no live instance: a downloader, which is built
+            // per fetch. Whether its configuration can produce one is the
+            // useful thing to say, and it catches misconfiguration.
+            None => configured_ok(&state, &meta),
+        };
 
         views.push(PluginView {
             meta,
@@ -64,39 +77,25 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<PluginVie
     Ok(Json(views))
 }
 
-/// Build a plugin with its configured options and ask how it is.
+/// Whether an enabled plugin's configuration can produce an instance at all.
 ///
-/// Building it is the point: a plugin whose configuration cannot produce an
-/// instance — an enabled webhook with no URL — is exactly the case an operator
-/// needs surfaced, and it stays invisible if we only report registered names.
-async fn health_of(state: &AppState, meta: &PluginMeta) -> Health {
+/// Only meaningful for downloaders, which are built per fetch and so have no
+/// live instance to ask.
+fn configured_ok(state: &AppState, meta: &PluginMeta) -> Health {
     use rssa_core::plugin::PluginKind;
 
-    let config = &state.engine.config;
-    let registry = &state.engine.registry;
+    if meta.kind != PluginKind::Downloader {
+        return Health::Ok;
+    }
 
-    match meta.kind {
-        PluginKind::Downloader => {
-            match registry.downloader(meta.name, &config.downloader_config(meta.name)) {
-                Ok(plugin) => plugin.health().await,
-                Err(e) => Health::Down {
-                    reason: e.to_string(),
-                },
-            }
-        }
-        PluginKind::Stage => match registry.stage(meta.name, &config.stage_config(meta.name)) {
-            Ok(plugin) => plugin.health().await,
-            Err(e) => Health::Down {
-                reason: e.to_string(),
-            },
+    match state
+        .engine
+        .registry
+        .downloader(meta.name, &state.engine.config.downloader_config(meta.name))
+    {
+        Ok(_) => Health::Ok,
+        Err(e) => Health::Down {
+            reason: e.to_string(),
         },
-        PluginKind::Exporter => {
-            match registry.exporter(meta.name, &config.exporter_config(meta.name)) {
-                Ok(plugin) => plugin.health().await,
-                Err(e) => Health::Down {
-                    reason: e.to_string(),
-                },
-            }
-        }
     }
 }

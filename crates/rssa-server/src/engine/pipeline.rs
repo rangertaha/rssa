@@ -35,6 +35,15 @@ impl Pipeline {
         }
     }
 
+    /// Health of each live stage, by name.
+    pub async fn health(&self) -> Vec<(String, rssa_core::plugin::Health)> {
+        let mut out = Vec::new();
+        for stage in &self.stages {
+            out.push((stage.meta().name.to_string(), stage.health().await));
+        }
+        out
+    }
+
     pub fn stage_names(&self) -> Vec<&'static str> {
         self.stages.iter().map(|s| s.meta().name).collect()
     }
@@ -104,7 +113,16 @@ pub async fn run(
                 // the source was penalised with backoff for a failure that was
                 // ours. Draining is a bounded amount of work we have decided to
                 // finish, so it runs to completion.
+                // Bounded: a fresh token lets the stages run (see above), but
+                // `extract` makes network calls and stops only on its token, so
+                // an unbounded one would let a shutdown issue hundreds of
+                // article fetches and then be killed by the 10s cap anyway.
                 let drain = CancellationToken::new();
+                let deadline = drain.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    deadline.cancel();
+                });
                 while let Ok(pending) = input.try_recv() {
                     if process_one(&pipeline, pending, &exported, &events, &drain)
                         .await
@@ -159,10 +177,21 @@ async fn process_one(
                     });
                     return ControlFlow::Continue(());
                 }
-                if exported.send(processed).await.is_err() {
-                    // The export lane is gone; anything further would be
-                    // consumed and silently dropped, each one leaving its run
-                    // row open. Stop instead.
+                if let Err(returned) = exported.send(processed).await {
+                    // The export lane is gone. Say so for THIS batch before
+                    // stopping — every other exit from this function publishes
+                    // a RunFinished, and a silent one leaves the run row open
+                    // forever, which is the defect the drain exists to avoid.
+                    events.publish(rssa_core::bus::Event::RunFinished {
+                        run_id,
+                        source,
+                        status: rssa_core::model::RunStatus::Failed,
+                        stats: returned.0.stats,
+                        elapsed_ms: 0,
+                        error: Some("the exporter lane stopped before this batch".into()),
+                        transient: true,
+                        at: chrono::Utc::now(),
+                    });
                     return ControlFlow::Break(());
                 }
             }

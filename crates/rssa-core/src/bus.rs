@@ -177,9 +177,20 @@ pub enum Event {
         url: String,
         at: DateTime<Utc>,
     },
-    /// The fetch queue was full and a scheduled run was dropped. Surfaced
-    /// prominently in the TUI, since it means the engine is undersized.
-    JobDropped { source: SourceId, at: DateTime<Utc> },
+    /// A scheduled run did not happen.
+    ///
+    /// `reason` matters: the TUI tells the operator what to do about it, and
+    /// telling someone to raise `engine.fetch_jobs` when the real fault was a
+    /// database blip sends them to fix the wrong thing.
+    JobDropped {
+        source: SourceId,
+        /// Defaulted so an event from a server predating this field still
+        /// decodes — a queue overflow was the only cause that existed then, so
+        /// that is the honest default rather than a placeholder.
+        #[serde(default)]
+        reason: DropReason,
+        at: DateTime<Utc>,
+    },
     PluginHealth {
         kind: PluginKind,
         name: String,
@@ -188,6 +199,17 @@ pub enum Event {
     },
     /// Periodic counters driving the htop-style header meters.
     Metrics(Metrics),
+}
+
+/// Why a scheduled run did not happen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropReason {
+    /// The fetch queue was full — the engine is undersized for the schedule.
+    #[default]
+    QueueFull,
+    /// The source could not be read from the store.
+    SourceUnreadable,
 }
 
 /// The engine's live counters, published on a timer.
@@ -357,6 +379,7 @@ mod tests {
         let bus = EventBus::new(4);
         bus.publish(Event::JobDropped {
             source: SourceId::new("s:1"),
+            reason: DropReason::QueueFull,
             at: Utc::now(),
         });
         assert_eq!(bus.subscriber_count(), 0);
@@ -369,6 +392,7 @@ mod tests {
         for _ in 0..10 {
             bus.publish(Event::JobDropped {
                 source: SourceId::new("s:1"),
+                reason: DropReason::QueueFull,
                 at: Utc::now(),
             });
         }
