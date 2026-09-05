@@ -46,12 +46,11 @@ arbitrary:
 2. **`fingerprint`** — hash the normalized identity with blake3.
 3. **`dedupe`** — drop what is already stored, in one query per batch.
 4. **`language`** — detect the language.
-5. **`topics`** — apply topic rules.
 
 `fingerprint` must follow `normalize`, or one story reached by two spellings of
 its URL would hash to two different values and be stored twice. `dedupe` must
-follow `fingerprint`, since that is what it compares. `language` and `topics`
-come after `dedupe` so their cost is only paid on genuinely new items — which,
+follow `fingerprint`, since that is what it compares. `language`
+comes after `dedupe` so its cost is only paid on genuinely new items — which,
 on a feed polled hourly, is almost none of them.
 
 ## The fingerprint
@@ -128,7 +127,7 @@ one per new item — a decision to make deliberately rather than inherit:
 
 ```toml
 [pipeline]
-stages = ["normalize", "fingerprint", "dedupe", "extract", "language", "topics"]
+stages = ["normalize", "fingerprint", "dedupe", "extract", "language"]
 
 [pipeline.options.extract]
 min_content_chars = 600   # only fetch when the stored body is shorter than this
@@ -143,42 +142,26 @@ It fails softly by design. A body that cannot be fetched or found leaves the
 item as it was — a poorer item, not a broken run — and a run of consecutive
 failures stops the stage early rather than walking a whole feed of dead links.
 
-## Topic rules apply at ingest, and can be applied afterwards
+## Topics are tags you apply
 
-The `topics` stage tags items as they pass through it, so a rule created today
-does not reach yesterday's items. That is the trade for tagging costing no
-database round-trip: the stage reads the topic list from its pipeline context,
-which the API refreshes whenever topics change.
-
-To apply a rule to what you already have:
+A topic is a name and a description. Nothing derives one: no rule engine, no
+matching against an item's fields, no pass over the corpus to catch up. You
+create the vocabulary you want and you put labels on things.
 
 ```bash
-rssa topic create crypto -r bitcoin
-rssa topic apply                  # every topic, one pass over the corpus
-rssa topic apply crypto sports    # or just these
+rssa topic create crypto -d 'coins, chains, exchanges'
+rssa item tag   <id> crypto
+rssa item untag <id> crypto
 ```
 
-```
-applied crypto to 12043 stored item(s); 87 newly tagged
-```
+In the TUI, `t` on an item opens a picker over every topic, with the ones the
+item already carries marked; Space toggles each. The Topics view (Tab) adds,
+describes and deletes them.
 
-Three properties worth knowing:
-
-- It reuses **the same matching code** as the pipeline stage, so a retroactive
-  tag and a live one can never disagree about what a rule means.
-- It **unions** rather than replaces, so a topic applied by hand — or by a rule
-  since edited — is not silently stripped. Running it twice tags nothing the
-  second time.
-- Every named topic is evaluated in **one pass** over the items, not one pass
-  per topic.
-- The pass walks the table by **key**, resuming after the last item id it saw,
-  so it visits every item exactly once even though the engine is storing new
-  ones and retention is deleting old ones the whole time it runs. Paging by
-  offset does not survive that: five rows pruned from behind the cursor silently
-  skip the next five items, and the report still says it scanned them.
-
-An unknown topic name is an error rather than a silent no-op, so a typo cannot
-look like a rule that matched nothing.
+There was a rule engine here — substrings and regexes, matched at ingest and
+replayable over stored items with `rssa topic apply`. It is gone, along with
+`topic.rules`, the `topics` pipeline stage and `POST /items/retag`. What is left
+is what the word means.
 
 Search itself is unaffected — `rssa search bitcoin` finds the item either way.
 Topics only narrow it.

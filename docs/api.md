@@ -31,7 +31,7 @@ GET    /api/v1/items?feed=&topic=&since=&unread=&starred=&limit=&offset=
 GET    /api/v1/items/{id}                  one item, body included
 PATCH  /api/v1/items/{id}                  {read, starred}; null leaves a flag alone
 GET    /api/v1/search?q=&topic=&limit=
-POST   /api/v1/items/retag                 apply topic rules to stored items
+POST|DELETE /api/v1/items/{id}/topics/{topic}   tag and untag
 
 GET|POST /api/v1/topics
 GET|PATCH|DELETE /api/v1/topics/{id}

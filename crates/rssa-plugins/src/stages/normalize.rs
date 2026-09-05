@@ -385,6 +385,31 @@ impl StageFactory for NormalizeFactory {
 mod tests {
     use super::*;
 
+    fn an_item(title: &str) -> rssa_core::model::Item {
+        rssa_core::model::Item {
+            id: None,
+            source: rssa_core::model::SourceId::new("s1"),
+            domain: rssa_core::model::DomainId::new("d1"),
+            url: "https://example.com/a".into(),
+            guid: None,
+            fingerprint: "fp".into(),
+            title: title.into(),
+            summary: None,
+            content: None,
+            author: None,
+            lang: None,
+            published_at: None,
+            fetched_at: chrono::Utc::now(),
+            categories: Vec::new(),
+            topics: Vec::new(),
+            media: Vec::new(),
+            provenance: Vec::new(),
+            read: false,
+            starred: false,
+            extra: Default::default(),
+        }
+    }
+
     fn norm() -> Normalize {
         Normalize::new(NormalizeOptions::default())
     }
@@ -418,11 +443,10 @@ mod tests {
             teaser.chars().count()
         );
 
-        let mut item = crate::stages::topics::tests_support::item("A headline", &[]);
+        let mut item = an_item("A headline");
         item.content = Some(teaser);
         let ctx = PipeCtx {
             http: std::sync::Arc::new(crate::http::FakeHttpClient::new()),
-            topics: std::sync::Arc::new(Vec::new()),
             cancel: Default::default(),
         };
         let batch = norm()

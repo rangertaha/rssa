@@ -250,8 +250,8 @@ async fn search_finds_items_and_topics_narrow_it() {
     assert_eq!(hits.len(), 1);
     assert!(hits[0].item.title.contains("Bitcoin"));
 
-    // A topic created after the fact tags nothing until applied.
-    h.client.create_topic("crypto", vec![]).await.unwrap();
+    // A topic tags nothing until someone puts it on an item.
+    h.client.create_topic("crypto", None).await.unwrap();
     assert!(h
         .client
         .search("bitcoin", Some("crypto"), 10)
@@ -269,44 +269,87 @@ async fn search_finds_items_and_topics_narrow_it() {
 }
 
 #[tokio::test]
-async fn topic_apply_tags_items_already_stored() {
+async fn a_topic_is_put_on_an_item_and_taken_off_again() {
+    // Topics are labels a person applies. There is no rule engine and nothing
+    // derives them, so this path — tag, search by it, untag — is the only way an
+    // item ever carries one, and it is what the TUI's picker drives.
     let h = Harness::start().await;
     tracked_feed(&h).await;
 
+    eventually("items to be stored", || async {
+        h.client
+            .items(&ItemQuery {
+                limit: 10,
+                ..Default::default()
+            })
+            .await
+            .is_ok_and(|items| !items.is_empty())
+    })
+    .await;
+
     h.client
-        .create_topic(
-            "crypto",
-            vec![rssa_core::model::TopicRule {
-                field: rssa_core::model::TopicField::Any,
-                kind: rssa_core::model::TopicRuleKind::Contains,
-                pattern: "bitcoin".into(),
-            }],
-        )
+        .create_topic("crypto", Some("things about coins"))
         .await
         .unwrap();
 
-    // Nothing is tagged yet — rules apply at ingest.
-    assert!(h
+    let item = h
         .client
-        .search("bitcoin", Some("crypto"), 10)
+        .items(&ItemQuery {
+            limit: 1,
+            ..Default::default()
+        })
         .await
         .unwrap()
-        .is_empty());
+        .remove(0);
+    let id = item.id.as_ref().unwrap().as_str().to_string();
 
-    let report = h.client.retag(&[]).await.unwrap();
-    assert_eq!(report.scanned, 2);
-    assert_eq!(report.tagged, 1);
+    h.client.tag_item(&id, "crypto").await.unwrap();
+    let tagged = h.client.item(&id).await.unwrap();
+    assert_eq!(tagged.topics.len(), 1, "the item carries the topic");
 
-    let hits = h
+    // Tagging again is not an error and does not duplicate the tag.
+    h.client.tag_item(&id, "crypto").await.unwrap();
+    assert_eq!(h.client.item(&id).await.unwrap().topics.len(), 1);
+
+    // And the tag scopes a search.
+    let scoped = h
         .client
-        .search("bitcoin", Some("crypto"), 10)
+        .items(&ItemQuery {
+            topic: Some("crypto".into()),
+            limit: 10,
+            ..Default::default()
+        })
         .await
         .unwrap();
-    assert_eq!(hits.len(), 1, "the stored item is now tagged");
+    assert_eq!(scoped.len(), 1);
 
-    // Running it again changes nothing.
-    let again = h.client.retag(&[]).await.unwrap();
-    assert_eq!(again.tagged, 0, "applying twice must be idempotent");
+    h.client.untag_item(&id, "crypto").await.unwrap();
+    assert!(h.client.item(&id).await.unwrap().topics.is_empty());
+    // Untagging what is not there is also not an error.
+    h.client.untag_item(&id, "crypto").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_topic_carries_a_description() {
+    let h = Harness::start().await;
+
+    let topic = h
+        .client
+        .create_topic("rust", Some("systems programming"))
+        .await
+        .unwrap();
+    assert_eq!(topic.description.as_deref(), Some("systems programming"));
+
+    let updated = h
+        .client
+        .describe_topic("rust", Some("the language"))
+        .await
+        .unwrap();
+    assert_eq!(updated.description.as_deref(), Some("the language"));
+    assert_eq!(updated.id, topic.id, "describing must not make a new topic");
+
+    let cleared = h.client.describe_topic("rust", None).await.unwrap();
+    assert!(cleared.description.is_none());
 }
 
 #[tokio::test]
@@ -314,18 +357,24 @@ async fn topics_can_be_renamed_without_losing_their_items() {
     let h = Harness::start().await;
     tracked_feed(&h).await;
 
+    h.client.create_topic("crypto", None).await.unwrap();
+
+    // Tag the stored item by hand, which is the only way an item gets a topic.
+    let item = h
+        .client
+        .items(&ItemQuery {
+            limit: 10,
+            ..Default::default()
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|i| i.title.contains("Bitcoin"))
+        .expect("the bitcoin item is stored");
     h.client
-        .create_topic(
-            "crypto",
-            vec![rssa_core::model::TopicRule {
-                field: rssa_core::model::TopicField::Any,
-                kind: rssa_core::model::TopicRuleKind::Contains,
-                pattern: "bitcoin".into(),
-            }],
-        )
+        .tag_item(item.id.as_ref().unwrap().as_str(), "crypto")
         .await
         .unwrap();
-    h.client.retag(&[]).await.unwrap();
 
     h.client
         .rename_topic("crypto", "digital-assets")

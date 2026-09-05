@@ -122,8 +122,7 @@ scheduler_cmds = 64
 #                one per new item. Put it after dedupe so it never fetches an
 #                article that is already stored.)
 #   language     detect the item's language
-#   topics       apply topic rules
-stages = ["normalize", "fingerprint", "dedupe", "language", "topics"]
+stages = ["normalize", "fingerprint", "dedupe", "language"]
 
 
 # Downloaders produce items from a URI. A source names the ones it wants; when

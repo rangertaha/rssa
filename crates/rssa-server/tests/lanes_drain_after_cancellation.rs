@@ -21,7 +21,7 @@ use rssa_core::plugin::{Batch, HttpClientRef};
 use rssa_server::engine::{export, pipeline};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 fn an_item(source: &SourceId) -> Item {
@@ -61,11 +61,7 @@ fn a_pipeline() -> Arc<pipeline::Pipeline> {
         rssa_plugins::http::ReqwestClient::new(&rssa_core::config::HttpConfig::default()).unwrap(),
     );
     // No stages: this is about the lane's loop, not about what runs inside it.
-    Arc::new(pipeline::Pipeline::new(
-        Vec::new(),
-        http,
-        Arc::new(RwLock::new(Arc::new(Vec::new()))),
-    ))
+    Arc::new(pipeline::Pipeline::new(Vec::new(), http))
 }
 
 #[tokio::test]
@@ -144,11 +140,7 @@ async fn a_cancelled_stage_chain_is_an_error_rather_than_a_half_processed_batch(
     let http: HttpClientRef = Arc::new(
         rssa_plugins::http::ReqwestClient::new(&rssa_core::config::HttpConfig::default()).unwrap(),
     );
-    let pipeline = pipeline::Pipeline::new(
-        vec![Arc::new(NeverReached)],
-        http,
-        Arc::new(RwLock::new(Arc::new(Vec::new()))),
-    );
+    let pipeline = pipeline::Pipeline::new(vec![Arc::new(NeverReached)], http);
 
     let spent = CancellationToken::new();
     spent.cancel();

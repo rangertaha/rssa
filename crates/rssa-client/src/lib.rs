@@ -6,7 +6,7 @@
 
 use futures::Stream;
 use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{Domain, Item, Run, Topic, TopicRule};
+use rssa_core::model::{Domain, Item, Run, Topic};
 use rssa_core::plugin::{Health, PluginKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -21,15 +21,6 @@ pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8787";
 /// Every endpoint but one answers in milliseconds, so a long wait means
 /// something is wrong rather than slow.
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// How long a whole-corpus job may take.
-///
-/// `POST /items/retag` walks every stored item and writes back the ones whose
-/// topics changed — minutes on a large store, and the work is committed as it
-/// goes. Under the ordinary timeout `rssa topic apply` aborted at 30 seconds
-/// and reported that the daemon was not running, while the daemon carried on
-/// and finished the job.
-const CORPUS_JOB_TIMEOUT: Duration = Duration::from_secs(3600);
 
 /// How long the event stream may take to connect.
 ///
@@ -144,14 +135,6 @@ pub struct SearchHit {
 ///
 /// An owned mirror of `rssa_core::plugin::PluginMeta`, whose `&'static str`
 /// fields cannot be deserialized into.
-/// What a retag visited and changed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RetagReport {
-    pub scanned: u64,
-    pub tagged: u64,
-    pub topics: Vec<String>,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginInfo {
     pub name: String,
@@ -419,18 +402,19 @@ impl Client {
         self.get("/api/v1/topics", &[]).await
     }
 
-    pub async fn create_topic(&self, name: &str, rules: Vec<TopicRule>) -> Result<Topic> {
+    pub async fn create_topic(&self, name: &str, description: Option<&str>) -> Result<Topic> {
         self.post(
             "/api/v1/topics",
-            &serde_json::json!({ "name": name, "rules": rules }),
+            &serde_json::json!({ "name": name, "description": description }),
         )
         .await
     }
 
-    pub async fn update_topic(&self, name: &str, rules: Vec<TopicRule>) -> Result<Topic> {
+    /// Set or clear a topic's description. `None` clears it.
+    pub async fn describe_topic(&self, name: &str, description: Option<&str>) -> Result<Topic> {
         self.patch(
             &format!("/api/v1/topics/{}", encode(name)),
-            &serde_json::json!({ "rules": rules }),
+            &serde_json::json!({ "description": description }),
         )
         .await
     }
@@ -443,19 +427,27 @@ impl Client {
         .await
     }
 
-    /// Apply topic rules to items already stored.
+    /// Put a topic on an item.
     ///
-    /// An empty `topics` applies every topic's rules in one pass.
-    pub async fn retag(&self, topics: &[String]) -> Result<RetagReport> {
-        // Not `post`: this one is allowed to take as long as the corpus does,
-        // and the error must say so rather than quoting the default.
-        self.send_with_timeout(
-            self.http
-                .post(format!("{}/api/v1/items/retag", self.base))
-                .json(&serde_json::json!({ "topics": topics }))
-                .timeout(CORPUS_JOB_TIMEOUT),
-            CORPUS_JOB_TIMEOUT,
-        )
+    /// Idempotent: tagging an item that already carries the topic changes
+    /// nothing and is not an error.
+    pub async fn tag_item(&self, item: &str, topic: &str) -> Result<()> {
+        let _: serde_json::Value = self
+            .post(
+                &format!("/api/v1/items/{}/topics/{}", encode(item), encode(topic)),
+                &(),
+            )
+            .await?;
+        Ok(())
+    }
+
+    /// Take a topic off an item. Also idempotent.
+    pub async fn untag_item(&self, item: &str, topic: &str) -> Result<()> {
+        self.delete(&format!(
+            "/api/v1/items/{}/topics/{}",
+            encode(item),
+            encode(topic)
+        ))
         .await
     }
 
@@ -753,17 +745,6 @@ mod tests {
     }
 
     #[test]
-    fn a_corpus_job_gets_longer_than_an_ordinary_request() {
-        // The whole point of the two constants. `retag` walks every stored item
-        // and writes back the ones that changed; the rest of the API answers in
-        // milliseconds.
-        assert!(
-            CORPUS_JOB_TIMEOUT > DEFAULT_TIMEOUT * 10,
-            "a corpus walk needs a different order of magnitude, not a nudge"
-        );
-    }
-
-    #[test]
     fn url_path_segments_are_percent_encoded() {
         // Feeds are addressed by URL, so this has to survive intact.
         assert_eq!(
@@ -835,13 +816,16 @@ mod tests {
     #[test]
     fn a_timeout_reports_the_wait_that_was_actually_applied() {
         // `send` hardcoded the default, so `rssa topic apply` waited its full
-        // hour and then said "did not answer within 30s". The test that existed
-        // for this message built the error by hand and so could not see it.
+        // its full budget and then said "did not answer within 30s". The test
+        // that existed for this message built the error by hand and so could
+        // not see it.
         let client = Client::new("http://127.0.0.1:8787", None).unwrap();
-        let message = client.timeout_message_for(CORPUS_JOB_TIMEOUT).to_string();
+        let message = client
+            .timeout_message_for(Duration::from_secs(3600))
+            .to_string();
         assert!(
             message.contains("3600s"),
-            "a corpus job that times out must quote its own budget: {message}"
+            "a long request that times out must quote its own budget: {message}"
         );
         assert!(
             !message.contains("30s"),

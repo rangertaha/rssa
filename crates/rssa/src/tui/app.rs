@@ -16,15 +16,17 @@ pub enum View {
     Feeds,
     Items,
     Domains,
+    Topics,
     Plugins,
     Log,
 }
 
 impl View {
-    pub const ALL: [View; 5] = [
+    pub const ALL: [View; 6] = [
         View::Feeds,
         View::Items,
         View::Domains,
+        View::Topics,
         View::Plugins,
         View::Log,
     ];
@@ -34,6 +36,7 @@ impl View {
             View::Feeds => "Feeds",
             View::Items => "Items",
             View::Domains => "Domains",
+            View::Topics => "Topics",
             View::Plugins => "Plugins",
             View::Log => "Log",
         }
@@ -99,6 +102,17 @@ pub enum Mode {
     Searching,
     /// The help overlay.
     Help,
+    /// Typing an answer to a question — a new topic's name, a description.
+    ///
+    /// The prompt carries what it is for, so one input path serves every
+    /// question and none of them needs its own mode.
+    Prompt(Prompt),
+    /// Choosing topics for one item, pinned by its id.
+    ///
+    /// The cursor moves over the topic list and Space toggles each on or off
+    /// for that item, so tagging is a state you can see rather than a command
+    /// you have to remember the syntax of.
+    Tagging(String),
     /// Reading one item, pinned by its id.
     ///
     /// The id, not the cursor. The overlay used to re-resolve the article from
@@ -114,6 +128,32 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
     DeleteFeed { id: String, url: String },
+    DeleteTopic { name: String },
+}
+
+/// A question the TUI is waiting for an answer to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Prompt {
+    pub kind: PromptKind,
+    pub buffer: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PromptKind {
+    /// Create a topic with the name typed.
+    NewTopic,
+    /// Set this topic's description to the text typed; empty clears it.
+    DescribeTopic { name: String },
+}
+
+impl PromptKind {
+    /// What to put above the input box.
+    pub fn label(&self) -> String {
+        match self {
+            PromptKind::NewTopic => "New topic name".to_string(),
+            PromptKind::DescribeTopic { name } => format!("Description for `{name}`"),
+        }
+    }
 }
 
 /// What the Items view is currently displaying.
@@ -645,6 +685,7 @@ impl App {
             View::Feeds => self.visible_feeds().len(),
             View::Items => self.visible_items().len(),
             View::Domains => self.domain_groups().len(),
+            View::Topics => self.topics.len(),
             View::Plugins => self.plugins.len(),
             View::Log => self.log.len(),
         }

@@ -343,7 +343,6 @@ mod tests {
 
         let ctx = PipeCtx {
             http: std::sync::Arc::new(crate::http::FakeHttpClient::new()),
-            topics: std::sync::Arc::new(Vec::new()),
             cancel: Default::default(),
         };
 

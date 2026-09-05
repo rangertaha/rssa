@@ -59,6 +59,22 @@ pub enum ItemCommand {
         /// The item id.
         id: String,
     },
+
+    /// Put a topic on an item.
+    Tag {
+        /// The item id.
+        id: String,
+        /// The topic's name or slug.
+        topic: String,
+    },
+
+    /// Take a topic off an item.
+    Untag {
+        /// The item id.
+        id: String,
+        /// The topic's name or slug.
+        topic: String,
+    },
 }
 
 pub async fn run(client: &Client, command: ItemCommand, json: bool) -> Result<()> {
@@ -104,6 +120,24 @@ pub async fn run(client: &Client, command: ItemCommand, json: bool) -> Result<()
         ItemCommand::Star { id } => flag(client, &id, None, Some(true), json, "starred").await?,
         ItemCommand::Unstar { id } => {
             flag(client, &id, None, Some(false), json, "unstarred").await?
+        }
+
+        ItemCommand::Tag { id, topic } => {
+            client.tag_item(&id, &topic).await?;
+            if json {
+                format::print_json(&serde_json::json!({ "item": id, "tagged": topic }))?;
+            } else {
+                println!("tagged {id} with `{topic}`");
+            }
+        }
+
+        ItemCommand::Untag { id, topic } => {
+            client.untag_item(&id, &topic).await?;
+            if json {
+                format::print_json(&serde_json::json!({ "item": id, "untagged": topic }))?;
+            } else {
+                println!("removed `{topic}` from {id}");
+            }
         }
     }
 

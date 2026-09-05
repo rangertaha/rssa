@@ -162,42 +162,26 @@ impl Source {
     }
 }
 
-/// A tag applied to items, either by rule or by hand.
+/// A tag applied to items by hand.
+///
+/// Nothing derives a topic. It is a label a person puts on an item and takes
+/// off again — `rssa item tag <id> <topic>`. There was a rule engine here once,
+/// matching substrings and regexes against an item's fields to tag it
+/// automatically; it is gone, and a topic is now exactly what its name says.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Topic {
     pub id: TopicId,
     pub name: String,
+    /// The name, lowercased and hyphenated. Stable across a rename of the
+    /// display name only in the sense that the id is — the slug follows the
+    /// name, and both address the topic.
     pub slug: String,
-    pub rules: Vec<TopicRule>,
+    /// What the topic is for, in the tagger's own words.
+    ///
+    /// Optional, because a tag called `rust` explains itself and one called
+    /// `wip` does not.
+    pub description: Option<String>,
     pub created_at: DateTime<Utc>,
-}
-
-/// A rule that tags an item automatically in the `topics` pipeline stage.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TopicRule {
-    /// Which item field the rule reads.
-    pub field: TopicField,
-    pub kind: TopicRuleKind,
-    pub pattern: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TopicField {
-    Title,
-    Summary,
-    Content,
-    Url,
-    Any,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum TopicRuleKind {
-    /// Case-insensitive substring.
-    Contains,
-    /// Regular expression.
-    Regex,
 }
 
 /// What a downloader produces, before the pipeline has touched it.

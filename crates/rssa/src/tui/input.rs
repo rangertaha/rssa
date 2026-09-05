@@ -3,7 +3,7 @@
 //! F-keys as htop has them, with vim keys alongside for people who reach for
 //! those first.
 
-use super::app::{App, Confirm, Mode, View};
+use super::app::{App, Confirm, Mode, Prompt, PromptKind, View};
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use rssa_client::{ItemQuery, UpdateFeed};
@@ -33,6 +33,8 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
             Ok(false)
         }
         Mode::Reading(_) => reading(app, key).await,
+        Mode::Prompt(prompt) => prompting(app, key, prompt).await,
+        Mode::Tagging(item) => tagging(app, key, item).await,
         Mode::Confirming(confirm) => confirming(app, key, confirm).await,
         Mode::Filtering => text_entry(app, key, false).await,
         Mode::Searching => text_entry(app, key, true).await,
@@ -87,7 +89,14 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
             }
         }
 
-        KeyCode::F(5) | KeyCode::Char('t') => {
+        // The tree is a property of the FEED list, so the letter is only bound
+        // there — which leaves `t` free to mean "tag" in the Items view, where
+        // that is the obvious thing for it to mean.
+        KeyCode::F(5) => {
+            app.tree = !app.tree;
+            app.set_status(if app.tree { "tree view" } else { "flat view" });
+        }
+        KeyCode::Char('t') if app.view == View::Feeds => {
             app.tree = !app.tree;
             app.set_status(if app.tree { "tree view" } else { "flat view" });
         }
@@ -113,6 +122,33 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
         KeyCode::Char('m') if app.view == View::Items => toggle_read(app).await,
         KeyCode::Char('*') if app.view == View::Items => toggle_star(app).await,
         KeyCode::Char('o') if app.view == View::Items => open_selected(app),
+        KeyCode::Char('t') if app.view == View::Items => open_tagger(app),
+
+        // Topics: add, describe, delete.
+        KeyCode::Char('n') if app.view == View::Topics => {
+            app.mode = Mode::Prompt(Prompt {
+                kind: PromptKind::NewTopic,
+                buffer: String::new(),
+            });
+        }
+        KeyCode::Char('e') if app.view == View::Topics => {
+            if let Some(topic) = app.topics.get(app.selected) {
+                app.mode = Mode::Prompt(Prompt {
+                    kind: PromptKind::DescribeTopic {
+                        name: topic.name.clone(),
+                    },
+                    // Pre-filled, so `e` is edit rather than retype.
+                    buffer: topic.description.clone().unwrap_or_default(),
+                });
+            }
+        }
+        KeyCode::F(9) | KeyCode::Char('d') if app.view == View::Topics => {
+            if let Some(topic) = app.topics.get(app.selected) {
+                app.mode = Mode::Confirming(Confirm::DeleteTopic {
+                    name: topic.name.clone(),
+                });
+            }
+        }
 
         KeyCode::Enter => enter(app).await,
 
@@ -172,6 +208,22 @@ async fn reading(app: &mut App, key: KeyEvent) -> Result<bool> {
     Ok(false)
 }
 
+/// Open the topic picker for the item under the cursor.
+///
+/// The cursor is reused for the topic list while it is open, so it starts at
+/// the top rather than wherever the item list happened to be.
+fn open_tagger(app: &mut App) {
+    let Some(id) = app.selected_item().and_then(|i| i.id.clone()) else {
+        return;
+    };
+    if app.topics.is_empty() {
+        app.set_status("no topics yet — add one in the Topics view (Tab)");
+        return;
+    }
+    app.mode = Mode::Tagging(id.as_str().to_string());
+    app.selected = 0;
+}
+
 async fn confirming(app: &mut App, key: KeyEvent, confirm: Confirm) -> Result<bool> {
     // Anything but an explicit `y` cancels.
     if !matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y')) {
@@ -190,6 +242,128 @@ async fn confirming(app: &mut App, key: KeyEvent, confirm: Confirm) -> Result<bo
             }
             Err(e) => app.set_status(format!("could not remove {url}: {e}")),
         },
+        Confirm::DeleteTopic { name } => match app.client.remove_topic(&name).await {
+            Ok(()) => {
+                app.topics.retain(|t| t.name != name);
+                app.clamp_selection();
+                // The tag comes off every item, so anything showing them is
+                // now stale.
+                app.refresh().await;
+                app.set_status(format!("removed topic `{name}`"));
+            }
+            Err(e) => app.set_status(format!("could not remove `{name}`: {e}")),
+        },
+    }
+
+    Ok(false)
+}
+
+/// Typing an answer: a topic's name, or its description.
+///
+/// One handler for every question, because the prompt carries what it is for.
+async fn prompting(app: &mut App, key: KeyEvent, mut prompt: Prompt) -> Result<bool> {
+    match key.code {
+        KeyCode::Esc => app.mode = Mode::Normal,
+
+        KeyCode::Enter => {
+            app.mode = Mode::Normal;
+            let answer = prompt.buffer.trim().to_string();
+            match prompt.kind {
+                PromptKind::NewTopic => {
+                    if answer.is_empty() {
+                        app.set_status("a topic needs a name");
+                        return Ok(false);
+                    }
+                    match app.client.create_topic(&answer, None).await {
+                        Ok(topic) => {
+                            app.set_status(format!("created `{}`", topic.name));
+                            app.refresh().await;
+                        }
+                        Err(e) => app.set_status(format!("could not create `{answer}`: {e}")),
+                    }
+                }
+                PromptKind::DescribeTopic { name } => {
+                    // An empty answer clears it, which is what backspacing the
+                    // whole line plainly means.
+                    let description = (!answer.is_empty()).then_some(answer.as_str());
+                    match app.client.describe_topic(&name, description).await {
+                        Ok(_) => {
+                            app.set_status(format!("described `{name}`"));
+                            app.refresh().await;
+                        }
+                        Err(e) => app.set_status(format!("could not describe `{name}`: {e}")),
+                    }
+                }
+            }
+        }
+
+        KeyCode::Backspace => {
+            prompt.buffer.pop();
+            app.mode = Mode::Prompt(prompt);
+        }
+
+        KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
+            prompt.buffer.push(c);
+            app.mode = Mode::Prompt(prompt);
+        }
+
+        _ => {}
+    }
+
+    Ok(false)
+}
+
+/// Choosing this item's topics.
+///
+/// The cursor moves over the whole topic list and Space toggles each on or off
+/// for the pinned item, so what an item carries is visible while you change it
+/// rather than something you have to remember having typed.
+async fn tagging(app: &mut App, key: KeyEvent, item: String) -> Result<bool> {
+    match key.code {
+        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => {
+            app.mode = Mode::Normal;
+            app.clamp_selection();
+        }
+        KeyCode::Down | KeyCode::Char('j') => {
+            let count = app.topics.len();
+            if count > 0 {
+                app.selected = (app.selected + 1).min(count - 1);
+            }
+        }
+        KeyCode::Up | KeyCode::Char('k') => {
+            app.selected = app.selected.saturating_sub(1);
+        }
+        KeyCode::Char(' ') => {
+            let Some(topic) = app.topics.get(app.selected).cloned() else {
+                return Ok(false);
+            };
+            let carried = app
+                .items
+                .iter()
+                .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == item))
+                .is_some_and(|i| i.topics.contains(&topic.id));
+
+            let result = if carried {
+                app.client.untag_item(&item, &topic.name).await
+            } else {
+                app.client.tag_item(&item, &topic.name).await
+            };
+
+            match result {
+                // Re-read the item so the overlay shows what is actually stored
+                // rather than what we assume we just wrote.
+                Ok(()) => match app.client.item(&item).await {
+                    Ok(fresh) => {
+                        if let Some(slot) = app.items.iter_mut().find(|i| i.id == fresh.id) {
+                            *slot = fresh;
+                        }
+                    }
+                    Err(e) => app.set_status(format!("could not re-read the item: {e}")),
+                },
+                Err(e) => app.set_status(format!("could not change `{}`: {e}", topic.name)),
+            }
+        }
+        _ => {}
     }
 
     Ok(false)

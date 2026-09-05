@@ -57,8 +57,8 @@ DEFINE INDEX IF NOT EXISTS source_status ON source FIELDS status;
 
 DEFINE TABLE IF NOT EXISTS topic SCHEMAFULL;
 DEFINE FIELD IF NOT EXISTS name       ON topic TYPE string ASSERT $value != "";
-DEFINE FIELD IF NOT EXISTS slug       ON topic TYPE string ASSERT $value != "";
-DEFINE FIELD IF NOT EXISTS rules      ON topic TYPE array<object> FLEXIBLE DEFAULT [];
+DEFINE FIELD IF NOT EXISTS slug        ON topic TYPE string ASSERT $value != "";
+DEFINE FIELD IF NOT EXISTS description ON topic TYPE option<string>;
 DEFINE FIELD IF NOT EXISTS created_at ON topic TYPE datetime DEFAULT time::now();
 
 DEFINE INDEX IF NOT EXISTS topic_slug ON topic FIELDS slug UNIQUE;

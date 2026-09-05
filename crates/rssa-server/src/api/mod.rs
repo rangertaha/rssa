@@ -53,10 +53,13 @@ pub fn router(engine: Engine) -> Router {
         .route("/feeds/{id}/fetch", post(feeds::fetch_now))
         .route("/feeds/{id}/runs", get(feeds::runs))
         .route("/items", get(items::list))
-        .route("/items/retag", post(items::retag))
         .route("/items/{id}", get(items::get))
         .route("/items/{id}", patch(items::update))
         .route("/search", get(items::search))
+        .route(
+            "/items/{id}/topics/{topic}",
+            post(items::tag).delete(items::untag),
+        )
         .route("/topics", get(topics::list).post(topics::create))
         .route("/topics/{id}", get(topics::get).patch(topics::update))
         .route("/topics/{id}", delete(topics::delete))

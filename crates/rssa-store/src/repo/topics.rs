@@ -1,9 +1,9 @@
-//! Topic records and their tagging rules.
+//! Topic records: the tag vocabulary.
 
-use crate::dto::{json_to_value, table, TopicRow};
+use crate::dto::{table, TopicRow};
 use crate::repo::{atomic, db_err, is_unique_violation};
 use crate::Store;
-use rssa_core::model::{Topic, TopicId, TopicRule};
+use rssa_core::model::{Topic, TopicId};
 use rssa_core::{Error, Result};
 use surrealdb::types::Datetime;
 
@@ -95,22 +95,24 @@ impl<'a> Topics<'a> {
         Ok(found)
     }
 
-    pub async fn create(&self, name: &str, rules: Vec<TopicRule>) -> Result<Topic> {
+    pub async fn create(&self, name: &str, description: Option<&str>) -> Result<Topic> {
         let slug = slugify(name);
         if slug.is_empty() {
             return Err(Error::Invalid(format!(
                 "`{name}` does not yield a usable topic name"
             )));
         }
-        let rules_value = json_to_value(&serde_json::to_value(&rules).unwrap_or_default());
 
         let mut q = self
             .store
             .db()
-            .query("CREATE topic SET name = $name, slug = $slug, rules = $rules, created_at = $now")
+            .query(
+                "CREATE topic SET name = $name, slug = $slug,
+                     description = $description, created_at = $now",
+            )
             .bind(("name", name.to_string()))
             .bind(("slug", slug))
-            .bind(("rules", rules_value))
+            .bind(("description", description.map(str::to_string)))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
             .map_err(|e| db_err("creating a topic", e))?;
@@ -129,25 +131,24 @@ impl<'a> Topics<'a> {
             .ok_or_else(|| Error::store("creating a topic returned no record"))
     }
 
-    /// Replace a topic's rules.
-    pub async fn set_rules(&self, id: &TopicId, rules: Vec<TopicRule>) -> Result<Topic> {
-        let rules_value = json_to_value(&serde_json::to_value(&rules).unwrap_or_default());
+    /// Rename a topic, keeping its id and therefore every item already tagged
+    /// with it — `rssa topic rename 'sports' 'politics'`.
+    /// Replace a topic's description. `None` clears it.
+    pub async fn set_description(&self, id: &TopicId, description: Option<&str>) -> Result<Topic> {
         let mut res = self
             .store
             .db()
-            .query("UPDATE type::record($tb, $id) MERGE { rules: $rules }")
+            .query("UPDATE type::record($tb, $id) MERGE { description: $description }")
             .bind(("tb", table::TOPIC))
             .bind(("id", id.0.clone()))
-            .bind(("rules", rules_value))
+            .bind(("description", description.map(str::to_string)))
             .await
-            .map_err(|e| db_err("updating a topic", e))?;
-        let row: Option<TopicRow> = res.take(0).map_err(|e| db_err("updating a topic", e))?;
+            .map_err(|e| db_err("describing a topic", e))?;
+        let row: Option<TopicRow> = res.take(0).map_err(|e| db_err("describing a topic", e))?;
         row.map(Topic::from)
             .ok_or_else(|| Error::NotFound(format!("topic {id}")))
     }
 
-    /// Rename a topic, keeping its id and therefore every item already tagged
-    /// with it — `rssa topic rename 'sports' 'politics'`.
     pub async fn rename(&self, id: &TopicId, new_name: &str) -> Result<Topic> {
         let slug = slugify(new_name);
         if slug.is_empty() {

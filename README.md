@@ -63,11 +63,14 @@ rssa item unstar <id>
 
 rssa topic list
 rssa topic create 'sports'
-rssa topic update 'sports' -r football -r goal
-rssa topic update 'sports' --clear   # drop every rule
+rssa topic create 'sports' -d 'matches, results, transfers'
+rssa topic update 'sports' -d 'the good bits'
+rssa topic update 'sports' --clear   # drop the description
 rssa topic rename 'sports' 'politics'
-rssa topic apply                     # tag already-stored items with topic rules
 rssa topic remove 'sports'
+
+rssa item tag   <id> 'sports'
+rssa item untag <id> 'sports'
 
 rssa search 'btc news'
 rssa search 'btc' --topic 'sports politics'
@@ -99,9 +102,11 @@ intervals all work.
 - **Discovery** — `rssa feed scan` finds the feeds a site advertises and tracks
   them as children of the page they were found on.
 - **A pipeline** that canonicalizes URLs, fingerprints content, deduplicates
-  against the database, detects language and applies topic rules.
+  against the database and detects language.
 - **Pluggable exporters** — SurrealDB, NATS, JSONL and webhooks, all at once if
   you like.
+- **Topics** — tags you create and apply by hand, from the CLI or the TUI's
+  picker. Nothing derives them.
 - **Full-text search** with BM25 ranking and topic scoping.
 - **Full-article extraction** — an optional stage that fetches each article and
   recovers the body its feed truncated.

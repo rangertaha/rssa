@@ -273,7 +273,7 @@ async fn full_text_search_ranks_and_filters_by_topic() {
     let store = store().await;
     let source = a_source(&store, "https://example.com/feed.xml").await;
 
-    let crypto = store.topics().create("crypto", vec![]).await.unwrap();
+    let crypto = store.topics().create("crypto", None).await.unwrap();
 
     let mut btc = item(&source, "fp-btc", "Bitcoin surges past its record high");
     btc.topics = vec![crypto.id.clone()];
@@ -297,7 +297,7 @@ async fn full_text_search_ranks_and_filters_by_topic() {
     assert_eq!(scoped.len(), 1);
 
     // A topic the item does not carry excludes it.
-    let other = store.topics().create("sports", vec![]).await.unwrap();
+    let other = store.topics().create("sports", None).await.unwrap();
     let none = store
         .items()
         .search("bitcoin", &[other.id], 10)
@@ -309,7 +309,7 @@ async fn full_text_search_ranks_and_filters_by_topic() {
 #[tokio::test]
 async fn topics_are_addressed_by_name_or_slug_and_rename_keeps_their_id() {
     let store = store().await;
-    let sports = store.topics().create("Sports", vec![]).await.unwrap();
+    let sports = store.topics().create("Sports", None).await.unwrap();
     assert_eq!(sports.slug, "sports");
 
     assert_eq!(
@@ -332,15 +332,15 @@ async fn topics_are_addressed_by_name_or_slug_and_rename_keeps_their_id() {
 #[tokio::test]
 async fn a_duplicate_topic_name_is_refused() {
     let store = store().await;
-    store.topics().create("sports", vec![]).await.unwrap();
-    let err = store.topics().create("sports", vec![]).await.unwrap_err();
+    store.topics().create("sports", None).await.unwrap();
+    let err = store.topics().create("sports", None).await.unwrap_err();
     assert!(err.to_string().contains("already exists"), "{err}");
 }
 
 #[tokio::test]
 async fn resolving_an_unknown_topic_name_reports_it() {
     let store = store().await;
-    store.topics().create("sports", vec![]).await.unwrap();
+    store.topics().create("sports", None).await.unwrap();
 
     let ok = store
         .topics()
@@ -362,7 +362,7 @@ async fn resolving_an_unknown_topic_name_reports_it() {
 async fn deleting_a_topic_detaches_it_from_its_items() {
     let store = store().await;
     let source = a_source(&store, "https://example.com/feed.xml").await;
-    let topic = store.topics().create("sports", vec![]).await.unwrap();
+    let topic = store.topics().create("sports", None).await.unwrap();
 
     let mut it = item(&source, "fp-1", "A match report");
     it.topics = vec![topic.id.clone()];

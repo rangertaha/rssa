@@ -7,7 +7,6 @@
 //! 2. `fingerprint` — hash the normalized fields
 //! 3. `dedupe`      — drop what is already stored
 //! 4. `language`    — detect the language of what survives
-//! 5. `topics`      — apply topic rules
 //!
 //! `extract` is available but not in the default chain: it turns one request
 //! per feed into one per new item, which is a decision to make deliberately.
@@ -16,7 +15,7 @@
 //!
 //! `fingerprint` must follow `normalize`, or the same story reached by two
 //! URLs would hash differently; `dedupe` must follow `fingerprint`, since that
-//! is what it compares. `language` and `topics` come after `dedupe` so their
+//! is what it compares. `language` comes after `dedupe` so its
 //! work is only spent on items that are actually new.
 
 pub mod dedupe;
@@ -24,7 +23,6 @@ pub mod extract;
 pub mod fingerprint;
 pub mod language;
 pub mod normalize;
-pub mod topics;
 
 use rssa_core::plugin::StageFactory;
 use rssa_store::Store;
@@ -41,6 +39,5 @@ pub fn builtin(store: Store) -> Vec<Arc<dyn StageFactory>> {
         Arc::new(dedupe::DedupeFactory::new(store)),
         Arc::new(extract::ExtractFactory),
         Arc::new(language::LanguageFactory),
-        Arc::new(topics::TopicsFactory),
     ]
 }

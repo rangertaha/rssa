@@ -3,7 +3,7 @@
 use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, State};
 use axum::Json;
-use rssa_core::model::{Topic, TopicId, TopicRule};
+use rssa_core::model::{Topic, TopicId};
 use serde::Deserialize;
 
 pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Topic>>> {
@@ -18,7 +18,7 @@ pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> ApiRe
 pub struct CreateRequest {
     pub name: String,
     #[serde(default)]
-    pub rules: Vec<TopicRule>,
+    pub description: Option<String>,
 }
 
 pub async fn create(
@@ -32,17 +32,25 @@ pub async fn create(
         .engine
         .store
         .topics()
-        .create(request.name.trim(), request.rules)
+        .create(request.name.trim(), request.description.as_deref())
         .await?;
-    // The `topics` stage reads its rules from the pipeline context, so it has
-    // to be told the set changed.
-    state.engine.refresh_topics().await?;
     Ok(Json(topic))
 }
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateRequest {
-    pub rules: Option<Vec<TopicRule>>,
+    /// The new description. `null` clears it; an absent field leaves it alone,
+    /// which is the difference `Option<Option<_>>` exists to carry.
+    #[serde(default, deserialize_with = "some_option")]
+    pub description: Option<Option<String>>,
+}
+
+/// Distinguish "the caller sent null" from "the caller sent nothing".
+fn some_option<'de, D>(deserializer: D) -> std::result::Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
 }
 
 pub async fn update(
@@ -51,17 +59,17 @@ pub async fn update(
     Json(request): Json<UpdateRequest>,
 ) -> ApiResult<Json<Topic>> {
     let existing = resolve(&state, &id).await?;
-    let Some(rules) = request.rules else {
+    let Some(description) = request.description else {
         return Ok(Json(existing));
     };
-    let updated = state
-        .engine
-        .store
-        .topics()
-        .set_rules(&existing.id, rules)
-        .await?;
-    state.engine.refresh_topics().await?;
-    Ok(Json(updated))
+    Ok(Json(
+        state
+            .engine
+            .store
+            .topics()
+            .set_description(&existing.id, description.as_deref())
+            .await?,
+    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,7 +92,6 @@ pub async fn rename(
         .topics()
         .rename(&existing.id, request.name.trim())
         .await?;
-    state.engine.refresh_topics().await?;
     Ok(Json(renamed))
 }
 
@@ -94,7 +101,6 @@ pub async fn delete(
 ) -> ApiResult<Json<serde_json::Value>> {
     let existing = resolve(&state, &id).await?;
     state.engine.store.topics().delete(&existing.id).await?;
-    state.engine.refresh_topics().await?;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 

@@ -149,117 +149,45 @@ pub async fn search(
     ))
 }
 
-/// How many items a retag visited and changed.
-#[derive(Debug, Serialize)]
-pub struct RetagReport {
-    pub scanned: u64,
-    pub tagged: u64,
-    pub topics: Vec<String>,
+/// An item id that exists, so tagging a typo is a 404 rather than a silent
+/// no-op on a row that is not there.
+async fn resolve_item(state: &AppState, id: &str) -> ApiResult<ItemId> {
+    let item = ItemId::new(id);
+    match state.engine.store.items().get(&item).await? {
+        Some(_) => Ok(item),
+        None => Err(ApiError::not_found(format!("item `{id}`"))),
+    }
 }
 
-#[derive(Debug, Deserialize, Default)]
-pub struct RetagRequest {
-    /// Topics to apply. Empty applies every topic's rules.
-    #[serde(default)]
-    pub topics: Vec<String>,
-}
-
-/// Apply topic rules to items already stored.
+/// Put a topic on an item.
 ///
-/// The `topics` pipeline stage tags items as they arrive, so a rule created
-/// today does not reach yesterday's items. This walks the stored items and
-/// applies the rules to them.
-///
-/// It deliberately reuses the very same matching code as the pipeline stage, so
-/// a retroactive tag and a live one can never disagree about what a rule means.
-/// Every topic is evaluated in a single pass over the corpus, rather than one
-/// pass per topic.
-pub async fn retag(
+/// `POST /api/v1/items/{id}/topics/{topic}`. Idempotent, and atomic: the tag is
+/// added by one statement rather than read, modified and written back, so two
+/// people tagging the same item at once cannot lose one of the tags.
+pub async fn tag(
     State(state): State<AppState>,
-    Json(request): Json<RetagRequest>,
-) -> ApiResult<Json<RetagReport>> {
-    let all = state.engine.store.topics().list().await?;
+    Path((id, topic)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let item = resolve_item(&state, &id).await?;
+    let topic = resolve_topic(&state, &topic).await?;
+    state.engine.store.items().add_topic(&item, &topic).await?;
+    Ok(Json(serde_json::json!({ "tagged": true })))
+}
 
-    let selected: Vec<rssa_core::model::Topic> = if request.topics.is_empty() {
-        all
-    } else {
-        state
-            .engine
-            .store
-            .topics()
-            .resolve_all(&request.topics)
-            .await?
-    };
-
-    if selected.is_empty() {
-        return Ok(Json(RetagReport {
-            scanned: 0,
-            tagged: 0,
-            topics: Vec::new(),
-        }));
-    }
-
-    let matcher = rssa_plugins::stages::topics::Topics::new(
-        state
-            .engine
-            .config
-            .stage_config(rssa_plugins::stages::topics::NAME)
-            .get()?,
-    );
-
-    let mut report = RetagReport {
-        scanned: 0,
-        tagged: 0,
-        topics: selected.iter().map(|t| t.name.clone()).collect(),
-    };
-
-    const PAGE: usize = 500;
-    // A key cursor, not an offset: the engine keeps storing items while this
-    // runs, and an offset would skip one for every row inserted behind it.
-    let mut after: Option<rssa_core::model::ItemId> = None;
-
-    loop {
-        let page = state
-            .engine
-            .store
-            .items()
-            .scan_after(after.as_ref(), PAGE)
-            .await?;
-        if page.is_empty() {
-            break;
-        }
-        let fetched = page.len();
-        after = page.last().and_then(|i| i.id.clone());
-
-        for item in page {
-            report.scanned += 1;
-
-            let matched = matcher.matches(&item, &selected);
-            // Union rather than replace: a topic applied by hand, or by a rule
-            // that has since been edited, must not be silently stripped.
-            let mut topics = item.topics.clone();
-            let mut changed = false;
-            for id in matched {
-                if !topics.contains(&id) {
-                    topics.push(id);
-                    changed = true;
-                }
-            }
-
-            if changed {
-                if let Some(id) = item.id.as_ref() {
-                    state.engine.store.items().set_topics(id, &topics).await?;
-                    report.tagged += 1;
-                }
-            }
-        }
-
-        if fetched < PAGE || after.is_none() {
-            break;
-        }
-    }
-
-    Ok(Json(report))
+/// Take a topic off an item. Also idempotent.
+pub async fn untag(
+    State(state): State<AppState>,
+    Path((id, topic)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let item = resolve_item(&state, &id).await?;
+    let topic = resolve_topic(&state, &topic).await?;
+    state
+        .engine
+        .store
+        .items()
+        .remove_topic(&item, &topic)
+        .await?;
+    Ok(Json(serde_json::json!({ "untagged": true })))
 }
 
 async fn resolve_topic(state: &AppState, name: &str) -> ApiResult<rssa_core::model::TopicId> {

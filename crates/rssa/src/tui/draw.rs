@@ -36,6 +36,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         Mode::Help => help_overlay(frame, area),
         Mode::Reading(_) => read_overlay(frame, app, area),
         Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
+        Mode::Prompt(prompt) => prompt_overlay(frame, prompt, area),
+        Mode::Tagging(item) => tag_overlay(frame, app, item, area),
         _ => {}
     }
 }
@@ -219,6 +221,7 @@ fn body(frame: &mut Frame, app: &mut App, area: Rect) {
         View::Feeds => feeds_table(frame, app, area),
         View::Items => items_table(frame, app, area),
         View::Domains => domains_table(frame, app, area),
+        View::Topics => topics_table(frame, app, area),
         View::Plugins => plugins_table(frame, app, area),
         View::Log => log_view(frame, app, area),
     }
@@ -369,6 +372,9 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 Cell::from(ago(i.published_at.or(Some(i.fetched_at))))
                     .style(Style::default().fg(Color::DarkGray)),
                 Cell::from(i.title.clone()).style(style),
+                // The item's tags, resolved to names. Shown because a tag
+                // you cannot see is a tag you will apply twice.
+                Cell::from(topic_names(app, i)).style(Style::default().fg(Color::Green)),
                 Cell::from(i.provenance.join(",")).style(Style::default().fg(Color::DarkGray)),
             ]
         })
@@ -380,9 +386,10 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(1),
             Constraint::Length(6),
             Constraint::Min(30),
+            Constraint::Length(16),
             Constraint::Length(12),
         ],
-        ["", "WHEN", "TITLE", "VIA"],
+        ["", "WHEN", "TITLE", "TOPICS", "VIA"],
     )
     .block(table_block(format!(" Items ({}) ", items.len())))
     .row_highlight_style(
@@ -392,6 +399,20 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 
     frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
+}
+
+/// An item's topics as names, in the order the topic list holds them.
+///
+/// The item stores ids; the names live on `app.topics`, which the same refresh
+/// loads. A tag whose topic has been deleted simply does not appear, which is
+/// the truth — the delete took it off the item too.
+fn topic_names(app: &App, item: &rssa_core::model::Item) -> String {
+    app.topics
+        .iter()
+        .filter(|t| item.topics.contains(&t.id))
+        .map(|t| t.name.as_str())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -459,6 +480,48 @@ fn health_cell(health: &rssa_core::plugin::Health) -> (&'static str, Color) {
         Health::Degraded { .. } => ("degraded", Color::Yellow),
         Health::Down { .. } => ("down", Color::Red),
     }
+}
+
+fn topics_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let rows: Vec<[Cell; _]> = app
+        .topics
+        .iter()
+        .map(|t| {
+            [
+                Cell::from(t.name.clone()),
+                Cell::from(t.slug.clone()).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(t.description.clone().unwrap_or_default())
+                    .style(Style::default().fg(Color::Gray)),
+            ]
+        })
+        .collect();
+
+    if rows.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No topics yet. Press n to add one.")
+                .block(table_block(" Topics ".to_string())),
+            area,
+        );
+        return;
+    }
+
+    let table = table(
+        rows,
+        [
+            Constraint::Length(24),
+            Constraint::Length(24),
+            Constraint::Min(20),
+        ],
+        ["NAME", "SLUG", "DESCRIPTION"],
+    )
+    .block(table_block(format!(" Topics ({}) ", app.topics.len())))
+    .row_highlight_style(
+        Style::default()
+            .bg(Color::Blue)
+            .add_modifier(Modifier::BOLD),
+    );
+
+    frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
 }
 
 fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -685,9 +748,18 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             ("F3", "Search"),
             ("F4", "Filter"),
             ("Enter", "Read"),
+            ("t", "Tag"),
             ("m", "Read/Unread"),
             ("*", "Star"),
             ("o", "Open"),
+            ("F10", "Quit"),
+        ],
+        View::Topics => &[
+            ("F1", "Help"),
+            ("n", "New"),
+            ("e", "Describe"),
+            ("F9", "Del"),
+            ("Tab", "View"),
             ("F10", "Quit"),
         ],
         View::Domains | View::Plugins | View::Log => &[
@@ -773,6 +845,15 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  m                 mark read / unread"),
         Line::from("  *                 star"),
         Line::from("  o                 open in $BROWSER"),
+        Line::from("  t                 choose this item's topics"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  Topics view only",
+            Style::default().fg(Color::Green),
+        )),
+        Line::from("  n                 new topic"),
+        Line::from("  e                 edit its description"),
+        Line::from("  F9 / d            delete (asks first)"),
         Line::from(""),
         Line::from("  F3 / /            search"),
         Line::from("  F4                filter"),
@@ -865,8 +946,91 @@ fn read_overlay(frame: &mut Frame, app: &App, area: Rect) {
     );
 }
 
+/// A one-line question with what has been typed so far.
+fn prompt_overlay(frame: &mut Frame, prompt: &super::app::Prompt, area: Rect) {
+    let area = centered_fixed(area, 60, 5);
+    frame.render_widget(Clear, area);
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(Span::styled(
+                format!("{}_", prompt.buffer),
+                Style::default().fg(Color::White),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Enter to save, Esc to cancel",
+                Style::default().fg(Color::DarkGray),
+            )),
+        ])
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(format!(" {} ", prompt.kind.label())),
+        ),
+        area,
+    );
+}
+
+/// The topic picker: every topic, with the ones this item carries marked.
+///
+/// The whole list is shown rather than only what is set, because the question
+/// a person has open is "which of my tags belong on this?" — and answering it
+/// from a list of what is already there is answering a different one.
+fn tag_overlay(frame: &mut Frame, app: &App, item: &str, area: Rect) {
+    let carried: Vec<_> = app
+        .items
+        .iter()
+        .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == item))
+        .map(|i| i.topics.clone())
+        .unwrap_or_default();
+
+    let height = (app.topics.len() as u16 + 4).min(area.height.saturating_sub(2));
+    let area = centered_fixed(area, 50, height.max(5));
+    frame.render_widget(Clear, area);
+
+    let mut lines: Vec<Line> = Vec::new();
+    for (i, topic) in app.topics.iter().enumerate() {
+        let on = carried.contains(&topic.id);
+        let mark = if on { "[x] " } else { "[ ] " };
+        let style = if i == app.selected {
+            Style::default()
+                .bg(Color::Blue)
+                .add_modifier(Modifier::BOLD)
+        } else if on {
+            Style::default().fg(Color::Green)
+        } else {
+            Style::default().fg(Color::Gray)
+        };
+        lines.push(Line::from(Span::styled(
+            format!("{mark}{}", topic.name),
+            style,
+        )));
+    }
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        "Space toggles, Esc closes",
+        Style::default().fg(Color::DarkGray),
+    )));
+
+    frame.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Topics ")),
+        area,
+    );
+}
+
 fn confirm_overlay(frame: &mut Frame, confirm: &Confirm, area: Rect) {
     let text = match confirm {
+        Confirm::DeleteTopic { name } => vec![
+            Line::from(Span::styled(
+                format!("Delete the topic `{name}`?"),
+                Style::default().fg(Color::White),
+            )),
+            Line::from(""),
+            Line::from(Span::styled(
+                "Items keep their other tags; this one comes off them.",
+                Style::default().fg(Color::Gray),
+            )),
+        ],
         Confirm::DeleteFeed { url, .. } => vec![
             Line::from(Span::styled(
                 "Delete this feed and every item it produced?",

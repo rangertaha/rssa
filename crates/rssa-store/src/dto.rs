@@ -209,7 +209,7 @@ pub struct TopicRow {
     pub id: RecordId,
     pub name: String,
     pub slug: String,
-    pub rules: Value,
+    pub description: Option<String>,
     pub created_at: Datetime,
 }
 
@@ -219,7 +219,7 @@ impl From<TopicRow> for Topic {
             id: TopicId::new(key_of(&r.id)),
             name: r.name,
             slug: r.slug,
-            rules: decode_array(r.rules, "topic.rules"),
+            description: r.description,
             created_at: from_dt(r.created_at),
         }
     }

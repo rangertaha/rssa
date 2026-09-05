@@ -53,7 +53,6 @@ fn item(url: &str, content: Option<&str>) -> Item {
 fn ctx(http: FakeHttpClient) -> PipeCtx {
     PipeCtx {
         http: Arc::new(http),
-        topics: Arc::new(Vec::new()),
         cancel: Default::default(),
     }
 }

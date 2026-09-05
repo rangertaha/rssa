@@ -53,7 +53,7 @@
 //! from `config.toml` as `[exporters.echo] enabled = true`.
 
 use crate::error::{Error, Result};
-use crate::model::{Item, RawItem, Source, SourceId, Topic};
+use crate::model::{Item, RawItem, Source, SourceId};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -381,9 +381,6 @@ impl BatchStats {
 /// Context available to a pipeline stage.
 pub struct PipeCtx {
     pub http: HttpClientRef,
-    /// Topics with their rules, refreshed by the engine when they change, so the
-    /// `topics` stage needs no database access.
-    pub topics: Arc<Vec<Topic>>,
     /// The **drain budget**, not the engine's shutdown token.
     ///
     /// It stays live for a few seconds *after* shutdown begins, so a stage

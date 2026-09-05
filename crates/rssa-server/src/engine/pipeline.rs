@@ -6,33 +6,21 @@
 //! since a missing fingerprint would defeat deduplication.
 
 use rssa_core::bus::EventBus;
-use rssa_core::model::Topic;
 use rssa_core::plugin::{Batch, HttpClientRef, PipeCtx, Stage};
 use std::ops::ControlFlow;
 use std::sync::Arc;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// The ordered stage chain, plus the context stages are given.
 pub struct Pipeline {
     stages: Vec<Arc<dyn Stage>>,
     http: HttpClientRef,
-    /// Refreshed by the API when topics change, so the `topics` stage never
-    /// queries the database.
-    topics: Arc<RwLock<Arc<Vec<Topic>>>>,
 }
 
 impl Pipeline {
-    pub fn new(
-        stages: Vec<Arc<dyn Stage>>,
-        http: HttpClientRef,
-        topics: Arc<RwLock<Arc<Vec<Topic>>>>,
-    ) -> Self {
-        Self {
-            stages,
-            http,
-            topics,
-        }
+    pub fn new(stages: Vec<Arc<dyn Stage>>, http: HttpClientRef) -> Self {
+        Self { stages, http }
     }
 
     /// Health of each live stage, by name.
@@ -54,10 +42,8 @@ impl Pipeline {
         mut batch: Batch,
         cancel: CancellationToken,
     ) -> rssa_core::Result<Batch> {
-        let topics = self.topics.read().await.clone();
         let ctx = PipeCtx {
             http: self.http.clone(),
-            topics,
             cancel: cancel.clone(),
         };
 

@@ -19,14 +19,13 @@ pub mod scheduler;
 
 use rssa_core::bus::{self, Channels, EventBus, Metrics, SchedulerCmd};
 use rssa_core::config::Config;
-use rssa_core::model::Topic;
 use rssa_core::plugin::HttpClientRef;
 use rssa_core::registry::Registry;
 use rssa_core::{Error, Result};
 use rssa_store::Store;
 use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// A running engine. Cloneable handle; the API holds one.
@@ -37,7 +36,6 @@ pub struct Engine {
     pub registry: Arc<Registry>,
     pub events: EventBus,
     commands: mpsc::Sender<SchedulerCmd>,
-    topics: Arc<RwLock<Arc<Vec<Topic>>>>,
     pool: Arc<download::Pool>,
     /// The exporter instances the engine is actually running.
     ///
@@ -106,12 +104,7 @@ impl Engine {
             stages.push(registry.stage(name, &config.stage_config(name))?);
         }
 
-        let topics = Arc::new(RwLock::new(Arc::new(store.topics().list().await?)));
-        let pipeline = Arc::new(pipeline::Pipeline::new(
-            stages,
-            http.clone(),
-            topics.clone(),
-        ));
+        let pipeline = Arc::new(pipeline::Pipeline::new(stages, http.clone()));
 
         // Build the exporters.
         let mut exporters = Vec::new();
@@ -186,7 +179,6 @@ impl Engine {
             registry,
             events: channels.events.clone(),
             commands: channels.commands.clone(),
-            topics,
             pool: pool.clone(),
             exporters: exporters.clone(),
             stages: pipeline.clone(),
@@ -217,13 +209,6 @@ impl Engine {
         if self.commands.send(cmd).await.is_err() {
             tracing::debug!("scheduler is gone; command dropped");
         }
-    }
-
-    /// Re-read topics into the pipeline's context after a topic changes.
-    pub async fn refresh_topics(&self) -> Result<()> {
-        let topics = self.store.topics().list().await?;
-        *self.topics.write().await = Arc::new(topics);
-        Ok(())
     }
 
     pub fn uptime(&self) -> std::time::Duration {

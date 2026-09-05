@@ -29,6 +29,8 @@ is undersized, and it turns colour well before it starts
 - **Feeds** — the main table. Sortable, filterable, and where the F-keys act.
 - **Items** — what has been collected, newest first. `Enter` opens a reader pane.
 - **Domains** — feeds, items and failures aggregated per host.
+- **Topics** — the tag vocabulary. `n` adds one, `e` edits its description,
+  `F9` deletes it. Nothing derives a topic; `t` on an item is what puts one on.
 - **Plugins** — what this build has installed and what the config enables.
 - **Log** — recent engine events, coloured by severity.
 

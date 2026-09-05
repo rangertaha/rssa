@@ -295,6 +295,46 @@ impl<'a> Items<'a> {
     }
 
     /// Attach topics to an item, replacing whatever it had.
+    /// Add one topic to an item, if it does not already carry it.
+    ///
+    /// One statement, so two people tagging the same item at once cannot lose
+    /// one of the tags — which a read, modify and write from the handler would.
+    /// `+=` on a SurrealDB array is a set-union for record links.
+    pub async fn add_topic(&self, id: &ItemId, topic: &TopicId) -> Result<()> {
+        self.store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) SET topics += type::record($ttb, $topic)
+                 WHERE type::record($ttb, $topic) NOT IN topics",
+            )
+            .bind(("tb", table::ITEM))
+            .bind(("id", id.0.clone()))
+            .bind(("ttb", table::TOPIC))
+            .bind(("topic", topic.0.clone()))
+            .await
+            .map_err(|e| db_err("tagging an item", e))?
+            .check()
+            .map_err(|e| db_err("tagging an item", e))?;
+        Ok(())
+    }
+
+    /// Take one topic off an item. Removing a tag it does not carry is not an
+    /// error — the caller asked for a state, and it is already in it.
+    pub async fn remove_topic(&self, id: &ItemId, topic: &TopicId) -> Result<()> {
+        self.store
+            .db()
+            .query("UPDATE type::record($tb, $id) SET topics -= type::record($ttb, $topic)")
+            .bind(("tb", table::ITEM))
+            .bind(("id", id.0.clone()))
+            .bind(("ttb", table::TOPIC))
+            .bind(("topic", topic.0.clone()))
+            .await
+            .map_err(|e| db_err("untagging an item", e))?
+            .check()
+            .map_err(|e| db_err("untagging an item", e))?;
+        Ok(())
+    }
+
     pub async fn set_topics(&self, id: &ItemId, topics: &[TopicId]) -> Result<()> {
         let records: Vec<RecordId> = topics
             .iter()

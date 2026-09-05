@@ -18,11 +18,18 @@ pub struct Migration {
 }
 
 /// Every migration, in application order.
-pub static MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("../../../migrations/0001_init.surql"),
-}];
+pub static MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("../../../migrations/0001_init.surql"),
+    },
+    Migration {
+        version: 2,
+        name: "topics_are_just_tags",
+        sql: include_str!("../../../migrations/0002_topics_are_just_tags.surql"),
+    },
+];
 
 #[derive(Debug, SurrealValue)]
 struct AppliedRow {
@@ -77,7 +84,11 @@ impl Store {
     async fn applied_versions(&self) -> Result<Vec<u32>> {
         let mut res = self
             .db()
-            .query("SELECT version FROM _migration")
+            // Ordered, because the caller compares this against the migration
+            // table, which is ordered by definition — and because a version
+            // list whose order is whatever the storage engine felt like is a
+            // trap for the next person to read it.
+            .query("SELECT version FROM _migration ORDER BY version")
             .await
             .map_err(|e| Error::store(format!("reading applied migrations: {e}")))?;
         let rows: Vec<AppliedRow> = res
@@ -97,8 +108,13 @@ mod tests {
         // A second run must not re-apply or fail.
         store.migrate().await.unwrap();
 
+        // Every migration in the table, applied once each. Written against
+        // `MIGRATIONS` rather than a hardcoded list, so adding one does not
+        // need this test edited — and so a migration that silently fails to
+        // record itself still shows up here.
+        let expected: Vec<u32> = MIGRATIONS.iter().map(|m| m.version).collect();
         let applied = store.applied_versions().await.unwrap();
-        assert_eq!(applied, vec![1]);
+        assert_eq!(applied, expected);
     }
 
     #[test]

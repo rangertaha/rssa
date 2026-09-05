@@ -36,7 +36,7 @@ domain *and* is stored on the domain itself, so the answer can be read back.
 
 **`item`** — a story. `fingerprint` is unique; see below.
 
-**`topic`** — a tag and its matching rules.
+**`topic`** — a tag: a name, a slug and a description. Nothing derives one; items carry topics because someone put them there.
 
 **`run`** — one fetch, with its outcome and counts. What `rssa feed runs` shows.
 
@@ -73,7 +73,7 @@ query people actually type.
 
 ## Loosely typed columns
 
-`source.config`, `item.media`, `item.extra` and `topic.rules` are
+`source.config`, `item.media` and `item.extra` are
 `FLEXIBLE` objects. Their shape belongs to a plugin, not to the schema, which is
 what lets a third-party downloader store whatever it needs without a migration.
 
@@ -90,8 +90,7 @@ Two rules keep a flexible column from costing more than the value that broke it:
 - **A row that will not decode costs only itself.** Arrays are decoded element
   by element, and an unreadable element is dropped with a warning rather than
   emptying the column — one odd enclosure must not take an item's other
-  enclosures with it, and one unreadable rule must not silently leave a topic
-  matching nothing. This is the same forward-compatibility bargain an unknown
+  enclosures with it. This is the same forward-compatibility bargain an unknown
   `status` string gets: degrade the field, keep the record, say so in the log.
 
 ## Next

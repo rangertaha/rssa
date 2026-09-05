@@ -219,27 +219,15 @@ pub fn print_topics(topics: &[Topic]) {
     let rows: Vec<[String; _]> = topics
         .iter()
         .map(|t| {
-            let rules = if t.rules.is_empty() {
-                "-".to_string()
-            } else {
-                t.rules
-                    .iter()
-                    // Only the kind is lowercased. Folding the whole composed
-                    // string folded the user's pattern too, so a regex was
-                    // displayed differently from the one stored and running —
-                    // and `\S` (non-whitespace) rendered as `\s`
-                    // (whitespace), inverting what the rule means. Copying the
-                    // displayed value back into `topic update` stored a
-                    // different rule than the one shown.
-                    .map(|r| format!("{}:{}", format!("{:?}", r.kind).to_lowercase(), r.pattern))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            };
-            [t.name.clone(), t.slug.clone(), rules]
+            [
+                t.name.clone(),
+                t.slug.clone(),
+                t.description.clone().unwrap_or_default(),
+            ]
         })
         .collect();
 
-    table(&["NAME", "SLUG", "RULES"], &rows);
+    table(&["NAME", "SLUG", "DESCRIPTION"], &rows);
 }
 
 pub fn print_search(hits: &[SearchHit]) {
