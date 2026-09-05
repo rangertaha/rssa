@@ -32,7 +32,7 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
             app.mode = Mode::Normal;
             Ok(false)
         }
-        Mode::Reading(_) => reading(app, key).await,
+        Mode::Reading { item, scroll } => reading(app, key, item, scroll).await,
         Mode::Prompt(prompt) => prompting(app, key, prompt).await,
         Mode::Tagging(item) => tagging(app, key, item).await,
         Mode::Confirming(confirm) => confirming(app, key, confirm).await,
@@ -44,7 +44,16 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
 
 async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
     match key.code {
-        KeyCode::F(10) | KeyCode::Char('q') => return Ok(true),
+        // `q` walks you out, one level at a time, and quits only when there is
+        // nowhere left to go back to. That is mutt's shape: the index is a
+        // place you are, and leaving a feed is not the same gesture as leaving
+        // the program. F10 quits from anywhere, for when it is.
+        KeyCode::F(10) => return Ok(true),
+        KeyCode::Char('q') => {
+            if !back_out(app).await {
+                return Ok(true);
+            }
+        }
 
         KeyCode::F(1) | KeyCode::Char('?') => app.mode = Mode::Help,
 
@@ -73,20 +82,10 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
             app.mode = Mode::Searching;
         }
 
+        // Esc is `q` without the quit: it peels back, and does nothing at the
+        // top rather than closing the program on a stray keypress.
         KeyCode::Esc => {
-            // Esc peels back one layer at a time: the filter, then the scope.
-            if !app.filter.is_empty() {
-                app.filter.clear();
-                app.clamp_selection();
-            } else if app.scoped_feed.is_some()
-                || app.items_showing != super::app::ItemsSource::Recent
-            {
-                // Esc peels back the scope and the search together — both are
-                // "what the Items view is currently narrowed to".
-                app.scoped_feed = None;
-                app.items_showing = super::app::ItemsSource::Recent;
-                app.refresh().await;
-            }
+            back_out(app).await;
         }
 
         // The tree is a property of the FEED list, so the letter is only bound
@@ -164,6 +163,43 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
 }
 
 /// Enter drills in: a feed scopes the Items view to it, an item opens to read.
+/// Step back one level. Returns false when there was nowhere to go.
+///
+/// The levels, outermost last: a filter or a search narrowing the list, then a
+/// feed's items, then the feed list itself. `q` at the outermost level quits,
+/// which is what makes walking in and out of a feed feel like mutt rather than
+/// like a set of tabs that happen to be linked.
+async fn back_out(app: &mut App) -> bool {
+    if !app.filter.is_empty() {
+        app.filter.clear();
+        app.clamp_selection();
+        return true;
+    }
+
+    if app.view == View::Items
+        && (app.scoped_feed.is_some() || app.items_showing != super::app::ItemsSource::Recent)
+    {
+        // The scope and the search go together: both are "what the Items view
+        // is currently narrowed to".
+        app.scoped_feed = None;
+        app.items_showing = super::app::ItemsSource::Recent;
+        app.view = View::Feeds;
+        app.select_default();
+        app.refresh().await;
+        return true;
+    }
+
+    // Any other view is one Tab away from the feed list, so backing out of it
+    // means going there rather than leaving.
+    if app.view != View::Feeds {
+        app.view = View::Feeds;
+        app.select_default();
+        return true;
+    }
+
+    false
+}
+
 async fn enter(app: &mut App) {
     match app.view {
         View::Feeds => {
@@ -190,7 +226,10 @@ async fn enter(app: &mut App) {
             let Some(id) = app.selected_item().and_then(|i| i.id.clone()) else {
                 return;
             };
-            app.mode = Mode::Reading(id.as_str().to_string());
+            app.mode = Mode::Reading {
+                item: id.as_str().to_string(),
+                scroll: 0,
+            };
             // Opening an item marks it read, as any reader would.
             mark_read(app, true).await;
         }
@@ -198,14 +237,71 @@ async fn enter(app: &mut App) {
     }
 }
 
-async fn reading(app: &mut App, key: KeyEvent) -> Result<bool> {
+/// The pager, with mutt's keys.
+///
+/// Space pages down, `q` and Esc go back to the index, and `J`/`K` move to the
+/// next and previous article without leaving the pager — which is the thing
+/// that makes reading a feed feel like reading a mailbox rather than like
+/// opening and closing a series of dialogs.
+async fn reading(app: &mut App, key: KeyEvent, item: String, scroll: u16) -> Result<bool> {
+    /// A page is most of the screen, not all of it: mutt keeps a couple of
+    /// lines of overlap so a sentence is never split across a keypress.
+    const PAGE: u16 = 20;
+
+    let set_scroll = |app: &mut App, to: u16| {
+        app.mode = Mode::Reading {
+            item: item.clone(),
+            scroll: to,
+        };
+    };
+
     match key.code {
-        KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q') => app.mode = Mode::Normal,
+        KeyCode::Esc | KeyCode::Char('q') => {
+            app.mode = Mode::Normal;
+        }
+
+        KeyCode::Char(' ') | KeyCode::PageDown => set_scroll(app, scroll.saturating_add(PAGE)),
+        KeyCode::Char('-') | KeyCode::PageUp => set_scroll(app, scroll.saturating_sub(PAGE)),
+        KeyCode::Down | KeyCode::Char('j') => set_scroll(app, scroll.saturating_add(1)),
+        KeyCode::Up | KeyCode::Char('k') => set_scroll(app, scroll.saturating_sub(1)),
+        KeyCode::Home | KeyCode::Char('g') => set_scroll(app, 0),
+
+        // Next and previous article, staying in the pager.
+        KeyCode::Enter | KeyCode::Char('J') => move_in_pager(app, 1).await,
+        KeyCode::Char('K') => move_in_pager(app, -1).await,
+
         KeyCode::Char('o') => open_selected(app),
         KeyCode::Char('*') => toggle_star(app).await,
+        KeyCode::Char('t') => open_tagger(app),
         _ => {}
     }
     Ok(false)
+}
+
+/// Step the index cursor and re-pin the pager to whatever it lands on.
+///
+/// Reading a feed is a sequence, so the pager moves through it. Stepping past
+/// either end simply stops rather than wrapping, because wrapping in a reader
+/// means re-reading what you just finished without noticing.
+async fn move_in_pager(app: &mut App, delta: isize) {
+    let count = app.visible_items().len();
+    if count == 0 {
+        return;
+    }
+    let next = app.selected as isize + delta;
+    if next < 0 || next as usize >= count {
+        return;
+    }
+    app.selected = next as usize;
+
+    let Some(id) = app.selected_item().and_then(|i| i.id.clone()) else {
+        return;
+    };
+    app.mode = Mode::Reading {
+        item: id.as_str().to_string(),
+        scroll: 0,
+    };
+    mark_read(app, true).await;
 }
 
 /// Open the topic picker for the item under the cursor.

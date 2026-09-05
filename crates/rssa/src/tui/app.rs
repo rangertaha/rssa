@@ -113,14 +113,14 @@ pub enum Mode {
     /// for that item, so tagging is a state you can see rather than a command
     /// you have to remember the syntax of.
     Tagging(String),
-    /// Reading one item, pinned by its id.
+    /// The pager: one item, full screen, scrolled.
     ///
-    /// The id, not the cursor. The overlay used to re-resolve the article from
+    /// Pinned by id, not by the cursor. It used to re-resolve the article from
     /// `selected` on every frame, and the item list is reloaded underneath it —
     /// by `ItemsStored` from the event stream, and by the 30-second refresh. Two
     /// new items arriving while you read meant the pane silently switched to a
     /// different story, and `*` and `o` then starred and opened that one.
-    Reading(String),
+    Reading { item: String, scroll: u16 },
     /// Awaiting y/n for a destructive action.
     Confirming(Confirm),
 }
@@ -779,7 +779,7 @@ impl App {
     /// cannot land on a different article than the one on screen.
     pub fn focused_item(&self) -> Option<Item> {
         match &self.mode {
-            Mode::Reading(id) => self
+            Mode::Reading { item: id, .. } => self
                 .items
                 .iter()
                 .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == id))
@@ -982,7 +982,10 @@ mod tests {
 
         let opened = app.selected_item().unwrap();
         assert_eq!(opened.title, "Second");
-        app.mode = Mode::Reading("i2".into());
+        app.mode = Mode::Reading {
+            item: "i2".into(),
+            scroll: 0,
+        };
 
         // Two newer stories arrive and the list is reloaded newest-first.
         app.items = vec![

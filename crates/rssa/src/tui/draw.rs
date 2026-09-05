@@ -34,7 +34,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
 
     match &app.mode {
         Mode::Help => help_overlay(frame, area),
-        Mode::Reading(_) => read_overlay(frame, app, area),
+        Mode::Reading { scroll, .. } => pager(frame, app, *scroll, area),
         Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
         Mode::Prompt(prompt) => prompt_overlay(frame, prompt, area),
         Mode::Tagging(item) => tag_overlay(frame, app, item, area),
@@ -367,8 +367,19 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 Style::default().fg(Color::White)
             };
             [
-                Cell::from(if i.starred { "★" } else { " " })
-                    .style(Style::default().fg(Color::Yellow)),
+                // Mutt's flag column: `N` for a new article, `*` for one
+                // you have flagged, both when both. Two characters that tell
+                // you the state of a row without reading anything else.
+                Cell::from(format!(
+                    "{}{}",
+                    if i.read { " " } else { "N" },
+                    if i.starred { "*" } else { " " }
+                ))
+                .style(if i.starred {
+                    Style::default().fg(Color::Yellow)
+                } else {
+                    Style::default().fg(Color::Cyan)
+                }),
                 Cell::from(ago(i.published_at.or(Some(i.fetched_at))))
                     .style(Style::default().fg(Color::DarkGray)),
                 Cell::from(i.title.clone()).style(style),
@@ -383,7 +394,7 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let table = table(
         rows,
         [
-            Constraint::Length(1),
+            Constraint::Length(2),
             Constraint::Length(6),
             Constraint::Min(30),
             Constraint::Length(16),
@@ -391,7 +402,7 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
         ],
         ["", "WHEN", "TITLE", "TOPICS", "VIA"],
     )
-    .block(table_block(format!(" Items ({}) ", items.len())))
+    .block(table_block(index_title(app, items.len())))
     .row_highlight_style(
         Style::default()
             .bg(Color::Blue)
@@ -399,6 +410,33 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 
     frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
+}
+
+/// What the index is showing, the way mutt names the open mailbox.
+///
+/// The feed you drilled into, or the search you ran, or everything — with the
+/// unread count, which is the number a reader actually looks for.
+fn index_title(app: &App, shown: usize) -> String {
+    let unread = app.visible_items().iter().filter(|i| !i.read).count();
+
+    let what = match &app.items_showing {
+        ItemsSource::Search(q) => format!("search: {q}"),
+        ItemsSource::Recent => match app.scoped_feed.as_deref() {
+            Some(id) => app
+                .feeds
+                .iter()
+                .find(|f| f.id == id)
+                .map(|f| {
+                    f.title
+                        .clone()
+                        .unwrap_or_else(|| super::app::short_url(&f.url))
+                })
+                .unwrap_or_else(|| "feed".to_string()),
+            None => "all feeds".to_string(),
+        },
+    };
+
+    format!(" {what} — {shown} items, {unread} new ")
 }
 
 /// An item's topics as names, in the order the topic list holds them.
@@ -825,7 +863,7 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  PgUp PgDn         page"),
         Line::from("  Home End / g G    first / last"),
         Line::from("  Enter             drill in (feed → its items, item → read)"),
-        Line::from("  Esc               back, or clear the filter"),
+        Line::from("  q / Esc           back out one level (q quits at the top)"),
         Line::from(""),
         Line::from(Span::styled(
             "  Feeds view only",
@@ -858,7 +896,16 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  F3 / /            search"),
         Line::from("  F4                filter"),
         Line::from("  F1 / ?            this help"),
-        Line::from("  F10 / q           quit"),
+        Line::from("  F10               quit from anywhere"),
+        Line::from(""),
+        Line::from(Span::styled(
+            "  Reading an item",
+            Style::default().fg(Color::Green),
+        )),
+        Line::from("  Space / -         page down / up"),
+        Line::from("  J / K             next / previous article"),
+        Line::from("  o                 open in $BROWSER"),
+        Line::from("  t                 topics"),
         Line::from(""),
         Line::from(Span::styled(
             "  Any key to close",
@@ -874,15 +921,20 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
     );
 }
 
-fn read_overlay(frame: &mut Frame, app: &App, area: Rect) {
-    let area = centered(area, 80, 80);
+/// The pager: one article, full screen, scrolled.
+///
+/// Full screen rather than a centred box, because reading is what this view is
+/// for and a reader that leaves a fifth of the terminal showing the list behind
+/// it is a dialog, not a pager. Mutt gets this right and it is worth copying:
+/// the index is a place you are, the pager is a place you go.
+fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) {
     let Some(item) = app.focused_item() else {
         // The item was pruned, or scrolled out of the loaded window, while it
         // was open. Say so rather than rendering an empty box — and above all
         // rather than quietly showing whatever article now occupies this row.
         frame.render_widget(Clear, area);
         frame.render_widget(
-            Paragraph::new("This item is no longer in the list.\n\nEsc to go back.")
+            Paragraph::new("This item is no longer in the list.\n\nq to go back.")
                 .block(Block::default().borders(Borders::ALL).title(" Reader "))
                 .wrap(Wrap { trim: false }),
             area,
@@ -934,13 +986,20 @@ fn read_overlay(frame: &mut Frame, app: &App, area: Rect) {
         text.push(Line::from(line.to_string()));
     }
 
+    // Where in the feed this article is, the way mutt names the message.
+    let position = app
+        .visible_items()
+        .iter()
+        .position(|i| i.id == item.id)
+        .map(|at| format!(" {}/{} ", at + 1, app.visible_items().len()))
+        .unwrap_or_default();
+
     frame.render_widget(
         Paragraph::new(text)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" Item — Esc to close, o to open "),
-            )
+            .scroll((scroll, 0))
+            .block(Block::default().borders(Borders::ALL).title(format!(
+                "{position}— q back · Space page · J/K next/prev · o open · t tag "
+            )))
             .wrap(Wrap { trim: true }),
         area,
     );
