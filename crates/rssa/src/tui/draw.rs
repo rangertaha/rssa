@@ -253,16 +253,26 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let rows: Vec<Row> = feeds
+    // Tree mode reorders the same rows and hands back a depth for each; flat
+    // mode is every row at depth zero, which renders exactly as it always did.
+    let ordered: Vec<(usize, &rssa_client::Feed)> = if app.tree {
+        app.visible_feeds_tree()
+    } else {
+        feeds.iter().map(|f| (0, *f)).collect()
+    };
+
+    let rows: Vec<Row> = ordered
         .iter()
-        .map(|f| {
+        .map(|(depth, f)| {
             let (status_text, status_color) = status_style(f.status);
-            // In tree mode a discovered child is indented under its parent,
-            // which is the DOMAIN -> URI -> URI chain made visible.
-            let indent = if app.tree && f.parent.is_some() {
-                "  └ "
+            // A discovered child is indented one step under its parent, which is
+            // the DOMAIN -> URI -> URI chain made visible. Indenting by the real
+            // depth rather than by "has a parent" is what makes a grandchild sit
+            // deeper than its parent instead of level with it.
+            let indent = if *depth > 0 {
+                format!("{}└ ", "  ".repeat(*depth))
             } else {
-                ""
+                String::new()
             };
 
             Row::new(vec![
@@ -376,29 +386,14 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
-    // Derived from the feed list rather than fetched separately: the counts the
-    // view wants are per-domain aggregates of exactly that.
-    let mut hosts: Vec<String> = app
-        .feeds
-        .iter()
-        .map(|f| {
-            url::Url::parse(&f.url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .unwrap_or_else(|| f.domain.clone())
-        })
-        .collect();
-    hosts.sort();
-    hosts.dedup();
+    // Grouped by the domain record each feed points at, which is the relation
+    // the store already maintains. The aggregate is only as trustworthy as the
+    // join, and no rule over URL text reproduces this one.
+    let groups = app.domain_groups();
 
-    let rows: Vec<Row> = hosts
+    let rows: Vec<Row> = groups
         .iter()
-        .map(|host| {
-            let feeds: Vec<&rssa_client::Feed> = app
-                .feeds
-                .iter()
-                .filter(|f| f.url.contains(host.as_str()))
-                .collect();
+        .map(|(host, feeds)| {
             let items: u64 = feeds.iter().map(|f| f.item_count).sum();
             let failing = feeds
                 .iter()
@@ -433,7 +428,7 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
         ],
     )
     .header(header_row(&["DOMAIN", "FEEDS", "ITEMS", "FAILING"]))
-    .block(table_block(format!(" Domains ({}) ", hosts.len())))
+    .block(table_block(format!(" Domains ({}) ", groups.len())))
     .row_highlight_style(
         Style::default()
             .bg(Color::Blue)
@@ -1028,6 +1023,93 @@ mod render_tests {
                 "the instruction line was clipped at {height} rows:\n{confirm}"
             );
         }
+    }
+
+    /// The domain record a feed's `domain` field points at.
+    fn domain(id: &str, host: &str) -> rssa_core::model::Domain {
+        rssa_core::model::Domain {
+            id: id.into(),
+            host: host.into(),
+            title: None,
+            enabled: true,
+            tags: Vec::new(),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    /// The column a needle starts at, which is how deep the row is indented.
+    fn column_of(text: &str, needle: &str) -> usize {
+        let line = text
+            .lines()
+            .find(|l| l.contains(needle))
+            .unwrap_or_else(|| panic!("no row for `{needle}` in:\n{text}"));
+        line.find(needle).unwrap()
+    }
+
+    #[test]
+    fn a_rendered_domain_row_counts_only_its_own_feeds() {
+        let mut app = app();
+        let mut own = feed("f1", "https://example.com/rss", 3, SourceStatus::Ok);
+        own.domain = "d-example".into();
+        let mut other = feed("f2", "https://notexample.com/rss", 7, SourceStatus::Ok);
+        other.domain = "d-not".into();
+        app.feeds = vec![own, other];
+        app.domains = vec![
+            domain("d-example", "example.com"),
+            domain("d-not", "notexample.com"),
+        ];
+        app.view = View::Domains;
+
+        let text = frame_text(&mut app, 100, 24);
+
+        // `notexample.com/rss` contains `example.com`, so a substring join put
+        // both feeds — and both item counts — on the example.com row.
+        // The table's cells, with the block's border characters stripped off.
+        let cells_of = |line: &str| -> Vec<String> {
+            line.trim_matches(|c| c == '│' || c == ' ')
+                .split_whitespace()
+                .map(str::to_string)
+                .collect()
+        };
+
+        for (host, feeds, items) in [("example.com", "1", "3"), ("notexample.com", "1", "7")] {
+            let row = text
+                .lines()
+                .find(|l| cells_of(l).first().is_some_and(|c| c == host))
+                .unwrap_or_else(|| panic!("no row for {host} in:\n{text}"));
+            let cells = cells_of(row);
+            assert_eq!(cells[1], feeds, "{host} FEEDS in:\n{text}");
+            assert_eq!(cells[2], items, "{host} ITEMS in:\n{text}");
+        }
+    }
+
+    #[test]
+    fn tree_mode_indents_a_grandchild_deeper_than_its_child() {
+        let mut app = app();
+        let root = feed("f1", "https://example.com/root.xml", 1, SourceStatus::Ok);
+        let mut kid = feed("f2", "https://example.com/child.xml", 1, SourceStatus::Ok);
+        kid.parent = Some("f1".into());
+        let mut grandkid = feed("f3", "https://example.com/grand.xml", 1, SourceStatus::Ok);
+        grandkid.parent = Some("f2".into());
+        app.feeds = vec![root, kid, grandkid];
+
+        let flat = frame_text(&mut app, 100, 24);
+        assert_eq!(
+            column_of(&flat, "example.com/root.xml"),
+            column_of(&flat, "example.com/grand.xml"),
+            "flat mode indents nothing:\n{flat}"
+        );
+
+        app.tree = true;
+        let text = frame_text(&mut app, 100, 24);
+        let root_at = column_of(&text, "example.com/root.xml");
+        let kid_at = column_of(&text, "example.com/child.xml");
+        let grand_at = column_of(&text, "example.com/grand.xml");
+
+        assert!(
+            root_at < kid_at && kid_at < grand_at,
+            "each generation needs its own indent, got {root_at}/{kid_at}/{grand_at}:\n{text}"
+        );
     }
 
     #[test]
