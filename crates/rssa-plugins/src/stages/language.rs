@@ -172,6 +172,12 @@ impl Language {
     }
 }
 
+/// How much of an item's text is enough to tell what language it is in.
+///
+/// Trigram detection converges on a couple of sentences; everything past that
+/// is copied and scanned for nothing.
+const SAMPLE_CHARS: usize = 2_000;
+
 #[async_trait]
 impl Stage for Language {
     fn meta(&self) -> &'static PluginMeta {
@@ -183,13 +189,25 @@ impl Stage for Language {
             if item.lang.is_some() {
                 continue;
             }
-            // Longest available text gives the best signal.
-            let sample = item
+            // A bounded sample: trigram detection converges long before this,
+            // and a `<content:encoded>` may be megabytes. `format!` copied the
+            // whole body a second time and `whatlang` then scanned all of it,
+            // for one item, synchronously, in the lane every other source's
+            // batches queue behind.
+            let body = item
                 .content
                 .as_deref()
                 .or(item.summary.as_deref())
-                .map(|body| format!("{} {}", item.title, body))
-                .unwrap_or_else(|| item.title.clone());
+                .unwrap_or_default();
+            let head = match body.char_indices().nth(SAMPLE_CHARS) {
+                Some((cut, _)) => &body[..cut],
+                None => body,
+            };
+            let sample = if head.is_empty() {
+                item.title.clone()
+            } else {
+                format!("{} {}", item.title, head)
+            };
 
             item.lang = self.detect(&sample);
         }

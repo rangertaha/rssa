@@ -295,6 +295,30 @@ impl Stage for Normalize {
                 .as_deref()
                 .map(clean_text)
                 .filter(|s| !s.is_empty());
+            // Content is cleaned like everything else, and that is a fix rather
+            // than a tidy-up. A feed's `<content:encoded>` is raw HTML, while
+            // the `extract` stage's output is plain text — so the same field
+            // was markup or prose depending on where it came from, and two
+            // stages downstream guessed wrong about which:
+            //
+            // - `extract`'s `needs_body` measured `chars().count()` to decide
+            //   whether a body was truncated. A WordPress teaser is ~120
+            //   characters of prose inside ~700 of share buttons and tracking
+            //   pixels, so it measured over the threshold and the article was
+            //   never fetched — the stage skipped exactly the feeds it exists
+            //   to repair.
+            // - `language` handed the same markup to `whatlang`, whose trigram
+            //   profile then saw `div`, `class`, `href`, `span`. With
+            //   `only = ["de"]` set, a German article could be detected as
+            //   English and dropped from the batch outright.
+            //
+            // The TUI's reader also rendered the tags verbatim. Fingerprints do
+            // not include content, so this changes no item's identity.
+            item.content = item
+                .content
+                .as_deref()
+                .map(clean_text)
+                .filter(|s| !s.is_empty());
 
             match self.canonical_url(&item.url) {
                 Some(url) => item.url = url,
@@ -345,6 +369,64 @@ mod tests {
 
     fn norm() -> Normalize {
         Normalize::new(NormalizeOptions::default())
+    }
+
+    #[tokio::test]
+    async fn a_markup_heavy_teaser_is_reduced_to_the_prose_it_contains() {
+        // A field that is markup from one source and prose from another cannot
+        // be measured, and two stages measured it anyway. This is the
+        // WordPress teaser that broke both: about 120 characters of article
+        // inside about 700 of "Continue reading", share buttons and a tracking
+        // pixel.
+        //
+        // `extract`'s `needs_body` counted those 700 and decided the body was
+        // complete, so it never fetched the article — the stage skipped exactly
+        // the feeds it exists to repair. `language` handed the same markup to
+        // whatlang, whose trigram profile saw `div`, `class`, `href` and
+        // `span`; with `only = ["de"]` set, a German article could come back
+        // `eng` and be dropped from the batch outright.
+        let teaser = format!(
+            "<p>The first two sentences of the article, which is all the feed carries.</p>\
+             <p><a href=\"https://example.com/post/a-very-long-slug-indeed-{}\">\
+             Continue reading <span class=\"screen-reader-text\">this post</span></a></p>\
+             <div class=\"sharedaddy sd-block sd-like\"><h3 class=\"sd-title\">Share</h3></div>\
+             <img src=\"https://pixel.wp.com/b.gif?v=noscript\" />",
+            "x".repeat(400)
+        );
+        assert!(
+            teaser.chars().count() > 600,
+            "the raw teaser has to be over the default min_content_chars for \
+             this test to mean anything: {}",
+            teaser.chars().count()
+        );
+
+        let mut item = crate::stages::topics::tests_support::item("A headline", &[]);
+        item.content = Some(teaser);
+        let ctx = PipeCtx {
+            http: std::sync::Arc::new(crate::http::FakeHttpClient::new()),
+            topics: std::sync::Arc::new(Vec::new()),
+            cancel: Default::default(),
+        };
+        let batch = norm()
+            .process(
+                &ctx,
+                Batch::new(uuid::Uuid::new_v4(), item.source.clone(), vec![item]),
+            )
+            .await
+            .unwrap();
+
+        let content = batch.items[0].content.as_deref().expect("content survives");
+        assert!(
+            !content.contains('<') && !content.contains("class="),
+            "markup must not reach the stored body: {content:?}"
+        );
+        assert!(
+            content.chars().count() < 200,
+            "and what is left is the prose, which is short enough for `extract` \
+             to recognise as a teaser: {} chars",
+            content.chars().count()
+        );
+        assert!(content.starts_with("The first two sentences"));
     }
 
     #[test]

@@ -190,6 +190,28 @@ pub fn discover_feed_links(html: &str, base: &Url) -> Vec<Url> {
     out
 }
 
+/// The publisher's own `<guid>`/`<id>`, or `None` when feed-rs made one up.
+///
+/// `feed_rs` fills `Entry::id` whether or not the entry carried an identifier:
+/// with none, `generate_id_from_link_and_title` returns
+/// `format!("{:x}{:x}", …)` of a SipHash of the link **and the title**. Passing
+/// that on as a guid is worse than passing nothing, because
+/// `[stages.fingerprint] prefer_guid` exists precisely for publishers who
+/// rewrite URLs and keep guids stable — and this "guid" changes the moment a
+/// headline is edited. The item then fingerprints differently, `dedupe` finds
+/// no match, and the same article is stored again, on every edit, for ever.
+///
+/// A synthesized id is 128 bits of hex and nothing else, so that is what is
+/// recognised here. The check is deliberately biased: a real guid that happens
+/// to be 24+ hex characters (an MD5, say) is treated as absent, which falls
+/// back to the URL — the default behaviour, and no worse than `prefer_guid`
+/// being off. Trusting a synthesized one duplicates articles silently and
+/// without bound, so the two mistakes are not comparable.
+fn entry_guid(id: &str) -> Option<String> {
+    let synthesized = id.len() >= 24 && id.chars().all(|c| c.is_ascii_hexdigit());
+    (!id.is_empty() && !synthesized).then(|| id.to_string())
+}
+
 fn entry_to_raw_item(entry: feed_rs::model::Entry, base: &Url) -> RawItem {
     // Prefer the alternate link, then any link, then the entry id if it is a URL.
     let url = entry
@@ -225,7 +247,7 @@ fn entry_to_raw_item(entry: feed_rs::model::Entry, base: &Url) -> RawItem {
 
     RawItem {
         url,
-        guid: (!entry.id.is_empty()).then_some(entry.id),
+        guid: entry_guid(&entry.id),
         title: entry.title.map(|t| t.content),
         summary: entry.summary.map(|t| t.content),
         content,

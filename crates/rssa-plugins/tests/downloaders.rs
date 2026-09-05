@@ -625,3 +625,66 @@ async fn plugin_headers_do_not_follow_a_redirect_to_another_host() {
         requests[1].1.headers
     );
 }
+
+#[tokio::test]
+async fn a_guid_feed_rs_invented_is_not_passed_on_as_the_publishers() {
+    // `prefer_guid` exists for publishers who rewrite URLs and keep guids
+    // stable. feed-rs fills `Entry::id` regardless, and when the entry carries
+    // no `<guid>` it hashes the link AND THE TITLE — so that "guid" changes the
+    // moment a headline is edited, the item fingerprints differently, `dedupe`
+    // finds no match, and the article is stored again. On every edit. For ever.
+    const NO_GUID: &str = r#"<?xml version="1.0"?>
+        <rss version="2.0"><channel>
+          <title>Example</title><link>https://example.com</link>
+          <item>
+            <title>Fed holds rates</title>
+            <link>https://example.com/a</link>
+          </item>
+        </channel></rss>"#;
+
+    const WITH_GUID: &str = r#"<?xml version="1.0"?>
+        <rss version="2.0"><channel>
+          <title>Example</title><link>https://example.com</link>
+          <item>
+            <title>Fed holds rates</title>
+            <link>https://example.com/a</link>
+            <guid isPermaLink="false">tag:example.com,2026:post-1</guid>
+          </item>
+        </channel></rss>"#;
+
+    let invented = try_fetch(
+        "feed",
+        FakeHttpClient::new().with(
+            "https://example.com/feed.xml",
+            NO_GUID,
+            "application/rss+xml",
+        ),
+        "https://example.com/feed.xml",
+        toml::Value::Table(Default::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        invented.items[0].guid, None,
+        "an id the parser made up must not reach the fingerprint stage as if \
+         the publisher had supplied it"
+    );
+
+    let real = try_fetch(
+        "feed",
+        FakeHttpClient::new().with(
+            "https://example.com/feed.xml",
+            WITH_GUID,
+            "application/rss+xml",
+        ),
+        "https://example.com/feed.xml",
+        toml::Value::Table(Default::default()),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        real.items[0].guid.as_deref(),
+        Some("tag:example.com,2026:post-1"),
+        "and a real one still comes through"
+    );
+}

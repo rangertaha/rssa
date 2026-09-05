@@ -37,7 +37,12 @@ arbitrary:
 
 1. **`normalize`** — canonicalize the URL (strip `utm_*` and friends, lowercase
    the host, drop the fragment and trailing slash), strip markup, decode
-   entities, sanity-check dates.
+   entities, sanity-check dates. Title, summary, author, categories **and the
+   body** are all cleaned: a feed's `<content:encoded>` is raw HTML while
+   `extract`'s output is plain text, so leaving the body alone made one field
+   markup or prose depending on where it came from, and both `extract` and
+   `language` then measured the wrong thing. Fingerprints do not include the
+   body, so this changes no item's identity.
 2. **`fingerprint`** — hash the normalized identity with blake3.
 3. **`dedupe`** — drop what is already stored, in one query per batch.
 4. **`language`** — detect the language.

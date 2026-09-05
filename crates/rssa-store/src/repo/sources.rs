@@ -135,7 +135,7 @@ impl<'a> Sources<'a> {
                      parent = IF $pid = NONE THEN NONE ELSE type::record($stb, $pid) END,
                      url = $url, title = NONE,
                      downloaders = $downloaders, schedules = $schedules,
-                     config = $config, enabled = true, status = 'new',
+                     config = $config, enabled = $enabled, status = 'new',
                      etag = NONE, last_modified = NONE,
                      last_run = NONE, next_run = NONE, last_error = NONE,
                      failure_count = 0, backoff_until = NONE, item_count = 0,
@@ -143,6 +143,14 @@ impl<'a> Sources<'a> {
             )
             .bind(("dtb", table::DOMAIN))
             .bind(("did", domain.id.0.clone()))
+            // A feed inherits its domain's switch. `enabled = true` was
+            // hardcoded, and the `&Domain` this function is handed was used
+            // only for its id — so adding a feed to a site the operator had
+            // turned off produced a live feed, and rssa went back to talking to
+            // a publisher it had been told not to talk to. Discovery under a
+            // disabled origin did the same, one child at a time, while
+            // `GET /api/v1/domains` still reported the domain off.
+            .bind(("enabled", domain.enabled))
             .bind(("stb", table::SOURCE))
             .bind(("pid", parent.map(|p| p.0.clone())))
             .bind(("url", url.to_string()))

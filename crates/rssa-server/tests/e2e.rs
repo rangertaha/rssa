@@ -1371,3 +1371,58 @@ async fn a_disabled_feed_does_not_report_itself_healthy() {
         "and turning it back on must not leave it looking off"
     );
 }
+
+#[tokio::test]
+async fn a_feed_added_to_a_disabled_domain_starts_disabled() {
+    // `domain.enabled` is documented as the site-wide switch, and it was
+    // applied to children only at the instant it was set. `Sources::create`
+    // hardcoded `enabled = true` and used the `&Domain` it was handed for
+    // nothing but its id, so adding a feed to a site the operator had turned
+    // off produced a live feed — and rssa went back to talking to a publisher
+    // it had been told not to talk to, while `GET /api/v1/domains` went on
+    // reporting the domain off. Discovery under a disabled origin did the same,
+    // one child at a time.
+    let h = harness::Harness::start().await;
+
+    let first = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    let domain = h
+        .client
+        .domains()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|d| d.id.as_str() == first.domain)
+        .expect("the feed's domain");
+
+    h.client
+        .set_domain_enabled(domain.id.as_str(), false)
+        .await
+        .expect("the site-wide switch");
+
+    let added = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/slow-feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        !added.enabled,
+        "a feed under a disabled domain must not be live: the operator turned \
+         this site off"
+    );
+}

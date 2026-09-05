@@ -84,8 +84,20 @@ fn rule_matches(rule: &TopicRule, item: &Item) -> bool {
     let haystacks = field_text(item, rule.field);
     match rule.kind {
         TopicRuleKind::Contains => {
-            let needle = rule.pattern.to_lowercase();
-            haystacks.iter().any(|h| h.to_lowercase().contains(&needle))
+            // Through the same cached, case-insensitive regex the `Regex` kind
+            // uses, with the pattern escaped so it stays a literal.
+            //
+            // It used to lowercase the pattern and then every haystack — which
+            // for `TopicField::Any` includes the whole article body — once per
+            // rule, per topic, per item. Thirty topics with two rules each,
+            // over a batch of two hundred items carrying 150 KB bodies, copied
+            // and freed something like 1.8 GB, synchronously, in the one lane
+            // every other source's batches queue behind. The regex crate
+            // searches a literal without allocating at all.
+            match compile(&regex::escape(&rule.pattern)) {
+                Some(re) => haystacks.iter().any(|h| re.is_match(h)),
+                None => false,
+            }
         }
         TopicRuleKind::Regex => {
             // A rule with a broken pattern matches nothing rather than
@@ -170,7 +182,7 @@ impl StageFactory for TopicsFactory {
 }
 
 #[cfg(test)]
-mod tests_support {
+pub(crate) mod tests_support {
     use super::*;
     use rssa_core::model::{DomainId, SourceId};
 
@@ -399,5 +411,81 @@ mod retag_semantics {
             }
         }
         assert_eq!(result.len(), 1, "applying twice must not duplicate a topic");
+    }
+}
+
+#[cfg(test)]
+mod contains_tests {
+    use super::*;
+    use rssa_core::model::{TopicRule, TopicRuleKind};
+
+    fn item_titled(title: &str) -> Item {
+        Item {
+            id: None,
+            source: rssa_core::model::SourceId::new("s1"),
+            domain: rssa_core::model::DomainId::new("d1"),
+            url: "https://example.com/a".into(),
+            guid: None,
+            fingerprint: "fp".into(),
+            title: title.into(),
+            summary: None,
+            content: None,
+            author: None,
+            lang: None,
+            published_at: None,
+            fetched_at: chrono::Utc::now(),
+            categories: Vec::new(),
+            topics: Vec::new(),
+            media: Vec::new(),
+            provenance: Vec::new(),
+            read: false,
+            starred: false,
+            extra: Default::default(),
+        }
+    }
+
+    fn contains(pattern: &str) -> TopicRule {
+        TopicRule {
+            field: TopicField::Title,
+            kind: TopicRuleKind::Contains,
+            pattern: pattern.into(),
+        }
+    }
+
+    #[test]
+    fn a_contains_rule_is_still_case_insensitive() {
+        assert!(rule_matches(
+            &contains("bitcoin"),
+            &item_titled("BITCOIN rallies")
+        ));
+        assert!(rule_matches(
+            &contains("BitCoin"),
+            &item_titled("the bitcoin story")
+        ));
+        assert!(!rule_matches(
+            &contains("bitcoin"),
+            &item_titled("ethereum only")
+        ));
+    }
+
+    #[test]
+    fn a_contains_rule_treats_regex_metacharacters_as_literal_text() {
+        // `Contains` now runs through the regex engine for speed, which would
+        // change what a rule MEANS if the pattern were not escaped: `c++` would
+        // stop compiling and `a.b` would match `axb`. Users write rules like
+        // `C++` and `$AAPL`.
+        assert!(rule_matches(
+            &contains("c++"),
+            &item_titled("Learning C++ today")
+        ));
+        assert!(rule_matches(
+            &contains("$AAPL"),
+            &item_titled("$AAPL up 3%")
+        ));
+        assert!(
+            !rule_matches(&contains("a.b"), &item_titled("axb")),
+            "a dot in a Contains pattern is a dot, not any character"
+        );
+        assert!(rule_matches(&contains("a.b"), &item_titled("the a.b case")));
     }
 }
