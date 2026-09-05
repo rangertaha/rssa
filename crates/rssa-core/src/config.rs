@@ -806,6 +806,61 @@ mod tests {
     }
 
     #[test]
+    fn every_option_the_default_file_suggests_actually_exists() {
+        // The test above parses the file AS SHIPPED, with every suggestion
+        // commented out — so the suggestions themselves were checked by
+        // nothing. That is how `url = "..."` came to be recommended under
+        // `[downloaders.jsonapi]`, where `deny_unknown_fields` rejects it: the
+        // shipped file parsed, the documented example did not, and following
+        // the comments made the daemon refuse to start.
+        //
+        // Uncommenting every line that looks like TOML — a table header or a
+        // `key = value` — keeps their order, so a commented sub-table still
+        // encloses the keys under it.
+        let uncommented: String = default_config_toml()
+            .lines()
+            .map(|line| {
+                let trimmed = line.trim_start();
+                let Some(rest) = trimmed.strip_prefix('#') else {
+                    return line.to_string();
+                };
+                let rest = rest.trim_start();
+                // ` = ` with the spaces, which is how every option in this
+                // file is written, and which a shell example like
+                // `RSSA_SCHEDULER__MAX_CONCURRENT=32 rssa server` is not.
+                let looks_like_toml = rest.starts_with('[')
+                    || rest.split_once(" = ").is_some_and(|(key, _)| {
+                        let key = key.trim();
+                        !key.is_empty()
+                            && key
+                                .chars()
+                                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                    });
+                if looks_like_toml {
+                    rest.to_string()
+                } else {
+                    line.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+
+        assert!(
+            uncommented != default_config_toml(),
+            "nothing was uncommented, so this test is checking the same thing \
+             as the one above"
+        );
+
+        toml::from_str::<Config>(&uncommented).unwrap_or_else(|e| {
+            panic!(
+                "a suggestion in config/config.default.toml does not parse — \
+                 following the comments would make the daemon refuse to \
+                 start:\n{e}"
+            )
+        });
+    }
+
+    #[test]
     fn unknown_keys_are_rejected_so_typos_are_not_silently_ignored() {
         let err = toml::from_str::<Config>("[scheduler]\nmax_concurent = 4\n").unwrap_err();
         assert!(err.to_string().contains("max_concurent"), "{err}");

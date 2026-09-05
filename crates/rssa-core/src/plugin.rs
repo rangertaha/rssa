@@ -298,6 +298,20 @@ pub struct Batch {
     pub source: SourceId,
     pub items: Vec<Item>,
     pub stats: BatchStats,
+    /// What went wrong for *some* of the downloaders on this run, when others
+    /// still produced items.
+    ///
+    /// A run with two downloaders where one fails permanently and the other
+    /// works is not a failed run — the items are real and must be stored — but
+    /// it is not a clean one either. This used to be dropped on the floor:
+    /// merge collected the errors and read them only on the empty-batch path,
+    /// so a partial failure reached the exporters as an unqualified success.
+    /// The run was recorded `ok` with no error, and the bookkeeper's
+    /// `record_success` then cleared the source's `failure_count` and
+    /// `last_error`. A publisher who removed their RSS endpoint while their
+    /// HTML page kept working produced a source that looked perfectly healthy
+    /// for ever, with half of every fetch failing and nobody told.
+    pub partial_error: Option<String>,
 }
 
 impl Batch {
@@ -311,6 +325,7 @@ impl Batch {
                 found,
                 ..Default::default()
             },
+            partial_error: None,
         }
     }
 

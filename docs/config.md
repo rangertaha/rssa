@@ -70,7 +70,7 @@ factor = 2.0
 user_agent      = "rssa/0.1.1"
 timeout         = "20s"
 connect_timeout = "10s"
-max_redirects   = 5
+max_redirects   = 5       # each hop is robots-checked; see docs/downloaders.md
 respect_robots  = true    # enforced, not merely recorded — see docs/downloaders.md
 max_body_bytes  = 16777216
 

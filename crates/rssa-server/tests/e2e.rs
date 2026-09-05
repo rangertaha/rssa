@@ -1345,12 +1345,30 @@ async fn a_disabled_feed_does_not_report_itself_healthy() {
         .await
         .unwrap();
 
+    // Asserted on what the API actually returned, NOT on the result of
+    // re-applying the fix to it. The first version of this test read
+    // `display_status(disabled.enabled, disabled.status)` and so passed for any
+    // value of `status` whatsoever — a test that applies the fix before
+    // checking it cannot detect the fix being absent, which is how the API went
+    // on emitting the raw column while this test stayed green.
     let disabled = h.client.feed(&feed.id).await.unwrap();
     assert!(!disabled.enabled);
     assert_eq!(
-        rssa_core::model::display_status(disabled.enabled, disabled.status),
+        disabled.status,
         rssa_core::model::SourceStatus::Disabled,
-        "a feed that will never be fetched must not be shown as healthy"
+        "a feed that will never be fetched must not be reported as healthy"
+    );
+
+    // ...and the filter agrees with the body, or `--status disabled` lists
+    // nothing while `--status ok` lists a feed the CLI then prints as OFF.
+    let listed = h
+        .client
+        .feeds_filtered(None, Some("disabled"), None)
+        .await
+        .unwrap();
+    assert!(
+        listed.iter().any(|f| f.id == feed.id),
+        "`--status disabled` must find the feed that is disabled"
     );
 
     // Re-enabling restores whatever the feed's real state was.
@@ -1366,7 +1384,7 @@ async fn a_disabled_feed_does_not_report_itself_healthy() {
         .unwrap();
     let back = h.client.feed(&feed.id).await.unwrap();
     assert_ne!(
-        rssa_core::model::display_status(back.enabled, back.status),
+        back.status,
         rssa_core::model::SourceStatus::Disabled,
         "and turning it back on must not leave it looking off"
     );

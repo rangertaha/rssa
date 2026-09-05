@@ -222,6 +222,14 @@ pub async fn run(
         let mut batch = Batch::new(run_id, source, items);
         batch.stats.found = found;
         batch.stats.merged = merged_count;
+        // A downloader failed but another produced items, so the run is not a
+        // failure — and it is not clean either. Carried on the batch so the
+        // exporter's `RunFinished` can say so; dropping it here reported a
+        // publisher who had removed their RSS endpoint as perfectly healthy,
+        // for ever, because `record_success` clears `last_error`. A cancelled
+        // fetch is left out: we stopped it, so it is not the source's fault.
+        batch.partial_error = (!errors.is_empty() && !all_cancelled)
+            .then(|| format!("some downloaders failed: {}", errors.join("; ")));
 
         if merged.send(batch).await.is_err() {
             break; // pipeline gone; we are shutting down
@@ -554,6 +562,85 @@ mod tests {
             expected,
             outcome,
         }
+    }
+
+    #[tokio::test]
+    async fn a_downloader_failing_beside_one_that_works_is_still_reported() {
+        // The errors a run collected were read only on the empty-batch path. If
+        // ANY downloader produced items, they were dropped: the batch went to
+        // the exporters, which published `RunFinished { status: Ok, error: None
+        // }`, and the bookkeeper's `record_success` then cleared the source's
+        // `failure_count` and `last_error`.
+        //
+        // A publisher who removes their RSS endpoint while their HTML page goes
+        // on working therefore produced a source that looked perfectly healthy,
+        // for ever, with half of every fetch failing and no operator ever told.
+        let run_id = Uuid::new_v4();
+        let working = Fetched::items(vec![RawItem {
+            url: Some("https://example.com/a".into()),
+            title: Some("A".into()),
+            ..Default::default()
+        }]);
+
+        let (batches, _) = drive(vec![
+            result(
+                run_id,
+                "feed",
+                2,
+                Err(DownloadError {
+                    message: "not a parseable feed".into(),
+                    transient: false,
+                    cancelled: false,
+                }),
+            ),
+            result(run_id, "html", 2, Ok(working)),
+        ])
+        .await;
+
+        assert_eq!(batches.len(), 1, "the items that were fetched are kept");
+        let reported = batches[0]
+            .partial_error
+            .as_deref()
+            .expect("a run that half failed must say so");
+        assert!(
+            reported.contains("not a parseable feed"),
+            "and must name what failed, or the note is no use to anyone: \
+             {reported}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_downloader_beside_one_that_works_is_not_reported_as_a_fault() {
+        // Cancellation is our doing, not the publisher's. Reporting it as a
+        // partial failure would leave `last_error` set on a healthy feed after
+        // every restart.
+        let run_id = Uuid::new_v4();
+        let working = Fetched::items(vec![RawItem {
+            url: Some("https://example.com/a".into()),
+            title: Some("A".into()),
+            ..Default::default()
+        }]);
+
+        let (batches, _) = drive(vec![
+            result(
+                run_id,
+                "feed",
+                2,
+                Err(DownloadError {
+                    message: "cancelled".into(),
+                    transient: true,
+                    cancelled: true,
+                }),
+            ),
+            result(run_id, "html", 2, Ok(working)),
+        ])
+        .await;
+
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0].partial_error, None,
+            "a fetch we stopped ourselves is not the source's fault"
+        );
     }
 
     #[tokio::test]

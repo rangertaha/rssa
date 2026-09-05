@@ -4,7 +4,7 @@ use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use rssa_core::bus::SchedulerCmd;
-use rssa_core::model::{Source, SourceId, SourceStatus};
+use rssa_core::model::{display_status, Source, SourceId, SourceStatus};
 use rssa_core::schedule::Schedule;
 use rssa_store::repo::{DomainKey, SourceUpdate};
 use serde::{Deserialize, Serialize};
@@ -43,7 +43,14 @@ impl From<Source> for FeedView {
             downloaders: s.downloaders,
             schedules: s.schedules,
             enabled: s.enabled,
-            status: s.status,
+            // What a client should SHOW, not the raw column. Runnability
+            // depends on `enabled` and `status`, and nothing writes
+            // `SourceStatus::Disabled` — so a disabled feed reported `ok` here,
+            // `rssa feed list --status disabled` returned an empty list for
+            // ever, and `--status ok` returned feeds that will never be
+            // fetched. The CLI and TUI apply the same rule, which made this the
+            // one renderer of three that still disagreed.
+            status: display_status(s.enabled, s.status),
             last_run: s.last_run,
             next_run: s.next_run,
             last_error: s.last_error,
@@ -91,10 +98,11 @@ pub async fn list(
     let views = sources
         .into_iter()
         .filter(|s| {
-            query
-                .status
-                .as_deref()
-                .is_none_or(|want| status_name(s.status).eq_ignore_ascii_case(want))
+            query.status.as_deref().is_none_or(|want| {
+                // The same rule the response body uses, or `?status=` would
+                // filter on one answer and display another.
+                status_name(display_status(s.enabled, s.status)).eq_ignore_ascii_case(want)
+            })
         })
         .filter(|s| {
             needle.as_deref().is_none_or(|n| {

@@ -81,6 +81,9 @@ factor = 2.0
 user_agent = "rssa/0.1.1"
 timeout = "20s"
 connect_timeout = "10s"
+# Redirects are followed one hop at a time so each target can be checked against
+# robots.txt before it is requested, and headers a downloader supplied are
+# dropped when a hop crosses to another origin.
 max_redirects = 5
 
 # Honour robots.txt. One file is fetched per host and cached for six hours, so

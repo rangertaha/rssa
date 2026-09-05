@@ -14,7 +14,7 @@ mod draw;
 mod input;
 
 use anyhow::{Context, Result};
-use app::App;
+use app::{App, LogLevel};
 use crossterm::event::{DisableMouseCapture, EnableMouseCapture, EventStream};
 use crossterm::execute;
 use crossterm::terminal::{
@@ -96,16 +96,47 @@ async fn event_loop(terminal: &mut Terminal, client: Client) -> Result<()> {
                 }
             }
 
-            Some(event) = async {
+            // `None` here is the stream ENDING, not the absence of an event —
+            // the daemon restarted, the connection dropped, a proxy closed it.
+            // It used to be indistinguishable from "no event yet", because the
+            // `Some(event) = …` pattern simply disabled this arm: live updates
+            // stopped for the rest of the session, silently, with the header
+            // still showing a connected dot because that is driven by the REST
+            // calls in `refresh()`. What was left was the 30-second resync,
+            // which is the fallback, not the feature.
+            next = async {
                 match events.as_mut() {
                     Some(stream) => stream.next().await,
                     None => std::future::pending().await,
                 }
             } => {
-                app.apply(event).await;
+                match next {
+                    Some(event) => app.apply(event).await,
+                    None => {
+                        events = None;
+                        app.log(
+                            LogLevel::Warn,
+                            "the event stream closed; reconnecting".into(),
+                        );
+                        // Reload now: whatever happened while it was down was
+                        // missed, exactly as after a `Lagged`.
+                        app.refresh().await;
+                    }
+                }
             }
 
             _ = ticker.tick() => {
+                // Reopen a stream that has gone. On the frame timer rather than
+                // in a tight loop, so a daemon that is down is retried a few
+                // times a second at most and the TUI stays usable meanwhile.
+                if events.is_none() {
+                    if let Ok(stream) = client.events().await {
+                        events = Some(stream);
+                        app.log(LogLevel::Info, "live updates resumed".into());
+                        app.refresh().await;
+                    }
+                }
+
                 terminal.draw(|frame| draw::render(frame, &mut app))?;
                 app.tick().await;
             }

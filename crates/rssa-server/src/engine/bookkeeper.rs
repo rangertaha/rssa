@@ -228,7 +228,15 @@ async fn record_outcome(
     match status {
         // A 304 is a success: the feed is healthy, it simply had nothing new.
         RunStatus::Ok | RunStatus::Unchanged => {
-            store.sources().record_success(source, new_items).await?;
+            // `error` on a successful run is a partial failure: some downloader
+            // did not work while another did. The source is healthy enough to
+            // keep polling on schedule, so the counters are cleared — but the
+            // note is kept, because clearing it too made a half-broken feed
+            // indistinguishable from a working one.
+            store
+                .sources()
+                .record_success(source, new_items, error.as_deref())
+                .await?;
         }
 
         RunStatus::Failed => {

@@ -465,7 +465,11 @@ async fn success_clears_backoff_and_failure_records_it() {
         .set_cache_hints(&source.id, Some("etag-1".into()), None)
         .await
         .unwrap();
-    store.sources().record_success(&source.id, 3).await.unwrap();
+    store
+        .sources()
+        .record_success(&source.id, 3, None)
+        .await
+        .unwrap();
 
     let after_success = store.sources().get(&source.id).await.unwrap().unwrap();
     assert_eq!(after_success.status, SourceStatus::Ok);

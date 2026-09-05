@@ -99,6 +99,15 @@ async fn export_batch(
         });
     }
 
+    // A store failure is the run's failure. A downloader that failed while
+    // another produced items is not — the items are real and are now stored —
+    // but it still has to be reported, or the bookkeeper's `record_success`
+    // clears the source's health and the operator never learns that half of
+    // every fetch is failing.
+    let error = primary_error
+        .clone()
+        .or_else(|| batch.partial_error.clone());
+
     events.publish(Event::RunFinished {
         run_id: batch.run_id,
         source: batch.source.clone(),
@@ -109,7 +118,7 @@ async fn export_batch(
         },
         stats,
         elapsed_ms: started.elapsed().as_millis() as u64,
-        error: primary_error,
+        error,
         // A store failure is ours, not the publisher's: worth retrying soon.
         transient: true,
         at: Utc::now(),

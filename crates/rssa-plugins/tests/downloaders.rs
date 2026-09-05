@@ -688,3 +688,66 @@ async fn a_guid_feed_rs_invented_is_not_passed_on_as_the_publishers() {
         "and a real one still comes through"
     );
 }
+
+#[tokio::test]
+async fn a_not_modified_response_is_not_mistaken_for_a_redirect() {
+    // 304 is a 3xx and is emphatically not a redirect — it is the documented
+    // steady state of a polled feed, the whole point of sending a validator. A
+    // `300..400` check in the hop loop swallowed it: the loop took `final_url`,
+    // which for a 304 is the URL just requested, re-sent the identical
+    // conditional request, and after `max_redirects` rounds failed the run with
+    // a permanent error. Every feed that had ever been fetched once broke on
+    // its next unchanged poll, after hammering the publisher six times.
+    use rssa_core::plugin::{HttpClient, HttpRequest};
+
+    let http = Arc::new(FakeHttpClient::new().with_not_modified("https://example.com/feed.xml"));
+    let client = rssa_plugins::http::PolicedClient::new(http.clone(), 5);
+
+    let response = client
+        .get(
+            &url::Url::parse("https://example.com/feed.xml").unwrap(),
+            HttpRequest {
+                etag: Some("\"abc\"".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("an unchanged feed is the normal case, not a failure");
+
+    assert!(response.is_not_modified(), "status was {}", response.status);
+    assert_eq!(
+        http.request_count("https://example.com/feed.xml"),
+        1,
+        "and it costs exactly one request, not one per allowed redirect"
+    );
+}
+
+#[tokio::test]
+async fn a_redirecting_robots_txt_is_still_followed_and_honoured() {
+    // `https://example.com/robots.txt` redirecting to the `www.` host is close
+    // to universal. The robots fetcher used to get the bare transport, which
+    // does not follow redirects, so it read the 301 as "the host answered and
+    // has no rules" — cached for the full six hours as allow-everything. A host
+    // whose file says `Disallow: /` was then crawled with `respect_robots` on
+    // and reporting itself obeyed.
+    let http = FakeHttpClient::new()
+        .redirecting(
+            "https://example.com/robots.txt",
+            "https://www.example.com/robots.txt",
+        )
+        .with(
+            "https://www.example.com/robots.txt",
+            "User-agent: *\nDisallow: /\n",
+            "text/plain",
+        )
+        .with("https://example.com/feed.xml", RSS, "application/rss+xml");
+
+    let err = try_fetch_polite("feed", http, "https://example.com/feed.xml")
+        .await
+        .expect_err("the host forbids everything, via a redirected robots.txt");
+    assert!(
+        err.to_string().contains("robots"),
+        "the refusal must name robots.txt rather than looking like a fetch \
+         failure: {err}"
+    );
+}

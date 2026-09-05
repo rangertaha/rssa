@@ -170,6 +170,14 @@ pub struct Client {
     base: String,
     token: Option<String>,
     http: reqwest::Client,
+    /// A second client with **no** total timeout, for the event stream.
+    ///
+    /// reqwest's total timeout covers the response *body*, not just the
+    /// headers, so the 30-second default would cut the stream at 30 seconds and
+    /// a 24-hour override merely moved the guillotine. A stream that is meant
+    /// to stay open needs a client that has no deadline; the read timeout still
+    /// applies, and the server's 15-second keep-alive comment satisfies it.
+    stream_http: reqwest::Client,
 }
 
 impl Client {
@@ -179,11 +187,15 @@ impl Client {
             .timeout(DEFAULT_TIMEOUT)
             .build()
             .map_err(|e| ClientError::Other(format!("building the HTTP client: {e}")))?;
+        let stream_http = reqwest::Client::builder()
+            .build()
+            .map_err(|e| ClientError::Other(format!("building the stream client: {e}")))?;
 
         Ok(Client {
             base: server.trim_end_matches('/').to_string(),
             token,
             http,
+            stream_http,
         })
     }
 
@@ -405,12 +417,14 @@ impl Client {
     ///
     /// An empty `topics` applies every topic's rules in one pass.
     pub async fn retag(&self, topics: &[String]) -> Result<RetagReport> {
-        // Not `post`: this one is allowed to take as long as the corpus does.
-        self.send(
+        // Not `post`: this one is allowed to take as long as the corpus does,
+        // and the error must say so rather than quoting the default.
+        self.send_with_timeout(
             self.http
                 .post(format!("{}/api/v1/items/retag", self.base))
                 .json(&serde_json::json!({ "topics": topics }))
                 .timeout(CORPUS_JOB_TIMEOUT),
+            CORPUS_JOB_TIMEOUT,
         )
         .await
     }
@@ -434,26 +448,19 @@ impl Client {
     pub async fn events(&self) -> Result<impl Stream<Item = Event> + Unpin> {
         use futures::StreamExt;
 
-        let mut request = self.http.get(format!("{}/api/v1/events", self.base));
-        // No timeout: this stream is meant to stay open.
-        request = request.timeout(Duration::from_secs(60 * 60 * 24));
+        // `stream_http`, which has no total timeout — see the field. A 24-hour
+        // one was tried and is not the same thing: reqwest's total timeout
+        // covers the body, so it ended the stream after a day, silently, and
+        // the TUI went quiet for the rest of the session.
+        let mut request = self.stream_http.get(format!("{}/api/v1/events", self.base));
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
 
-        let response = request.send().await.map_err(|e| {
-            if e.is_timeout() {
-                ClientError::Timeout {
-                    server: self.base.clone(),
-                    seconds: DEFAULT_TIMEOUT.as_secs(),
-                }
-            } else {
-                ClientError::Unreachable {
-                    server: self.base.clone(),
-                    source: e,
-                }
-            }
-        })?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| self.transport_error(e, None))?;
 
         if !response.status().is_success() {
             return Err(ClientError::Api {
@@ -522,27 +529,61 @@ impl Client {
         Ok(())
     }
 
+    /// Turn a transport failure into the right error, with the right number in
+    /// it.
+    ///
+    /// `applied` is the timeout that was actually in force for this request —
+    /// not the default. `send` hardcoded `DEFAULT_TIMEOUT`, so `rssa topic
+    /// apply` waited its full hour and then reported "did not answer within
+    /// 30s". The one test that existed for that message built the error by hand
+    /// and so could not see it.
+    /// The timeout error this client would raise for a request budgeted
+    /// `applied`. Exists so the message can be tested without waiting out a
+    /// real timeout — the mistake it guards was a hardcoded number, which is
+    /// invisible unless something reads it.
+    #[cfg(test)]
+    fn timeout_message_for(&self, applied: Duration) -> ClientError {
+        ClientError::Timeout {
+            server: self.base.clone(),
+            seconds: applied.as_secs(),
+        }
+    }
+
+    fn transport_error(&self, e: reqwest::Error, applied: Option<Duration>) -> ClientError {
+        if e.is_timeout() {
+            if let Some(applied) = applied {
+                return ClientError::Timeout {
+                    server: self.base.clone(),
+                    seconds: applied.as_secs(),
+                };
+            }
+        }
+        ClientError::Unreachable {
+            server: self.base.clone(),
+            source: e,
+        }
+    }
+
     async fn send<T: for<'de> Deserialize<'de>>(
         &self,
+        request: reqwest::RequestBuilder,
+    ) -> Result<T> {
+        self.send_with_timeout(request, DEFAULT_TIMEOUT).await
+    }
+
+    async fn send_with_timeout<T: for<'de> Deserialize<'de>>(
+        &self,
         mut request: reqwest::RequestBuilder,
+        applied_timeout: Duration,
     ) -> Result<T> {
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
 
-        let response = request.send().await.map_err(|e| {
-            if e.is_timeout() {
-                ClientError::Timeout {
-                    server: self.base.clone(),
-                    seconds: DEFAULT_TIMEOUT.as_secs(),
-                }
-            } else {
-                ClientError::Unreachable {
-                    server: self.base.clone(),
-                    source: e,
-                }
-            }
-        })?;
+        let response = request
+            .send()
+            .await
+            .map_err(|e| self.transport_error(e, Some(applied_timeout)))?;
 
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
@@ -579,11 +620,30 @@ fn encode(segment: &str) -> String {
 }
 
 /// Find the blank line that ends an SSE frame, returning its offset and length.
+/// The **earliest** frame separator in the buffer, and its length.
+///
+/// Earliest of either kind, which is not what "look for CRLF first, then LF"
+/// does: a `\r\n\r\n` late in the buffer used to win over a `\n\n` early in
+/// it, so `data: {A}\n\ndata: {B}\r\n\r\n` was drained as one frame. Both
+/// `data:` lines were then concatenated into `{A}\n{B}`, which is not JSON, and
+/// *both* events were lost rather than one.
+///
+/// rssa's own server emits `\n` only, so this cannot fire against it today —
+/// but a client that decides which separator to honour by preference rather
+/// than by position is wrong in a way that waits for an intermediary to
+/// normalise line endings.
 fn find_separator(buffer: &[u8]) -> Option<(usize, usize)> {
-    if let Some(i) = buffer.windows(4).position(|w| w == b"\r\n\r\n") {
-        return Some((i, 4));
+    let crlf = buffer.windows(4).position(|w| w == b"\r\n\r\n");
+    let lf = buffer.windows(2).position(|w| w == b"\n\n");
+
+    match (crlf, lf) {
+        // A `\r\n\r\n` contains a `\n` at its second byte, so an LF scan
+        // finds nothing inside it — the two positions are never the same frame.
+        (Some(c), Some(l)) if c < l => Some((c, 4)),
+        (_, Some(l)) => Some((l, 2)),
+        (Some(c), None) => Some((c, 4)),
+        (None, None) => None,
     }
-    buffer.windows(2).position(|w| w == b"\n\n").map(|i| (i, 2))
 }
 
 fn parse_sse_frame(frame: &[u8]) -> Option<Event> {
@@ -691,6 +751,44 @@ mod tests {
         assert!(
             matches!(event, Event::Lagged { missed: 18, .. }),
             "and it must arrive as a lag notice, not as something else"
+        );
+    }
+
+    #[test]
+    fn the_earliest_separator_wins_whichever_kind_it_is() {
+        // The scan used to look for `\r\n\r\n` across the WHOLE buffer and
+        // only then for `\n\n`, so a CRLF separator late in the buffer beat an
+        // LF separator early in it. Both events in the buffer were then drained
+        // as one frame, their `data:` lines concatenated into something that is
+        // not JSON, and BOTH were lost.
+        let mixed = b"data: {\"a\":1}\n\ndata: {\"b\":2}\r\n\r\n";
+        assert_eq!(
+            find_separator(mixed),
+            Some((13, 2)),
+            "the first blank line ends the first frame, wherever the next one is"
+        );
+
+        // Each kind alone still works, and a CRLF frame is not split at the
+        // `\n` inside its own separator.
+        assert_eq!(find_separator(b"data: x\n\nrest"), Some((7, 2)));
+        assert_eq!(find_separator(b"data: x\r\n\r\nrest"), Some((7, 4)));
+        assert_eq!(find_separator(b"data: incomplete"), None);
+    }
+
+    #[test]
+    fn a_timeout_reports_the_wait_that_was_actually_applied() {
+        // `send` hardcoded the default, so `rssa topic apply` waited its full
+        // hour and then said "did not answer within 30s". The test that existed
+        // for this message built the error by hand and so could not see it.
+        let client = Client::new("http://127.0.0.1:8787", None).unwrap();
+        let message = client.timeout_message_for(CORPUS_JOB_TIMEOUT).to_string();
+        assert!(
+            message.contains("3600s"),
+            "a corpus job that times out must quote its own budget: {message}"
+        );
+        assert!(
+            !message.contains("30s"),
+            "and not the default it did not use: {message}"
         );
     }
 

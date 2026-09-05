@@ -232,8 +232,20 @@ impl PolicedClient {
     }
 
     /// Check every hop against the host's robots.txt.
+    ///
+    /// The robots fetcher gets a redirect-following client of its own, not the
+    /// bare transport. `https://example.com/robots.txt` redirecting to
+    /// `https://www.example.com/robots.txt` is close to universal, and a client
+    /// that does not follow it reads the 301 as "the host answered and has no
+    /// rules" — cached for the full six hours as allow-everything. A host whose
+    /// file says `Disallow: /` would then be crawled with `respect_robots` on
+    /// and reporting itself obeyed: the same defect this type exists to
+    /// prevent, moved from the feed URL to the robots URL.
+    ///
+    /// No robots check on that inner client, which would not terminate.
     pub fn with_robots(mut self, user_agent: impl Into<String>) -> Self {
-        self.robots = Some(crate::robots::Robots::new(self.inner.clone(), user_agent));
+        let fetcher = Arc::new(PolicedClient::new(self.inner.clone(), self.max_redirects));
+        self.robots = Some(crate::robots::Robots::new(fetcher, user_agent));
         self
     }
 
@@ -256,6 +268,23 @@ impl PolicedClient {
     }
 }
 
+/// The 3xx codes that actually mean "look somewhere else".
+///
+/// **Not every 3xx is a redirect**, and treating the range as if it were is a
+/// mistake that cost every feed in the system. `304 Not Modified` is the
+/// documented steady state of a polled feed — it is what a conditional request
+/// is *for* — and a `300..400` check swallowed it: the loop took `final_url`,
+/// which for a 304 is the URL just requested, re-sent the identical conditional
+/// request, and after `max_redirects` rounds failed the run with a permanent
+/// error. Every feed that had been fetched once broke on its next unchanged
+/// poll, having hammered the publisher six times on the way.
+///
+/// `305` and `306` are excluded too: one is `Use Proxy` (deprecated, never to
+/// be honoured automatically) and the other is unused.
+fn is_redirect(status: u16) -> bool {
+    matches!(status, 301 | 302 | 303 | 307 | 308)
+}
+
 /// Two URLs share an origin when scheme, host and port all match.
 fn same_origin(a: &Url, b: &Url) -> bool {
     a.scheme() == b.scheme()
@@ -273,7 +302,7 @@ impl HttpClient for PolicedClient {
             self.allowed(&current).await?;
             let response = self.inner.get(&current, request.clone()).await?;
 
-            if !(300..400).contains(&response.status) {
+            if !is_redirect(response.status) {
                 return Ok(response);
             }
 

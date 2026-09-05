@@ -127,43 +127,90 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
     let host_sem = pool.host_semaphore(&host).await;
     let expected = names.len();
 
+    // The report is sent from the JOIN loop, not from inside the task.
+    //
+    // Merge completes a run by counting reports against `expected`, so a task
+    // that ends without sending one leaves that run in the pending map for
+    // ever: no `RunFinished`, a `run` row stuck at `status = running` until
+    // retention removes it a month later, and the source's health never
+    // updated. Two ways to end without reporting were reachable — a panic
+    // inside a downloader (the `JoinSet` result was discarded with
+    // `.is_some()`, so nothing even logged it), and an early `return` when a
+    // semaphore was closed.
+    //
+    // Sending from the join loop makes "every spawned downloader reports
+    // exactly once" a property of the structure rather than of every path
+    // through the task body.
     let mut set = tokio::task::JoinSet::new();
+    let mut names_by_task: HashMap<tokio::task::Id, String> = HashMap::new();
+
     for name in names {
         let pool = pool.clone();
         let source = source.clone();
         let host_sem = host_sem.clone();
-        let results = channels.results.clone();
         let cancel = cancel.clone();
         let run_id = job.run_id;
+        let for_task = name.clone();
 
-        set.spawn(async move {
-            // Both permits are held for the whole fetch; the global one bounds
-            // total work, the per-host one is politeness to the publisher.
-            let _global = match pool.global.clone().acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => return,
-            };
-            let _host = match host_sem.acquire_owned().await {
-                Ok(p) => p,
-                Err(_) => return,
-            };
+        let handle = set.spawn(async move {
+            // Per-host permit FIRST, then the global one.
+            //
+            // The other order let a task hold a global permit while queuing for
+            // a host permit, so twenty feeds on one publisher could take the
+            // whole global budget and stall every other host behind them —
+            // with `per_host_concurrent = 2` and `max_concurrent = 16`, one busy
+            // publisher blocked all sixteen slots while two fetches were
+            // actually on the wire. It also made the TUI's in-flight meter read
+            // full while the engine was idle, since that counts global permits.
+            let _host = host_sem.acquire_owned().await;
+            let _global = pool.global.clone().acquire_owned().await;
+            if _host.is_err() || _global.is_err() {
+                // Shutting down. Not the source's failure.
+                return Err(Error::cancelled(&for_task));
+            }
 
-            let outcome = fetch_one(&pool, &name, &source, run_id, cancel).await;
-
-            let _ = results
-                .send(DownloadResult {
-                    run_id,
-                    source: source.id.clone(),
-                    domain: source.domain.clone(),
-                    downloader: name,
-                    expected,
-                    outcome: outcome.map_err(|e| DownloadError::from(&e)),
-                })
-                .await;
+            fetch_one(&pool, &for_task, &source, run_id, cancel).await
         });
+        names_by_task.insert(handle.id(), name);
     }
 
-    while set.join_next().await.is_some() {}
+    while let Some(joined) = set.join_next_with_id().await {
+        let (id, outcome) = match joined {
+            Ok((id, outcome)) => (id, outcome.map_err(|e| DownloadError::from(&e))),
+            Err(e) => {
+                let id = e.id();
+                // A panic in a downloader is our bug or a malformed document it
+                // could not survive — either way not the publisher refusing us,
+                // so it is transient and the source is not driven up the
+                // backoff curve for it.
+                tracing::error!(run = %job.run_id, "a downloader task ended abnormally: {e}");
+                (
+                    id,
+                    Err(DownloadError {
+                        message: format!("the downloader task ended abnormally: {e}"),
+                        transient: true,
+                        cancelled: false,
+                    }),
+                )
+            }
+        };
+
+        let name = names_by_task
+            .remove(&id)
+            .unwrap_or_else(|| "unknown".to_string());
+
+        let _ = channels
+            .results
+            .send(DownloadResult {
+                run_id: job.run_id,
+                source: source.id.clone(),
+                domain: source.domain.clone(),
+                downloader: name,
+                expected,
+                outcome,
+            })
+            .await;
+    }
 }
 
 /// Build one downloader and run it, under the configured timeout.
@@ -211,5 +258,112 @@ async fn fetch_one(
                 anyhow::anyhow!("timed out after {:?}", pool.config.timeout),
             )),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rssa_core::model::{DomainId, Source, SourceId, SourceStatus, Trigger};
+    use rssa_core::plugin::{Downloader, DownloaderFactory, Fetched, PluginKind, PluginMeta};
+
+    static PANICKY: PluginMeta = PluginMeta {
+        name: "panicky",
+        kind: PluginKind::Downloader,
+        version: "0",
+        description: "a downloader that panics, which one day one of them will",
+    };
+
+    struct Panicky;
+
+    #[async_trait::async_trait]
+    impl Downloader for Panicky {
+        async fn fetch(&self, _ctx: &FetchCtx, _target: &Target<'_>) -> rssa_core::Result<Fetched> {
+            panic!("a malformed document this downloader could not survive");
+        }
+    }
+
+    struct PanickyFactory;
+
+    impl DownloaderFactory for PanickyFactory {
+        fn meta(&self) -> &'static PluginMeta {
+            &PANICKY
+        }
+        fn build(&self, _cfg: &PluginConfig) -> rssa_core::Result<Arc<dyn Downloader>> {
+            Ok(Arc::new(Panicky))
+        }
+    }
+
+    fn a_source() -> Source {
+        Source {
+            id: SourceId::new("s1"),
+            domain: DomainId::new("d1"),
+            parent: None,
+            url: url::Url::parse("https://example.com/feed.xml").unwrap(),
+            title: None,
+            downloaders: vec!["panicky".into()],
+            schedules: vec!["@hourly".into()],
+            config: Default::default(),
+            enabled: true,
+            status: SourceStatus::Ok,
+            etag: None,
+            last_modified: None,
+            last_run: None,
+            next_run: None,
+            last_error: None,
+            failure_count: 0,
+            backoff_until: None,
+            item_count: 0,
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+        }
+    }
+
+    /// A downloader that panics must still complete its run.
+    ///
+    /// Merge completes a run by counting reports against `expected`. A task
+    /// that ends without sending one leaves the run in the pending map for
+    /// ever: no `RunFinished`, a `run` row stuck at `status = running` until
+    /// retention removes it a month later, the source's health never updated,
+    /// and one more permanent map entry on every poll that panics. The
+    /// `JoinSet` result was discarded with `.is_some()`, so nothing logged it
+    /// either.
+    #[tokio::test]
+    async fn a_downloader_that_panics_still_reports_its_run() {
+        let registry = Arc::new(
+            Registry::builder()
+                .downloaders(vec![Arc::new(PanickyFactory) as Arc<dyn DownloaderFactory>])
+                .build()
+                .unwrap(),
+        );
+        let pool = Arc::new(Pool::new(
+            registry,
+            Arc::new(rssa_plugins::http::FakeHttpClient::new()),
+            SchedulerConfig::default(),
+            HashMap::new(),
+        ));
+
+        let (channels, mut receivers) =
+            rssa_core::bus::channels(rssa_core::bus::Capacities::default());
+        let job = FetchJob::new(Arc::new(a_source()), Trigger::Manual, None);
+        let run_id = job.run_id;
+
+        run_job(pool, job, channels, CancellationToken::new()).await;
+
+        let report =
+            tokio::time::timeout(std::time::Duration::from_secs(5), receivers.results.recv())
+                .await
+                .expect("a report must arrive; without one the run never completes")
+                .expect("the channel is open");
+
+        assert_eq!(report.run_id, run_id);
+        assert_eq!(report.expected, 1, "merge waits for exactly this many");
+        let err = report.outcome.expect_err("the downloader panicked");
+        assert!(
+            err.transient,
+            "a panic is our bug or a document we could not survive, not the \
+             publisher refusing us — it must not drive the source up the \
+             backoff curve"
+        );
     }
 }

@@ -62,8 +62,14 @@ pub struct Fetched {
 ```
 
 Use the injected `http` client rather than building your own: it already
-enforces `robots.txt`, the configured user agent, timeouts, the redirect policy
-and the body-size cap. Rolling your own opts out of all of that silently.
+enforces `robots.txt` **on every hop of a redirect**, the configured user agent,
+timeouts, the body-size cap, and the rule that headers you supply are dropped
+when a redirect crosses to another origin. Rolling your own opts out of all of
+that silently — and the redirect rules in particular are not the ones an HTTP
+library gives you by default. `reqwest` follows redirects internally, which
+hides the chain from any policy layer above it, and strips only the
+`Authorization` family across origins, so an API key in a header goes wherever
+the endpoint points.
 
 Fill in every `Fetched` field you can. Each has a consumer, and leaving one
 unset is not neutral — an empty `title` means the feed cannot be found by name

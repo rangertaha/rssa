@@ -21,8 +21,8 @@
 //!
 //! ## What is covered
 //!
-//! `Fetched`, `DownloadResult`, `DownloadError`, `CacheHints`, `BatchStats` and
-//! `FetchCtx`. The last two were added after an audit found the class alive in
+//! `Fetched`, `DownloadResult`, `DownloadError`, `CacheHints`, `Batch`,
+//! `BatchStats` and `FetchCtx`. The last two were added after an audit found the class alive in
 //! both of them while this file claimed the boundary was covered: `BatchStats`
 //! had three counters maintained by four stages and read by nothing, and
 //! `FetchCtx::run_id` was handed to every downloader and used by none. **Add a
@@ -31,7 +31,7 @@
 
 use rssa_core::bus::{DownloadError, DownloadResult};
 use rssa_core::model::{DomainId, SourceId};
-use rssa_core::plugin::{BatchStats, CacheHints, Fetched};
+use rssa_core::plugin::{Batch, BatchStats, CacheHints, Fetched};
 
 #[test]
 fn every_fetched_field_is_consumed() {
@@ -109,6 +109,29 @@ fn every_download_error_field_is_consumed() {
         transient: true,
         cancelled: false,
     };
+}
+
+#[test]
+fn every_batch_field_is_consumed() {
+    // `Batch` is what merge hands the pipeline and the pipeline hands the
+    // exporters, and it is what third-party exporters receive. `partial_error`
+    // was added here after a run where one downloader failed and another worked
+    // reached the exporters as an unqualified success.
+    let Batch {
+        // pipeline.rs and export.rs — keys the run this batch belongs to.
+        run_id: _,
+        // export.rs — named on every event this batch produces.
+        source: _,
+        // the stage chain, then every exporter.
+        items: _,
+        // bookkeeper.rs via `RunFinished`, and the TUI's activity log.
+        stats: _,
+        // export.rs — folded into `RunFinished`'s `error` so a half-failed run
+        // is not recorded as a clean one. Without a reader here the bookkeeper's
+        // `record_success` blanked `last_error` and a feed whose RSS endpoint
+        // had been removed looked healthy for ever.
+        partial_error: _,
+    } = Batch::new(uuid::Uuid::new_v4(), SourceId::new("s"), Vec::new());
 }
 
 #[test]

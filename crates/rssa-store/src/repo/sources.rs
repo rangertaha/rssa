@@ -268,12 +268,26 @@ impl<'a> Sources<'a> {
     /// Deliberately does not touch `next_run`: the scheduler owns that field
     /// and writes it through [`set_next_run`](Self::set_next_run). Two writers
     /// would mean a successful fetch blanking the next scheduled time.
-    pub async fn record_success(&self, id: &SourceId, new_items: u64) -> Result<()> {
+    /// Record a successful run, optionally keeping a note about it.
+    ///
+    /// `note` is for a run that produced items while *something* still went
+    /// wrong — one downloader of two failing permanently, say. The run is a
+    /// success and the failure counters are cleared, because the source is
+    /// working; but `last_error` keeps the note instead of being blanked, or a
+    /// publisher who removed their RSS endpoint while their HTML page kept
+    /// working looks perfectly healthy for ever with half of every fetch
+    /// failing.
+    pub async fn record_success(
+        &self,
+        id: &SourceId,
+        new_items: u64,
+        note: Option<&str>,
+    ) -> Result<()> {
         self.store
             .db()
             .query(
                 "UPDATE type::record($tb, $id) MERGE {
-                     status: 'ok', failure_count: 0, backoff_until: NONE, last_error: NONE,
+                     status: 'ok', failure_count: 0, backoff_until: NONE, last_error: $note,
                      last_run: $now,
                      item_count: item_count + $new,
                      updated_at: $now
@@ -281,6 +295,7 @@ impl<'a> Sources<'a> {
             )
             .bind(("tb", table::SOURCE))
             .bind(("id", id.0.clone()))
+            .bind(("note", note.map(str::to_string)))
             .bind(("new", new_items as i64))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
