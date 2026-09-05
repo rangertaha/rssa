@@ -802,7 +802,7 @@ async fn the_retention_sweep_actually_runs() {
         .store
         .sources()
         .create(
-            &url::Url::parse("https://example.com/old.xml").unwrap(),
+            &rssa_core::model::FetchableUrl::parse("https://example.com/old.xml").unwrap(),
             vec!["feed".into()],
             vec![],
             None,

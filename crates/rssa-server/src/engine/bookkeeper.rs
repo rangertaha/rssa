@@ -363,7 +363,7 @@ mod tests {
         let source = store
             .sources()
             .create(
-                &url::Url::parse("https://example.com/feed.xml").unwrap(),
+                &rssa_core::model::FetchableUrl::parse("https://example.com/feed.xml").unwrap(),
                 vec!["feed".to_string()],
                 vec!["@hourly".to_string()],
                 None,
@@ -463,7 +463,7 @@ mod tests {
         let source = store
             .sources()
             .create(
-                &url::Url::parse("https://example.com/feed.xml").unwrap(),
+                &rssa_core::model::FetchableUrl::parse("https://example.com/feed.xml").unwrap(),
                 vec!["feed".to_string()],
                 vec!["@hourly".to_string()],
                 None,

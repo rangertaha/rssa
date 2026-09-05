@@ -337,6 +337,19 @@ async fn register_discovered(
             }
         }
 
+        // A URL from a publisher's own markup, so the check belongs here as
+        // much as anywhere: `<link rel="alternate" href="ftp://…">` used to
+        // create a feed the scheduler could never fetch, which then failed on
+        // every run for ever. `FetchableUrl` is the one producer for that
+        // judgement now, and `Sources::create` takes nothing else.
+        let fetchable = match rssa_core::model::FetchableUrl::of(url) {
+            Ok(url) => url,
+            Err(e) => {
+                tracing::debug!(%url, "ignoring a discovered URI: {e}");
+                continue;
+            }
+        };
+
         let created = store
             .sources()
             // The domain is derived from the feed's OWN url now, inside
@@ -345,7 +358,7 @@ async fn register_discovered(
             // site, where it inherited the wrong `enabled` flag and was
             // enabled, disabled and deleted with a site it is not on.
             .create(
-                url,
+                &fetchable,
                 vec![crate::DISCOVERED_DOWNLOADER.to_string()],
                 parent.schedules.clone(),
                 Some(parent_id),

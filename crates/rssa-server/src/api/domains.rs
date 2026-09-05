@@ -193,7 +193,7 @@ pub async fn scan(
     {
         // https is an assumption for a bare host, but the record is authoritative
         // for the key, so a wrong guess about the scheme cannot split the domain.
-        let url = Url::parse(&format!("https://{}/", domain.host))
+        let url = rssa_core::model::FetchableUrl::parse(&format!("https://{}/", domain.host))
             .map_err(|e| ApiError::bad_request(format!("`{}`: {e}", domain.host)))?;
         (url, Some(domain))
     } else {
@@ -212,13 +212,13 @@ pub async fn scan(
     let domain = match existing {
         Some(domain) => domain,
         None => {
-            let key = DomainKey::of(&url)?;
+            let key = DomainKey::of(url.as_url())?;
             state.engine.store.domains().ensure(&key).await?
         }
     };
 
     // Already tracked: just run it again rather than failing.
-    if let Some(existing) = state.engine.store.sources().by_url(&url).await? {
+    if let Some(existing) = state.engine.store.sources().by_url(url.as_url()).await? {
         state
             .engine
             .notify(SchedulerCmd::FetchNow(existing.id.clone()))
@@ -277,7 +277,7 @@ pub async fn scan(
 ///
 /// A bare host gets `https://` and a root path; a full URL is used as given, so
 /// its scheme, port and path all survive.
-fn scan_url(input: &str) -> ApiResult<Url> {
+fn scan_url(input: &str) -> ApiResult<rssa_core::model::FetchableUrl> {
     let trimmed = input.trim();
     if trimmed.is_empty() {
         return Err(ApiError::bad_request("a domain needs a host"));
@@ -288,19 +288,15 @@ fn scan_url(input: &str) -> ApiResult<Url> {
     // turn `ftp://example.com` into the nonsense host `ftp`.
     if let Ok(url) = Url::parse(trimmed) {
         if url.host_str().is_some() {
-            return match url.scheme() {
-                "http" | "https" => Ok(url),
-                other => Err(ApiError::bad_request(format!(
-                    "`{input}`: rssa can only scan http(s) URLs, not `{other}`"
-                ))),
-            };
+            // `FetchableUrl` owns the http(s) rule for every creation path;
+            // this function's own job is only the bare-host convenience.
+            return rssa_core::model::FetchableUrl::of(&url)
+                .map_err(|e| ApiError::bad_request(format!("`{input}`: {e}")));
         }
     }
 
-    Url::parse(&format!("https://{trimmed}"))
-        .ok()
-        .filter(|u| u.host_str().is_some())
-        .ok_or_else(|| ApiError::bad_request(format!("`{input}` is not a host or URL")))
+    rssa_core::model::FetchableUrl::parse(&format!("https://{trimmed}"))
+        .map_err(|_| ApiError::bad_request(format!("`{input}` is not a host or URL")))
 }
 
 /// Accept `example.com`, `https://example.com/anything`, or `example.com:8080`.
@@ -309,7 +305,7 @@ fn scan_url(input: &str) -> ApiResult<Url> {
 /// call site shares; all this adds is the CLI's convenience of writing a bare
 /// host where a URL is meant.
 fn normalize_host(input: &str) -> ApiResult<DomainKey> {
-    Ok(DomainKey::of(&scan_url(input)?)?)
+    Ok(DomainKey::of(scan_url(input)?.as_url())?)
 }
 
 /// Resolve a path segment that may be a record id *or* a host.
@@ -376,7 +372,7 @@ mod tests {
     fn scanning_a_full_url_keeps_its_scheme_port_and_path() {
         // `rssa feed scan http://example.com:8099/news` must fetch exactly that,
         // not a reconstructed https://example.com/.
-        let url = scan_url("http://example.com:8099/news").unwrap();
+        let url = scan_url("http://example.com:8099/news").unwrap().into_url();
         assert_eq!(url.scheme(), "http");
         assert_eq!(url.port(), Some(8099));
         assert_eq!(url.path(), "/news");
@@ -385,7 +381,7 @@ mod tests {
 
     #[test]
     fn scanning_a_bare_host_assumes_https_and_the_root() {
-        let url = scan_url("example.com").unwrap();
+        let url = scan_url("example.com").unwrap().into_url();
         assert_eq!(url.as_str(), "https://example.com/");
     }
 

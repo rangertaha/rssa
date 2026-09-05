@@ -622,10 +622,23 @@ fn confirm_delete(app: &mut App) {
 }
 
 async fn toggle_read(app: &mut App) {
-    let Some(item) = app.selected_item() else {
+    let Some(read) = toggle_read_to(app) else {
         return;
     };
-    mark_read(app, !item.read).await;
+    mark_read(app, read).await;
+}
+
+/// What `m` would set the read flag to, or `None` when there is nothing to act
+/// on.
+///
+/// Split out so it can be tested, and taken from `focused_item` — the same
+/// article `mark_read` writes to. Reading the current flag from the cursor
+/// while writing through the pinned article made half of one action pinned and
+/// half of it not: with the reader open on a story the cursor had drifted off,
+/// `m` read another story's flag and applied it to the one on screen, which is
+/// a no-op when they happen to agree and backwards when they do not.
+fn toggle_read_to(app: &App) -> Option<bool> {
+    app.focused_item().map(|item| !item.read)
 }
 
 async fn mark_read(app: &mut App, read: bool) {
@@ -809,6 +822,44 @@ mod tests {
                 scroll: 12
             },
             "Esc in the tagger must not close the article as well"
+        );
+    }
+
+    /// `m` in the reader marks the article being read, not the row under it.
+    ///
+    /// It read the current flag from the cursor and wrote through the pinned
+    /// article, so half the action was pinned and half was not: with a story
+    /// open that the cursor had drifted off, `m` read some other story's flag
+    /// and applied it here — sometimes a no-op, sometimes the wrong way round.
+    #[tokio::test]
+    async fn marking_read_in_the_reader_uses_the_article_being_read() {
+        let mut app = app();
+        app.view = View::Items;
+
+        let mut read_already = item("i1", "First");
+        read_already.read = true;
+        let unread = item("i2", "Second");
+        app.items = vec![read_already, unread];
+
+        // Reading the unread one, with the cursor on the read one.
+        app.selected = 0;
+        app.mode = Mode::Reading {
+            item: "i2".into(),
+            scroll: 0,
+        };
+
+        let focused = app.focused_item().expect("the pinned article");
+        assert!(!focused.read, "the article being read is unread");
+        assert!(
+            app.selected_item().expect("the cursor's row").read,
+            "and the row under the cursor is not, or this test proves nothing"
+        );
+
+        assert_eq!(
+            toggle_read_to(&app),
+            Some(true),
+            "`m` must mark the article being read as READ — taking the flag \
+             from the row under the cursor would say `false` here"
         );
     }
 

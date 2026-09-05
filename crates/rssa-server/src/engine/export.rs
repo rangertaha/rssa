@@ -55,6 +55,13 @@ async fn export_batch(
     let started = std::time::Instant::now();
     let mut stats = batch.stats.clone();
     let mut primary_error: Option<String> = None;
+    // Failures of the exporters that are not the primary store. They do not
+    // fail the run — the items ARE stored — but they must be reported, or a
+    // webhook that has been rejecting every batch for a week looks like a
+    // healthy feed. This is the same reasoning `Batch::partial_error` carries
+    // for a downloader that failed alongside one that worked; the export lane
+    // was the one place that logged the failure and dropped it.
+    let mut also_failed: Vec<String> = Vec::new();
 
     // Each call through `lane::guarded`: an exporter that panicked used to kill
     // this task, and killing it silently stopped the whole engine storing
@@ -79,6 +86,8 @@ async fn export_batch(
                 tracing::warn!(exporter = %named.name, "export failed: {e}");
                 if named.is_primary {
                     primary_error = Some(e.to_string());
+                } else {
+                    also_failed.push(format!("{}: {e}", named.name));
                 }
             }
         }
@@ -110,6 +119,10 @@ async fn export_batch(
     // every fetch is failing.
     let error = primary_error
         .clone()
+        .or_else(|| {
+            (!also_failed.is_empty())
+                .then(|| format!("some exporters failed: {}", also_failed.join("; ")))
+        })
         .or_else(|| batch.partial_error.clone());
 
     events.publish(Event::RunFinished {

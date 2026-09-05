@@ -23,7 +23,11 @@ that type, or the same crack reopens.
 `enabled` is the site-wide switch. Setting it disables every feed beneath the
 domain *and* is stored on the domain itself, so the answer can be read back.
 
-**`source`** — one URI, fetched on a schedule. The interesting fields:
+**`source`** — one URI, fetched on a schedule. Its URL is always something the
+scheduler can poll: `Sources::create` takes a `FetchableUrl`, so http(s)-with-a-
+host is decided in one place rather than re-checked at each entry point — which
+is how a `<link rel="alternate" href="ftp://…">` on a publisher's page once
+became a feed that failed on every run for ever. The interesting fields:
 
 - `downloaders[]` — more than one means their results are
   [merged](pipeline.md).

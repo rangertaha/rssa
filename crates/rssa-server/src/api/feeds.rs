@@ -173,14 +173,10 @@ pub async fn create(
     State(state): State<AppState>,
     Json(request): Json<CreateRequest>,
 ) -> ApiResult<Json<FeedView>> {
-    let url = Url::parse(request.url.trim())
-        .map_err(|e| ApiError::bad_request(format!("`{}` is not a URL: {e}", request.url)))?;
-
-    if !matches!(url.scheme(), "http" | "https") {
-        return Err(ApiError::bad_request(format!(
-            "`{url}` is not an http(s) URL"
-        )));
-    }
+    // One producer for "rssa can fetch this", shared with every other creation
+    // path — see `FetchableUrl`. The inline copy that used to live here had
+    // drifted from the domain-scan handler's.
+    let url = rssa_core::model::FetchableUrl::parse(&request.url).map_err(ApiError::from)?;
 
     // Reject bad cron expressions here, where the user can see the message,
     // rather than letting the scheduler skip them silently later.
@@ -194,7 +190,7 @@ pub async fn create(
     }
 
     let downloaders = if request.downloaders.is_empty() {
-        infer_downloaders(&state, &url)
+        infer_downloaders(&state, url.as_url())
     } else {
         request.downloaders
     };

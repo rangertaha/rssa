@@ -255,6 +255,96 @@ async fn the_export_lane_still_takes_a_batch_that_arrives_after_cancellation() {
         .unwrap();
 }
 
+/// A secondary exporter that fails is reported, not merely logged.
+///
+/// It does not fail the run — the items are stored — but a webhook that has
+/// been rejecting every batch for a week must not look like a healthy feed.
+/// `Batch::partial_error` carries exactly this reasoning for a downloader that
+/// failed alongside one that worked; the export lane logged the failure and
+/// dropped it, so the run was recorded `Ok` with `error: None`.
+#[tokio::test]
+async fn a_secondary_exporter_that_fails_is_named_in_the_run() {
+    use rssa_core::plugin::{ExportReport, Exporter};
+
+    struct Refuses;
+
+    #[async_trait::async_trait]
+    impl Exporter for Refuses {
+        async fn export(&self, _batch: &Batch) -> rssa_core::Result<ExportReport> {
+            Err(rssa_core::Error::plugin(
+                "refuses",
+                anyhow::anyhow!("502 from the endpoint"),
+            ))
+        }
+    }
+
+    struct Stores;
+
+    #[async_trait::async_trait]
+    impl Exporter for Stores {
+        async fn export(&self, batch: &Batch) -> rssa_core::Result<ExportReport> {
+            Ok(ExportReport::exported(batch.items.len()))
+        }
+    }
+
+    let store = rssa_store::Store::connect("memory", &rssa_core::config::DatabaseConfig::default())
+        .await
+        .unwrap();
+
+    let (input_tx, input_rx) = mpsc::channel(8);
+    let events = EventBus::new(64);
+    let mut seen = events.subscribe();
+
+    let exporters = Arc::new(vec![
+        export::Named {
+            name: "store".into(),
+            exporter: Arc::new(Stores),
+            is_primary: true,
+        },
+        export::Named {
+            name: "webhook".into(),
+            exporter: Arc::new(Refuses),
+            is_primary: false,
+        },
+    ]);
+    let lane = tokio::spawn(export::run(exporters, input_rx, events.clone(), store));
+
+    let (run_id, batch) = a_batch();
+    input_tx.send(batch).await.unwrap();
+
+    let (status, error) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Ok(Event::RunFinished {
+                run_id: id,
+                status,
+                error,
+                ..
+            }) = seen.recv().await
+            {
+                if id == run_id {
+                    return (status, error);
+                }
+            }
+        }
+    })
+    .await
+    .expect("the run must be closed");
+
+    assert_eq!(
+        status,
+        rssa_core::model::RunStatus::Ok,
+        "the items are stored, so the run is not a failure"
+    );
+    let error = error.expect("but the webhook's failure must be on the record");
+    assert!(
+        error.contains("webhook") && error.contains("502"),
+        "and it must say which exporter and why: {error}"
+    );
+
+    drop(input_tx);
+    let _ = tokio::time::timeout(Duration::from_secs(5), lane).await;
+}
+
 /// An exporter that panics must not take the lane — and the engine — with it.
 ///
 /// The panic used to propagate out of `export_batch` and kill the export lane's

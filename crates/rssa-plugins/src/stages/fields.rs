@@ -193,6 +193,14 @@ fn build_regex(pattern: &str) -> std::result::Result<regex::Regex, regex::Error>
 /// from an API request and is run against every item of every batch.
 const REGEX_SIZE_LIMIT: usize = 1 << 20;
 
+/// How many compiled patterns to keep.
+///
+/// The keys come over `PATCH /api/v1/feeds/{id}`, so the map is not ours to
+/// grow without end — the same shape as the robots host cache, which has a cap
+/// for the same reason. A thousand distinct extraction patterns is far more
+/// than any installation writes.
+const REGEX_CACHE_MAX: usize = 1024;
+
 /// Compiled patterns, cached per process.
 fn compile(pattern: &str) -> Option<regex::Regex> {
     use std::collections::HashMap;
@@ -201,6 +209,13 @@ fn compile(pattern: &str) -> Option<regex::Regex> {
 
     let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut guard = cache.lock().ok()?;
+
+    // Full: start again rather than grow. A cache is a cache, and recompiling
+    // the live rules costs microseconds once.
+    if guard.len() >= REGEX_CACHE_MAX && !guard.contains_key(pattern) {
+        guard.clear();
+    }
+
     guard
         .entry(pattern.to_string())
         .or_insert_with(|| {

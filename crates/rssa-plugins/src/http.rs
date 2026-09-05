@@ -68,23 +68,40 @@ fn apply_headers(
         request = request.header(reqwest::header::ACCEPT, accept);
     }
 
-    let mut overrides = reqwest::header::HeaderMap::new();
-    for (name, value) in &req.headers {
-        // Validated here rather than at send time: the error then names the
-        // header the user actually mistyped. The value is deliberately left out
-        // of it — these carry API keys.
-        let name = reqwest::header::HeaderName::try_from(name.as_str())
-            .map_err(|_| Error::plugin("http", anyhow::anyhow!("invalid header name {name:?}")))?;
-        let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
-            Error::plugin("http", anyhow::anyhow!("invalid value for header {name:?}"))
-        })?;
-        overrides.insert(name, value);
-    }
+    let overrides = header_overrides(&req.headers)?;
     if !overrides.is_empty() {
         request = request.headers(overrides);
     }
 
     Ok(request)
+}
+
+/// Turn configured headers into a map that REPLACES what is already set.
+///
+/// Every plugin that sends a request goes through this — the downloaders via
+/// `apply_headers`, the webhook exporter directly. Adding them one at a time
+/// with `RequestBuilder::header` appends instead, so an `Accept` or a
+/// `Content-Type` the operator configured joined the plugin's own rather than
+/// replacing it and the server picked whichever it liked. That was fixed for
+/// the downloaders and left standing in the webhook, which is why the map is
+/// built here rather than in each caller.
+///
+/// Names and values are validated here rather than at send time, so the error
+/// names the header the user actually mistyped. The value is deliberately left
+/// out of the message — these carry API keys.
+pub fn header_overrides(
+    headers: &std::collections::BTreeMap<String, String>,
+) -> Result<reqwest::header::HeaderMap> {
+    let mut out = reqwest::header::HeaderMap::new();
+    for (name, value) in headers {
+        let name = reqwest::header::HeaderName::try_from(name.as_str())
+            .map_err(|_| Error::plugin("http", anyhow::anyhow!("invalid header name {name:?}")))?;
+        let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+            Error::plugin("http", anyhow::anyhow!("invalid value for header {name:?}"))
+        })?;
+        out.insert(name, value);
+    }
+    Ok(out)
 }
 
 #[async_trait]

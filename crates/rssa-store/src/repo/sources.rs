@@ -135,14 +135,24 @@ impl<'a> Sources<'a> {
     /// `DomainKey::of` documents itself as the only way to make a domain key;
     /// letting a caller hand in a `Domain` was the hole in that. Now the rule
     /// lives with the write, so both callers get it and neither can forget.
+    /// Track a new source.
+    ///
+    /// Takes a [`rssa_core::model::FetchableUrl`], not a `Url`, so a URL the
+    /// scheduler can never
+    /// poll cannot reach the table. The check used to be re-implemented at each
+    /// entry point and the copies drifted; worst, the path that creates sources
+    /// from a publisher's own markup had no copy at all, so an
+    /// `<link rel="alternate" href="ftp://…">` became a feed that failed on
+    /// every run for ever.
     pub async fn create(
         &self,
-        url: &Url,
+        url: &rssa_core::model::FetchableUrl,
         downloaders: Vec<String>,
         schedules: Vec<String>,
         parent: Option<&SourceId>,
         config: BTreeMap<String, toml::Value>,
     ) -> Result<Source> {
+        let url = url.as_url();
         if self.by_url(url).await?.is_some() {
             return Err(Error::Invalid(format!("{url} is already tracked")));
         }

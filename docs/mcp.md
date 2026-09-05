@@ -80,7 +80,7 @@ Writing:
 |---|---|
 | `create_feed` | Track a new feed, optionally fetching it at once |
 | `update_feed` | Replace a feed's schedules or downloaders, enable or disable it |
-| `set_feed_rules` | Replace a feed's [extraction rules](pipeline.md); every expression is compiled before anything is stored |
+| `set_feed_rules` | Replace a feed's [extraction rules](pipeline.md); every expression is compiled before anything is stored, and an empty list needs `clear: true` |
 | `fetch_feed` | Fetch now, ignoring the schedule and any backoff |
 | `scan_domain` | Discover the feeds a site advertises and track them |
 | `set_domain_enabled` | Switch a whole site, and every feed beneath it |

@@ -64,6 +64,9 @@ impl WebhookExporter {
         // not something to paper over with a request that no longer carries the
         // data. The 3xx now arrives as itself and fails the export loudly.
         let client = reqwest::Client::builder()
+            // The same identity every other outbound request carries. This was
+            // the one request in the process that did not say who it was.
+            .user_agent(rssa_core::config::HttpConfig::default().user_agent)
             .timeout(options.timeout)
             .redirect(reqwest::redirect::Policy::none())
             .build()
@@ -73,8 +76,13 @@ impl WebhookExporter {
 
     async fn post(&self, body: &serde_json::Value) -> Result<()> {
         let mut request = self.client.post(&self.options.url).json(body);
-        for (k, v) in &self.options.headers {
-            request = request.header(k, v);
+        // Through the shared builder, so a configured header REPLACES rather
+        // than joins — `.json()` has already set `Content-Type`, and appending
+        // an override sent both. Fixed for the downloaders first and left
+        // standing here, which is why there is now one producer for it.
+        let overrides = crate::http::header_overrides(&self.options.headers)?;
+        if !overrides.is_empty() {
+            request = request.headers(overrides);
         }
 
         let response = request.send().await.map_err(|e| {

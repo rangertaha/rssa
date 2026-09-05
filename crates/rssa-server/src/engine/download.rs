@@ -31,6 +31,9 @@ pub struct Pool {
     downloader_configs: Arc<HashMap<String, PluginConfig>>,
 }
 
+/// How many per-host semaphores to keep. See [`Pool::host_semaphore`].
+const MAX_TRACKED_HOSTS: usize = 4096;
+
 impl Pool {
     pub fn new(
         registry: Arc<Registry>,
@@ -60,6 +63,17 @@ impl Pool {
 
     async fn host_semaphore(&self, host: &str) -> Arc<Semaphore> {
         let mut map = self.per_host.lock().await;
+
+        // Bounded, because the keys are not ours: discovery creates sources
+        // from hosts named in a publisher's markup, and this map only ever
+        // grew — one entry per host, for the life of a process meant to run
+        // for months. Entries nobody is holding are dropped when it fills; a
+        // host being fetched right now has an `Arc` outstanding and stays. The
+        // robots cache is bounded for the same reason.
+        if map.len() >= MAX_TRACKED_HOSTS && !map.contains_key(host) {
+            map.retain(|_, sem| Arc::strong_count(sem) > 1);
+        }
+
         map.entry(host.to_string())
             .or_insert_with(|| Arc::new(Semaphore::new(self.config.per_host_concurrent)))
             .clone()

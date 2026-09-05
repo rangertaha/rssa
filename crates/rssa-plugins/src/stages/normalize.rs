@@ -10,7 +10,6 @@ use async_trait::async_trait;
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use serde::Deserialize;
-use url::Url;
 
 pub const NAME: &str = "normalize";
 
@@ -69,11 +68,10 @@ impl Normalize {
 
     /// Canonicalize a URL so two spellings of one document agree.
     pub fn canonical_url(&self, raw: &str) -> Option<String> {
-        let mut url = Url::parse(raw.trim()).ok()?;
-
-        if !matches!(url.scheme(), "http" | "https") {
-            return None;
-        }
+        // The same judgement `Sources::create` applies, from the same producer:
+        // an item whose URL is not http(s) is not one a reader can open, and
+        // three hand-written copies of this check had already drifted.
+        let mut url = rssa_core::model::FetchableUrl::parse(raw).ok()?.into_url();
 
         if self.options.lowercase_host {
             if let Some(host) = url.host_str() {

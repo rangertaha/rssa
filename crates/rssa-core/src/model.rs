@@ -265,6 +265,62 @@ impl RuleKind {
     }
 }
 
+/// A URL rssa can actually fetch.
+///
+/// http or https, with a host. Everything else — `ftp:`, `mailto:`, `data:`,
+/// a relative path that parsed by accident — is not something the scheduler can
+/// poll, and a source created from one fails on every run for ever, driving
+/// itself up the backoff curve for a fault it can never recover from.
+///
+/// **[`FetchableUrl::of`] is the only way to make one, and
+/// `Sources::create` takes nothing else.** That is the point: the check was
+/// re-implemented at each entry point instead, and the copies drifted —
+/// `POST /api/v1/feeds` had one, the domain-scan handler had another that also
+/// accepted a bare host, the `normalize` stage a third, and the path that
+/// creates sources from *remote markup* had none at all. A publisher's page
+/// advertising `<link rel="alternate" href="ftp://...">` created a feed rssa
+/// could never fetch. This is the same move that retired the domain-key
+/// disagreement: one producer, and the compiler enumerates the callers.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FetchableUrl(Url);
+
+impl FetchableUrl {
+    /// Accept a URL rssa can poll, or say why not.
+    pub fn of(url: &Url) -> crate::Result<FetchableUrl> {
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(crate::Error::Invalid(format!(
+                "rssa can only fetch http(s) URLs, not `{}`",
+                url.scheme()
+            )));
+        }
+        if url.host_str().is_none() {
+            return Err(crate::Error::Invalid(format!("`{url}` has no host")));
+        }
+        Ok(FetchableUrl(url.clone()))
+    }
+
+    /// Parse and accept in one step.
+    pub fn parse(input: &str) -> crate::Result<FetchableUrl> {
+        let url = Url::parse(input.trim())
+            .map_err(|e| crate::Error::Invalid(format!("`{input}` is not a URL: {e}")))?;
+        Self::of(&url)
+    }
+
+    pub fn as_url(&self) -> &Url {
+        &self.0
+    }
+
+    pub fn into_url(self) -> Url {
+        self.0
+    }
+}
+
+impl std::fmt::Display for FetchableUrl {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.0, f)
+    }
+}
+
 /// A tag applied to items by hand.
 ///
 /// Nothing derives a topic. It is a label a person puts on an item and takes
@@ -396,4 +452,43 @@ pub enum RunStatus {
     Failed,
     /// Dropped because the fetch queue was full.
     Skipped,
+}
+
+#[cfg(test)]
+mod fetchable_url_tests {
+    use super::FetchableUrl;
+
+    /// The one judgement, applied the same way wherever a source is created.
+    ///
+    /// It used to be re-implemented per entry point: `POST /api/v1/feeds` had
+    /// one copy, the domain-scan handler another that also took a bare host,
+    /// the `normalize` stage a third — and `register_discovered`, the path that
+    /// creates sources from a publisher's own markup, had none at all.
+    #[test]
+    fn only_something_the_scheduler_could_poll_is_accepted() {
+        for good in [
+            "https://example.com/feed.xml",
+            "http://example.com:8080/rss",
+            "https://example.com",
+        ] {
+            FetchableUrl::parse(good).unwrap_or_else(|e| panic!("{good} must be fetchable: {e}"));
+        }
+
+        for bad in [
+            "ftp://example.com/pub",
+            "mailto:someone@example.com",
+            "data:text/plain,hello",
+            "file:///etc/passwd",
+            "not a url",
+            "",
+        ] {
+            let err = FetchableUrl::parse(bad)
+                .err()
+                .unwrap_or_else(|| panic!("{bad} must be refused"));
+            assert!(
+                !err.to_string().is_empty(),
+                "and the refusal must say something"
+            );
+        }
+    }
 }

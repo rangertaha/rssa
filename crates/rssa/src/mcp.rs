@@ -185,10 +185,18 @@ pub struct UpdateFeedArgs {
 pub struct SetRulesArgs {
     /// The feed's URL or id.
     pub feed: String,
-    /// The complete rule set, replacing whatever is stored. An empty list
-    /// clears the rules. A rule with `rules` beneath it narrows the document
-    /// for its children and assigns nothing itself.
+    /// The complete rule set, replacing whatever is stored. A rule with
+    /// `rules` beneath it narrows the document for its children and assigns
+    /// nothing itself.
     pub rules: Vec<rssa_core::model::ExtractRule>,
+    /// Pass `true` with an empty `rules` to remove every rule.
+    ///
+    /// Deleting a rule set is a thing to say on purpose: an empty list on its
+    /// own is far more likely to be an agent that built the array and lost it
+    /// than an agent that meant to wipe the feed's extraction rules. The CLI
+    /// asks for the same explicitness with `--clear`; this door was added
+    /// without it.
+    pub clear: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -444,6 +452,19 @@ impl Rssa {
         &self,
         Parameters(args): Parameters<UpdateFeedArgs>,
     ) -> Result<CallToolResult, ErrorData> {
+        // An empty list is not "no schedules" — the server would take it as a
+        // replacement and leave the feed with nothing to run on. The CLI reads
+        // an empty `-s` as "not given"; this door must not differ.
+        if args.schedules.as_ref().is_some_and(Vec::is_empty)
+            || args.downloaders.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Err(ErrorData::invalid_params(
+                "an empty `schedules` or `downloaders` list would leave the                  feed with none. Omit the field to leave it alone."
+                    .to_string(),
+                None,
+            ));
+        }
+
         let feed = self
             .client
             .update_feed(
@@ -473,6 +494,14 @@ impl Rssa {
         &self,
         Parameters(args): Parameters<SetRulesArgs>,
     ) -> Result<CallToolResult, ErrorData> {
+        if args.rules.is_empty() && args.clear != Some(true) {
+            return Err(ErrorData::invalid_params(
+                "no rules given. To remove every rule from this feed, send                  `clear: true` as well — an empty list on its own is refused                  because it is more often a lost array than a deletion."
+                    .to_string(),
+                None,
+            ));
+        }
+
         let feed = self
             .client
             .update_feed(

@@ -17,6 +17,11 @@ fn url(s: &str) -> Url {
     Url::parse(s).unwrap()
 }
 
+/// A URL the scheduler could actually poll — what `Sources::create` takes.
+fn fetchable(s: &str) -> FetchableUrl {
+    FetchableUrl::parse(s).expect("a fetchable URL")
+}
+
 /// The domain key for a bare host, which is all these tests need.
 fn key(host: &str) -> DomainKey {
     DomainKey::of(&url(&format!("https://{host}/"))).unwrap()
@@ -52,7 +57,7 @@ async fn a_source(store: &Store, url_str: &str) -> Source {
     store
         .sources()
         .create(
-            &url(url_str),
+            &fetchable(url_str),
             vec!["feed".into()],
             vec!["@hourly".into()],
             None,
@@ -96,7 +101,7 @@ async fn multiple_schedules_and_downloaders_survive_a_round_trip() {
     let source = store
         .sources()
         .create(
-            &url("https://example.com/feed.xml"),
+            &fetchable("https://example.com/feed.xml"),
             vec!["feed".into(), "html".into()],
             vec!["@hourly".into(), "@daily".into()],
             None,
@@ -120,7 +125,7 @@ async fn tracking_the_same_url_twice_is_refused() {
     let err = store
         .sources()
         .create(
-            &url("https://example.com/feed.xml"),
+            &fetchable("https://example.com/feed.xml"),
             vec![],
             vec![],
             None,
@@ -173,7 +178,7 @@ async fn per_source_plugin_config_round_trips_through_toml() {
     let source = store
         .sources()
         .create(
-            &url("https://example.com/blog"),
+            &fetchable("https://example.com/blog"),
             vec!["html".into()],
             vec![],
             None,
@@ -493,7 +498,7 @@ async fn deleting_a_source_removes_its_items_and_orphans_no_children() {
     let child = store
         .sources()
         .create(
-            &url("https://example.com/section/feed.xml"),
+            &fetchable("https://example.com/section/feed.xml"),
             vec!["feed".into()],
             vec![],
             Some(&parent.id),
@@ -791,7 +796,7 @@ async fn updating_the_config_replaces_it_instead_of_merging_into_it() {
     let source = store
         .sources()
         .create(
-            &url("https://example.com/blog"),
+            &fetchable("https://example.com/blog"),
             vec!["html".into()],
             vec![],
             None,

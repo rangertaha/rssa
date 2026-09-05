@@ -89,7 +89,7 @@ mod tests {
         let source = store
             .sources()
             .create(
-                &url::Url::parse("https://example.com/feed.xml").unwrap(),
+                &rssa_core::model::FetchableUrl::parse("https://example.com/feed.xml").unwrap(),
                 vec!["feed".into()],
                 vec![],
                 None,

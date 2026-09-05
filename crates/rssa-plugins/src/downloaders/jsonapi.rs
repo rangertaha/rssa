@@ -164,7 +164,11 @@ impl Downloader for JsonApiDownloader {
             return Ok(Fetched::not_modified());
         }
 
-        let body: serde_json::Value = serde_json::from_slice(&response.body).map_err(|e| {
+        // `text()`, not `from_slice`: it is the one place that honours the
+        // charset the server declared, and this was the only body read in the
+        // crate that went around it. A non-UTF-8 endpoint failed here as
+        // "invalid JSON", which is not what is wrong with it.
+        let body: serde_json::Value = serde_json::from_str(&response.text()).map_err(|e| {
             Error::plugin(NAME, anyhow::anyhow!("{}: invalid JSON: {e}", target.url))
         })?;
 

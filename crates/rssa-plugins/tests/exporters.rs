@@ -62,7 +62,7 @@ async fn the_store_exporter_counts_new_items_and_duplicates_separately() {
     let source = store
         .sources()
         .create(
-            &url::Url::parse("https://example.com/feed.xml").unwrap(),
+            &rssa_core::model::FetchableUrl::parse("https://example.com/feed.xml").unwrap(),
             vec!["feed".into()],
             vec![],
             None,
