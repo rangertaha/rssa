@@ -162,18 +162,34 @@ impl<'a> Items<'a> {
         Ok(rows.into_iter().map(Item::from).collect())
     }
 
-    /// Page through every item in a stable order.
+    /// Page through every item in a stable order, resuming after `after`.
     ///
-    /// Ordered by `id`, which is unique, so offset paging cannot skip or repeat
-    /// a row — unlike [`list`](Self::list), whose ordering has ties. For
-    /// maintenance jobs that must visit each item exactly once.
-    pub async fn scan(&self, offset: usize, limit: usize) -> Result<Vec<Item>> {
+    /// For maintenance jobs that must visit each item exactly once — `rssa
+    /// topic apply` walks the whole table this way.
+    ///
+    /// **Keyset, not offset.** A unique `ORDER BY` is not enough on its own:
+    /// `START 500` means "skip the first 500 rows *as they are now*", and the
+    /// engine is inserting rows the whole time a scan is running. One insert
+    /// whose id sorts before the cursor shifts every later page by one and an
+    /// item is skipped; one deletion, which retention does on a timer, shifts
+    /// it the other way and an item is visited twice. Neither leaves a trace —
+    /// the job reports having scanned everything.
+    ///
+    /// Resuming from the last id seen has no such window: rows before the
+    /// cursor cannot move into it, and rows inserted after it are simply picked
+    /// up by a later page, which for a retagging job is the right answer
+    /// anyway.
+    pub async fn scan_after(&self, after: Option<&ItemId>, limit: usize) -> Result<Vec<Item>> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM item ORDER BY id LIMIT $limit START $offset")
+            .query(
+                "SELECT * FROM item
+                 WHERE ($after = NONE OR id > type::record('item', $after))
+                 ORDER BY id LIMIT $limit",
+            )
+            .bind(("after", after.map(|id| id.0.clone())))
             .bind(("limit", limit.clamp(1, 1000) as i64))
-            .bind(("offset", offset as i64))
             .await
             .map_err(|e| db_err("scanning items", e))?;
         let rows: Vec<ItemRow> = res.take(0).map_err(|e| db_err("scanning items", e))?;

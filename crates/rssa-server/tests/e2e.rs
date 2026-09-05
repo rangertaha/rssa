@@ -1208,3 +1208,54 @@ async fn a_run_in_flight_at_shutdown_is_not_left_open_forever() {
 
     std::fs::remove_dir_all(&dir).ok();
 }
+
+#[tokio::test]
+async fn an_adopted_title_is_cleaned_and_bounded() {
+    // A source takes the title its publisher reports, once, and keeps it. That
+    // string went into the database verbatim: markup, newlines and any amount
+    // of padding, rendered in every feed list from then on. One bad first fetch
+    // named the source permanently, and nothing short of an API call would
+    // change it back.
+    let h = harness::Harness::start().await;
+
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/rude-title.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    eventually("the feed to adopt a title", || async {
+        h.client
+            .feed(&feed.id)
+            .await
+            .is_ok_and(|f| f.title.is_some())
+    })
+    .await;
+
+    let title = h.client.feed(&feed.id).await.unwrap().title.unwrap();
+
+    assert!(
+        !title.contains('<') && !title.contains('>'),
+        "a publisher's markup must not reach the feed list: {title:?}"
+    );
+    assert!(
+        !title.contains('\n'),
+        "a title is one line, whatever the publisher sent: {title:?}"
+    );
+    assert!(
+        title.chars().count() <= 200,
+        "an adopted title is bounded; this one was {} characters",
+        title.chars().count()
+    );
+    assert!(
+        title.starts_with("Shouty News"),
+        "the cleaning must keep the actual name, and collapse the whitespace \
+         inside it: {title:?}"
+    );
+}

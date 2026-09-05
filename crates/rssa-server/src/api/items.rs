@@ -214,14 +214,22 @@ pub async fn retag(
     };
 
     const PAGE: usize = 500;
-    let mut offset = 0;
+    // A key cursor, not an offset: the engine keeps storing items while this
+    // runs, and an offset would skip one for every row inserted behind it.
+    let mut after: Option<rssa_core::model::ItemId> = None;
 
     loop {
-        let page = state.engine.store.items().scan(offset, PAGE).await?;
+        let page = state
+            .engine
+            .store
+            .items()
+            .scan_after(after.as_ref(), PAGE)
+            .await?;
         if page.is_empty() {
             break;
         }
         let fetched = page.len();
+        after = page.last().and_then(|i| i.id.clone());
 
         for item in page {
             report.scanned += 1;
@@ -246,10 +254,9 @@ pub async fn retag(
             }
         }
 
-        if fetched < PAGE {
+        if fetched < PAGE || after.is_none() {
             break;
         }
-        offset += PAGE;
     }
 
     Ok(Json(report))

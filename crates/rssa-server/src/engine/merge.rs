@@ -229,12 +229,38 @@ pub async fn run(
     }
 }
 
+/// How much of a publisher's own title for their feed we will adopt.
+///
+/// Generous for a feed title and far short of anything that would disturb a
+/// list view. The value is not the point; having a bound is.
+const MAX_ADOPTED_TITLE: usize = 200;
+
 /// Give a source the title its feed reports, if it does not already have one.
+///
+/// The title is a publisher's string, so it gets the same treatment every other
+/// publisher string gets — tags out, entities decoded, whitespace collapsed —
+/// and a length cap on top. It went into the database verbatim before: a title
+/// containing markup, newlines or a megabyte of padding was stored as-is and
+/// then rendered in every feed list, and because a source adopts a title only
+/// once, one bad first fetch named it permanently.
+///
+/// A title that cleans away to nothing is not adopted at all, which leaves the
+/// source showing its URL — the same thing it showed before the fetch, and
+/// better than an empty name.
 async fn adopt_title(
     store: &rssa_store::Store,
     source: &SourceId,
     title: &str,
 ) -> rssa_core::Result<()> {
+    let cleaned = rssa_plugins::stages::normalize::clean_text(title);
+    let cleaned = match cleaned.char_indices().nth(MAX_ADOPTED_TITLE) {
+        Some((cut, _)) => cleaned[..cut].trim_end().to_string(),
+        None => cleaned,
+    };
+    if cleaned.is_empty() {
+        return Ok(());
+    }
+
     let Some(existing) = store.sources().get(source).await? else {
         return Ok(());
     };
@@ -247,7 +273,7 @@ async fn adopt_title(
         .update(
             source,
             rssa_store::repo::SourceUpdate {
-                title: Some(title.to_string()),
+                title: Some(cleaned),
                 ..Default::default()
             },
         )
@@ -262,13 +288,10 @@ const MAX_DISCOVERED_PER_RUN: usize = 50;
 
 /// Turn discovered URIs into child sources of the one they were found on.
 ///
-/// Each inherits the parent's schedules, so a discovered feed is polled as often
-/// as the page it was found on. Already-tracked URLs are skipped rather than
-/// being reported as errors — rediscovering the same feed on every scan is the
-/// normal case.
-///
 /// Each inherits the parent's domain and its schedules, so a discovered feed is
-/// polled as often as the page it was found on.
+/// polled as often as the page it was found on. Already-tracked URLs are
+/// skipped rather than reported as errors — rediscovering the same feed on
+/// every scan is the normal case.
 async fn register_discovered(
     store: &rssa_store::Store,
     commands: &mpsc::Sender<SchedulerCmd>,

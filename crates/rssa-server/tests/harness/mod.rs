@@ -59,6 +59,28 @@ impl Origin {
                         )
                     }),
                 )
+                // A feed whose publisher gives it a hostile title: markup,
+                // newlines and far more characters than any list can show. A
+                // source adopts a title exactly once, so whatever this returns
+                // would have named it forever.
+                .route(
+                    "/rude-title.xml",
+                    get(move || async move {
+                        let padding = "A".repeat(4000);
+                        let body = format!(
+                            "<?xml version=\"1.0\"?><rss version=\"2.0\"><channel>\
+                             <title>&lt;b&gt;Shouty\n\n   News&lt;/b&gt; {padding}</title>\
+                             <link>http://example.com</link>\
+                             <item><title>One</title>\
+                             <link>http://example.com/one</link></item>\
+                             </channel></rss>"
+                        );
+                        (
+                            [(axum::http::header::CONTENT_TYPE, "application/rss+xml")],
+                            body,
+                        )
+                    }),
+                )
                 // A URL that always fails, for exercising the failure path.
                 .route(
                     "/broken",

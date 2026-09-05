@@ -129,6 +129,14 @@ fn is_tracking_param(key: &str) -> bool {
 /// release`. Treating that `<` as an unclosed tag emptied the title, and
 /// `require_title` then dropped the item from the batch — losing the story
 /// outright, where leaving a stray `<` in it costs nothing.
+///
+/// Entities are decoded **after** the tags come out, and deliberately: in an
+/// HTML document `&lt;b&gt;` is text meaning the literal characters `<b>`, not
+/// markup, and that is exactly how a browser renders it. So a post titled
+/// "How to use `&lt;div&gt;`" keeps its `<div>`. Decoding first, or stripping a
+/// second time afterwards, would delete the subject of that title — and it is
+/// worth saying so here, because "entity-encoded markup survives" reads like a
+/// bug until you notice that removing it is a bug too.
 pub fn clean_text(input: &str) -> String {
     let mut out = String::with_capacity(input.len());
     let mut rest = input;

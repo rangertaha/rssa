@@ -102,8 +102,10 @@ recorded. The HTTP client every downloader receives is wrapped in a check, so a
 third-party plugin honours robots.txt without having to remember to.
 
 One `robots.txt` is fetched per host and cached for six hours, so politeness
-costs one extra request per host rather than one per fetch. Rules aimed at
-`rssa` specifically take precedence over `User-agent: *`.
+costs one extra request per host rather than one per fetch — and loads are
+single-flight, so twenty feeds on one publisher coming due together share one
+request rather than issuing twenty. Rules aimed at `rssa` specifically take
+precedence over `User-agent: *`.
 
 Failure is deliberately permissive. A host with no robots.txt, or one that
 cannot be reached or parsed, is treated as allowing everything — that is what
@@ -116,6 +118,13 @@ the full six hours. A host that could not be **reached** at all is retried after
 five minutes instead, because "we could not ask" is a guess rather than a
 permission: one timeout should not buy six hours of crawling a host whose file
 turns out to read `Disallow: /`.
+
+And a failed refresh never discards rules the host already gave us. Permissive
+is for a host we have never heard from, not for one that said `Disallow: /` six
+hours ago and happened to time out just now; the old rules stay in force and
+only the retry clock changes. The refresh comes due exactly when a long-running
+daemon has the most work queued against that host, so overwriting them was worth
+five minutes of crawling a forbidden site every time the network blipped.
 
 A disallowed URL fails its run with a message that names the override:
 

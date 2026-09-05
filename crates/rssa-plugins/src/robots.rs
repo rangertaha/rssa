@@ -18,12 +18,25 @@
 //! minutes. Otherwise a single timeout against a host whose file reads
 //! `Disallow: /` would buy six hours of crawling exactly what it forbade, with
 //! `respect_robots` still switched on and reporting itself as obeyed.
+//!
+//! **A failed refresh never discards an answer we already have.** Permissive is
+//! for a host we have never heard from, not for one that told us `Disallow: /`
+//! six hours ago and happened to time out just now. The old rules are kept and
+//! retried shortly; the only thing the failure changes is when we ask again.
+//! Overwriting them bought five minutes of crawling a forbidden host every time
+//! a refresh blipped — and the refresh comes due precisely when a long-running
+//! daemon has the most work queued against that host.
+//!
+//! Loads are **single-flight per host**: twenty feeds on one publisher coming
+//! due together issue one `robots.txt` request between them, not twenty. That is
+//! what "one extra request per host per TTL" at the top of this file means, and
+//! it was not true until the per-host lock existed.
 
 use rssa_core::plugin::{HttpClient, HttpRequest};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 use url::Url;
 
 /// How long an answer from the host is trusted before being re-read.
@@ -38,6 +51,10 @@ const UNAVAILABLE_TTL: Duration = Duration::from_secs(5 * 60);
 struct Entry {
     rules: Rules,
     fetched_at: Instant,
+    /// Set when these rules survived a refresh that failed. They are still the
+    /// host's own answer and are honoured in full, but we ask again soon rather
+    /// than sitting on them for the whole six hours.
+    refresh_failed: bool,
 }
 
 /// What the host actually told us — as distinct from what we assume when it
@@ -53,8 +70,8 @@ enum Rules {
 impl Entry {
     fn is_stale(&self) -> bool {
         let ttl = match self.rules {
-            Rules::Known(_) => TTL,
-            Rules::Unavailable => UNAVAILABLE_TTL,
+            Rules::Known(_) if !self.refresh_failed => TTL,
+            _ => UNAVAILABLE_TTL,
         };
         self.fetched_at.elapsed() > ttl
     }
@@ -80,7 +97,11 @@ impl Entry {
 pub struct Robots {
     http: Arc<dyn HttpClient>,
     user_agent: String,
-    hosts: RwLock<HashMap<String, Entry>>,
+    /// One slot per host, each behind its own lock, so a load for one host
+    /// neither blocks nor duplicates a load for another. The outer lock is held
+    /// only long enough to clone the `Arc`; the inner one spans the request,
+    /// which is what makes the load single-flight.
+    hosts: RwLock<HashMap<String, Arc<Mutex<Option<Entry>>>>>,
 }
 
 impl Robots {
@@ -98,30 +119,53 @@ impl Robots {
             return true;
         };
 
-        {
-            let hosts = self.hosts.read().await;
-            if let Some(entry) = hosts.get(&key) {
-                if !entry.is_stale() {
-                    return entry.allows(url);
-                }
+        let slot = self.slot(&key).await;
+        let mut held = slot.lock().await;
+
+        // Re-checked under the per-host lock: several callers can arrive here
+        // together, and only the first should make the request.
+        if let Some(entry) = held.as_ref() {
+            if !entry.is_stale() {
+                return entry.allows(url);
             }
         }
 
-        let entry = self.load(url).await;
-        let allowed = entry.allows(url);
-        self.hosts.write().await.insert(key, entry);
+        let refreshed = self.load(url, held.take()).await;
+        let allowed = refreshed.allows(url);
+        *held = Some(refreshed);
         allowed
     }
 
     /// The host's `Crawl-delay`, if it declares one.
     pub async fn crawl_delay(&self, url: &Url) -> Option<Duration> {
         let key = host_key(url)?;
-        let hosts = self.hosts.read().await;
-        hosts.get(&key).and_then(|e| e.crawl_delay())
+        let slot = {
+            let hosts = self.hosts.read().await;
+            hosts.get(&key).cloned()
+        }?;
+        let held = slot.lock().await;
+        held.as_ref().and_then(|e| e.crawl_delay())
     }
 
-    /// Fetch and parse a host's robots.txt.
-    async fn load(&self, url: &Url) -> Entry {
+    /// The lock for one host, created on first use.
+    async fn slot(&self, key: &str) -> Arc<Mutex<Option<Entry>>> {
+        if let Some(slot) = self.hosts.read().await.get(key) {
+            return slot.clone();
+        }
+        self.hosts
+            .write()
+            .await
+            .entry(key.to_string())
+            .or_default()
+            .clone()
+    }
+
+    /// Fetch and parse a host's robots.txt, falling back to `previous`.
+    ///
+    /// `previous` is what we already knew. A failed request must not throw it
+    /// away: rules the host gave us are better evidence about that host than
+    /// the permissive assumption we make for a host we have never reached.
+    async fn load(&self, url: &Url, previous: Option<Entry>) -> Entry {
         let rules = match self.fetch(url).await {
             RobotsTxt::Body(body) => Rules::Known(
                 match texting_robots::Robot::new(&self.user_agent, body.as_bytes()) {
@@ -135,12 +179,28 @@ impl Robots {
                 },
             ),
             RobotsTxt::NoRules => Rules::Known(None),
-            RobotsTxt::Unavailable => Rules::Unavailable,
+            RobotsTxt::Unavailable => {
+                if let Some(previous) = previous {
+                    if matches!(previous.rules, Rules::Known(_)) {
+                        tracing::debug!(
+                            %url,
+                            "keeping the rules this host last gave us; the refresh failed"
+                        );
+                        return Entry {
+                            rules: previous.rules,
+                            fetched_at: Instant::now(),
+                            refresh_failed: true,
+                        };
+                    }
+                }
+                Rules::Unavailable
+            }
         };
 
         Entry {
             rules,
             fetched_at: Instant::now(),
+            refresh_failed: false,
         }
     }
 
@@ -178,11 +238,14 @@ impl Robots {
     /// waiting out the clock.
     #[cfg(test)]
     async fn age_entries(&self, by: Duration) {
-        for entry in self.hosts.write().await.values_mut() {
-            entry.fetched_at = entry
-                .fetched_at
-                .checked_sub(by)
-                .expect("the test clock does not run off the start of time");
+        for slot in self.hosts.write().await.values() {
+            let mut held = slot.lock().await;
+            if let Some(entry) = held.as_mut() {
+                entry.fetched_at = entry
+                    .fetched_at
+                    .checked_sub(by)
+                    .expect("the test clock does not run off the start of time");
+            }
         }
     }
 }
@@ -212,6 +275,84 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_failed_refresh_keeps_the_rules_the_host_gave_us() {
+        // The breach this guards: `allows` used to overwrite whatever it knew
+        // with the result of the refresh. A host whose file says `Disallow: /`
+        // and whose robots.txt then timed out once became fully crawlable for
+        // five minutes, with `respect_robots` on and reporting itself obeyed.
+        let http = Arc::new(FakeHttpClient::new().with(
+            "https://example.com/robots.txt",
+            "User-agent: *\nDisallow: /\n",
+            "text/plain",
+        ));
+        let robots = Robots::new(http.clone(), "rssa-test");
+
+        assert!(
+            !robots.allows(&url("https://example.com/feed.xml")).await,
+            "the host forbids everything"
+        );
+
+        // The answer falls due, and the refresh fails.
+        robots.age_entries(TTL + Duration::from_secs(1)).await;
+        http.fail_next("https://example.com/robots.txt", 10);
+
+        assert!(
+            !robots.allows(&url("https://example.com/feed.xml")).await,
+            "a refresh we could not complete tells us nothing new about this \
+             host, and must not throw away what it already told us"
+        );
+
+        // ...and it is retried on the short clock, not the six-hour one.
+        robots
+            .age_entries(UNAVAILABLE_TTL + Duration::from_secs(1))
+            .await;
+        let before = http.request_count("https://example.com/robots.txt");
+        assert!(!robots.allows(&url("https://example.com/feed.xml")).await);
+        assert!(
+            http.request_count("https://example.com/robots.txt") > before,
+            "rules kept through a failed refresh are re-asked for within \
+             minutes, not held for the full TTL"
+        );
+    }
+
+    #[tokio::test]
+    async fn twenty_feeds_on_one_host_cost_one_robots_request() {
+        // "One extra request per host per TTL" is what the module header
+        // promises. Twenty feeds on one publisher come due on the same tick,
+        // and every one of them used to miss the empty cache and fetch.
+        let http = Arc::new(
+            FakeHttpClient::new()
+                .with(
+                    "https://example.com/robots.txt",
+                    "User-agent: *\nDisallow: /private\n",
+                    "text/plain",
+                )
+                .slow(Duration::from_millis(50)),
+        );
+        let robots = Arc::new(Robots::new(http.clone(), "rssa-test"));
+
+        let mut set = tokio::task::JoinSet::new();
+        for n in 0..20 {
+            let robots = robots.clone();
+            set.spawn(async move {
+                robots
+                    .allows(&url(&format!("https://example.com/feed-{n}.xml")))
+                    .await
+            });
+        }
+        while let Some(allowed) = set.join_next().await {
+            assert!(allowed.unwrap(), "/feed-N.xml is not under /private");
+        }
+
+        assert_eq!(
+            http.request_count("https://example.com/robots.txt"),
+            1,
+            "the per-host lock is what makes the header's promise true: the \
+             first caller fetches and the rest wait for it"
+        );
     }
 
     #[tokio::test]

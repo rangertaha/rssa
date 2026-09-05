@@ -203,6 +203,11 @@ impl HttpClient for RobotsAwareClient {
 pub struct FakeHttpClient {
     responses: std::collections::HashMap<String, HttpResponse>,
     state: std::sync::Mutex<FakeState>,
+    /// An await point inside the request, so a test can have several callers
+    /// genuinely in flight at once. Without it every fake request completes
+    /// before the next caller starts, and a single-flight test passes against
+    /// code that has no single-flight at all.
+    delay: Option<Duration>,
 }
 
 #[derive(Default)]
@@ -218,7 +223,27 @@ impl FakeHttpClient {
         Self {
             responses: Default::default(),
             state: Default::default(),
+            delay: None,
         }
+    }
+
+    /// Make every request take `delay`, so concurrent callers overlap.
+    pub fn slow(mut self, delay: Duration) -> Self {
+        self.delay = Some(delay);
+        self
+    }
+
+    /// Owe `count` transient failures for `url` from now on.
+    ///
+    /// The builder form takes `self` by value, which is no use once the client
+    /// is behind an `Arc` — and "a host that answered, then stopped answering"
+    /// is exactly the sequence caching has to survive.
+    pub fn fail_next(&self, url: &str, count: usize) {
+        self.state
+            .lock()
+            .expect("the fake client's lock is never poisoned")
+            .failures
+            .insert(url.to_string(), count);
     }
 
     /// Fail the next `count` requests for `url` transiently, as a timeout or a
@@ -250,6 +275,15 @@ impl FakeHttpClient {
             .iter()
             .filter(|(u, _)| u.as_str() == url)
             .count()
+    }
+
+    /// Forget every request recorded so far.
+    pub fn reset_requests(&self) {
+        self.state
+            .lock()
+            .expect("the fake client's lock is never poisoned")
+            .requests
+            .clear();
     }
 
     pub fn with(mut self, url: &str, body: impl Into<Vec<u8>>, content_type: &str) -> Self {
@@ -294,6 +328,9 @@ impl Default for FakeHttpClient {
 #[async_trait]
 impl HttpClient for FakeHttpClient {
     async fn get(&self, url: &Url, req: HttpRequest) -> Result<HttpResponse> {
+        if let Some(delay) = self.delay {
+            tokio::time::sleep(delay).await;
+        }
         {
             let mut state = self
                 .state

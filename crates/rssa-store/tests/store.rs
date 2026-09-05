@@ -556,18 +556,18 @@ async fn scanning_visits_every_item_exactly_once() {
     // Page through the whole table and check we saw each item once — the
     // property `list` cannot promise, because its ordering has ties.
     let mut seen = Vec::new();
-    let mut offset = 0;
+    let mut after = None;
     loop {
-        let page = store.items().scan(offset, 5).await.unwrap();
+        let page = store.items().scan_after(after.as_ref(), 5).await.unwrap();
         if page.is_empty() {
             break;
         }
         let n = page.len();
+        after = page.last().and_then(|i| i.id.clone());
         seen.extend(page.into_iter().map(|i| i.fingerprint));
-        if n < 5 {
+        if n < 5 || after.is_none() {
             break;
         }
-        offset += 5;
     }
 
     seen.sort();
@@ -578,9 +578,86 @@ async fn scanning_visits_every_item_exactly_once() {
 }
 
 #[tokio::test]
+async fn a_scan_does_not_skip_rows_when_the_table_changes_under_it() {
+    // `rssa topic apply` walks the whole item table, and retention deletes from
+    // it on a timer while that runs. Offset paging cannot survive that: `START
+    // 5` means "skip the first five rows *as they are now*", so five rows
+    // vanishing from behind the cursor silently skips the next five survivors.
+    // The job then reports having scanned everything.
+    //
+    // Deletion is forced here rather than waited for: starred items are never
+    // pruned, so starring everything outside the first page makes
+    // `prune_before` delete exactly the rows already visited.
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/feed.xml").await;
+    for i in 0..12 {
+        store
+            .items()
+            .insert(&item(&source, &format!("fp-{i}"), &format!("Item {i}")))
+            .await
+            .unwrap();
+    }
+
+    let first = store.items().scan_after(None, 5).await.unwrap();
+    assert_eq!(first.len(), 5);
+    let cursor = first.last().and_then(|i| i.id.clone());
+    let visited: Vec<String> = first.iter().map(|i| i.fingerprint.clone()).collect();
+
+    for item in store.items().list(&ItemFilter::default()).await.unwrap() {
+        if !visited.contains(&item.fingerprint) {
+            let id = item.id.expect("a stored item has an id");
+            store
+                .items()
+                .set_flags(&id, None, Some(true))
+                .await
+                .unwrap();
+        }
+    }
+    let removed = store
+        .items()
+        .prune_before(chrono::Utc::now() + chrono::Duration::seconds(1))
+        .await
+        .unwrap();
+    assert_eq!(removed, 5, "exactly the rows behind the cursor are gone");
+
+    let mut seen = visited.clone();
+    let mut after = cursor;
+    loop {
+        let page = store.items().scan_after(after.as_ref(), 5).await.unwrap();
+        if page.is_empty() {
+            break;
+        }
+        let n = page.len();
+        after = page.last().and_then(|i| i.id.clone());
+        seen.extend(page.into_iter().map(|i| i.fingerprint));
+        if n < 5 || after.is_none() {
+            break;
+        }
+    }
+
+    seen.sort();
+    let mut unique = seen.clone();
+    unique.dedup();
+    assert_eq!(
+        unique.len(),
+        12,
+        "every one of the twelve is accounted for: the five visited before the \
+         delete, and all seven survivors. Rows disappearing from behind a \
+         keyset cursor cannot move rows into or out of it — which is the whole \
+         reason the cursor is a key and not a count. Saw: {seen:?}"
+    );
+    assert_eq!(seen.len(), unique.len(), "and none is visited twice");
+}
+
+#[tokio::test]
 async fn scanning_an_empty_table_terminates() {
     let store = store().await;
-    assert!(store.items().scan(0, 100).await.unwrap().is_empty());
+    assert!(store
+        .items()
+        .scan_after(None, 100)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[tokio::test]

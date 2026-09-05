@@ -146,6 +146,11 @@ Three properties worth knowing:
   second time.
 - Every named topic is evaluated in **one pass** over the items, not one pass
   per topic.
+- The pass walks the table by **key**, resuming after the last item id it saw,
+  so it visits every item exactly once even though the engine is storing new
+  ones and retention is deleting old ones the whole time it runs. Paging by
+  offset does not survive that: five rows pruned from behind the cursor silently
+  skip the next five items, and the report still says it scanned them.
 
 An unknown topic name is an error rather than a silent no-op, so a typo cannot
 look like a rule that matched nothing.
