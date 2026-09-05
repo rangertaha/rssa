@@ -145,6 +145,7 @@ impl Engine {
             channels.commands.clone(),
             channels.events.clone(),
             store.clone(),
+            domains.clone(),
             cancel.clone(),
         ));
 

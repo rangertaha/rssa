@@ -4,8 +4,60 @@ use crate::dto::{table, DomainRow};
 use crate::repo::db_err;
 use crate::Store;
 use rssa_core::model::{Domain, DomainId};
-use rssa_core::Result;
+use rssa_core::{Error, Result};
 use surrealdb::types::Datetime;
+use url::Url;
+
+/// The key a `domain` record is identified by, derived from a URL.
+///
+/// This type exists because the key used to be derived by hand at every call
+/// site, and the copies disagreed. `rssa feed create http://host:8099/feed.xml`
+/// keyed the domain on `host` while `rssa feed scan http://host:8099/` keyed it
+/// on `host:8099`, so one origin ended up as two records, per-domain totals
+/// split across them, and `GET /api/v1/domains/host:8099` answered 404 for
+/// feeds that plainly existed.
+///
+/// **The port is part of the key.** `example.com:8080` and `example.com` are
+/// different origins serving different things, and rssa tracks what it fetches,
+/// not what a registrar sold. The host is lowercased because hosts are
+/// case-insensitive and a key that is not normalised is not a key.
+///
+/// [`DomainKey::of`] is the only way to make one, and [`Domains::ensure`] and
+/// [`Domains::by_host`] take nothing else. That is deliberate: a new call site
+/// cannot reach the domain table with a hand-rolled host string, so it cannot
+/// reintroduce the disagreement. Derive the key here, or not at all.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DomainKey(String);
+
+impl DomainKey {
+    /// The domain key for a URL: its host, lowercased, plus the port when the
+    /// URL carries one explicitly.
+    ///
+    /// A URL with no host — `mailto:`, `data:` — has no domain to key on, which
+    /// is a bad request rather than a storage failure, so it is reported as
+    /// [`Error::Invalid`] and reaches the caller as a 400.
+    pub fn of(url: &Url) -> Result<DomainKey> {
+        let host = url
+            .host_str()
+            .ok_or_else(|| Error::Invalid(format!("`{url}` has no host")))?
+            .to_ascii_lowercase();
+
+        Ok(DomainKey(match url.port() {
+            Some(port) => format!("{host}:{port}"),
+            None => host,
+        }))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for DomainKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
 
 pub struct Domains<'a> {
     store: &'a Store,
@@ -40,22 +92,22 @@ impl<'a> Domains<'a> {
         Ok(row.map(Domain::from))
     }
 
-    pub async fn by_host(&self, host: &str) -> Result<Option<Domain>> {
+    pub async fn by_host(&self, key: &DomainKey) -> Result<Option<Domain>> {
         let mut res = self
             .store
             .db()
             .query("SELECT * FROM domain WHERE host = $host LIMIT 1")
-            .bind(("host", host.to_string()))
+            .bind(("host", key.0.clone()))
             .await
             .map_err(|e| db_err("fetching a domain by host", e))?;
         let row: Option<DomainRow> = res.take(0).map_err(|e| db_err("fetching a domain", e))?;
         Ok(row.map(Domain::from))
     }
 
-    /// Fetch the domain for a host, creating it if this is the first source
+    /// Fetch the domain for a key, creating it if this is the first source
     /// under it. Called on every `rssa feed create`.
-    pub async fn ensure(&self, host: &str) -> Result<Domain> {
-        if let Some(existing) = self.by_host(host).await? {
+    pub async fn ensure(&self, key: &DomainKey) -> Result<Domain> {
+        if let Some(existing) = self.by_host(key).await? {
             return Ok(existing);
         }
         let mut res = self
@@ -65,7 +117,7 @@ impl<'a> Domains<'a> {
                 "CREATE domain SET host = $host, title = NONE, enabled = true,
                  tags = [], created_at = $now",
             )
-            .bind(("host", host.to_string()))
+            .bind(("host", key.0.clone()))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
             .map_err(|e| db_err("creating a domain", e))?;
@@ -74,13 +126,37 @@ impl<'a> Domains<'a> {
             Ok(row) => row,
             // Another task created it between our read and our write.
             Err(_) => {
-                return self.by_host(host).await?.ok_or_else(|| {
-                    rssa_core::Error::store(format!("domain `{host}` vanished after creation"))
+                return self.by_host(key).await?.ok_or_else(|| {
+                    rssa_core::Error::store(format!("domain `{key}` vanished after creation"))
                 })
             }
         };
         row.map(Domain::from)
             .ok_or_else(|| rssa_core::Error::store("creating a domain returned no record"))
+    }
+
+    /// Switch a whole origin on or off, returning the record as it now stands.
+    ///
+    /// The flag lives on the domain rather than only on its feeds because it is
+    /// an instruction about the site — the caller's answer to "should rssa be
+    /// talking to this publisher at all?" — and the set of feeds beneath it
+    /// changes over time. Without this the API accepted the instruction, acted
+    /// on the children, and then handed back a record that still said
+    /// `enabled: true`, so every later `GET /api/v1/domains` repeated the lie.
+    pub async fn set_enabled(&self, id: &DomainId, enabled: bool) -> Result<Domain> {
+        let mut res = self
+            .store
+            .db()
+            .query("UPDATE type::record($tb, $id) SET enabled = $enabled")
+            .bind(("tb", table::DOMAIN))
+            .bind(("id", id.0.clone()))
+            .bind(("enabled", enabled))
+            .await
+            .map_err(|e| db_err("updating a domain", e))?;
+
+        let row: Option<DomainRow> = res.take(0).map_err(|e| db_err("updating a domain", e))?;
+        row.map(Domain::from)
+            .ok_or_else(|| Error::NotFound(format!("domain {}", id.0)))
     }
 
     pub async fn delete(&self, id: &DomainId) -> Result<()> {
@@ -94,5 +170,49 @@ impl<'a> Domains<'a> {
             .check()
             .map_err(|e| db_err("deleting a domain", e))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(url: &str) -> DomainKey {
+        DomainKey::of(&Url::parse(url).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_port_is_part_of_the_key() {
+        // The whole reason this type exists: these are two origins, and the
+        // key has to be able to tell them apart.
+        assert_eq!(
+            key("http://example.com:8080/feed.xml").as_str(),
+            "example.com:8080"
+        );
+        assert_eq!(key("http://example.com/feed.xml").as_str(), "example.com");
+        assert_ne!(key("http://example.com:8080/"), key("http://example.com/"));
+    }
+
+    #[test]
+    fn the_path_scheme_and_case_do_not_change_the_key() {
+        // Every URL on one origin keys to the same record, however it is
+        // written — otherwise a domain would gain a row per feed.
+        assert_eq!(
+            key("https://Example.COM/news/index.html"),
+            key("http://example.com/")
+        );
+    }
+
+    #[test]
+    fn a_default_port_is_not_written_into_the_key() {
+        // `Url` drops a port that is the scheme's default, so `:443` and no
+        // port are the same origin and must produce the same key.
+        assert_eq!(key("https://example.com:443/"), key("https://example.com/"));
+    }
+
+    #[test]
+    fn a_url_with_no_host_is_a_bad_request() {
+        let err = DomainKey::of(&Url::parse("mailto:someone@example.com").unwrap()).unwrap_err();
+        assert!(matches!(err, Error::Invalid(_)), "{err}");
     }
 }

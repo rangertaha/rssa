@@ -14,6 +14,7 @@ use rssa_core::model::{Domain, Trigger};
 use rssa_core::plugin::{FetchCtx, HttpClientRef, PluginConfig, Target};
 use rssa_core::registry::Registry;
 use rssa_core::Error;
+use rssa_store::repo::DomainKey;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex, Semaphore};
@@ -132,6 +133,12 @@ async fn run_job(
         at: chrono::Utc::now(),
     });
 
+    // A source registers its domain when it is created, so the map is normally
+    // a hit. The stand-in covers the gap between a source appearing and its
+    // registration being seen; its host comes from `DomainKey` rather than from
+    // `host_str()` so that a stand-in for `host:8099` is not stamped onto items
+    // as plain `host`, which would file them under a different domain than the
+    // record the source actually belongs to.
     let domain = domains
         .lock()
         .await
@@ -139,13 +146,17 @@ async fn run_job(
         .cloned()
         .unwrap_or_else(|| Domain {
             id: source.domain.clone(),
-            host: source.url.host_str().unwrap_or_default().to_string(),
+            host: DomainKey::of(&source.url)
+                .map(|key| key.to_string())
+                .unwrap_or_default(),
             title: None,
             enabled: true,
             tags: Vec::new(),
             created_at: chrono::Utc::now(),
         });
 
+    // Politeness is owed to the machine answering, so this limit is keyed on
+    // the host alone: two ports on one server are still one server.
     let host = source.url.host_str().unwrap_or_default().to_string();
     let host_sem = pool.host_semaphore(&host).await;
     let expected = names.len();

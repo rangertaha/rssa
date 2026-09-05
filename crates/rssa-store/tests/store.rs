@@ -4,7 +4,7 @@
 //! mistakes that unit tests cannot.
 
 use rssa_core::model::*;
-use rssa_store::repo::{ItemFilter, SourceUpdate};
+use rssa_store::repo::{DomainKey, ItemFilter, SourceUpdate};
 use rssa_store::Store;
 use std::collections::BTreeMap;
 use url::Url;
@@ -15,6 +15,11 @@ async fn store() -> Store {
 
 fn url(s: &str) -> Url {
     Url::parse(s).unwrap()
+}
+
+/// The domain key for a bare host, which is all these tests need.
+fn key(host: &str) -> DomainKey {
+    DomainKey::of(&url(&format!("https://{host}/"))).unwrap()
 }
 
 fn item(source: &Source, fingerprint: &str, title: &str) -> Item {
@@ -43,7 +48,7 @@ fn item(source: &Source, fingerprint: &str, title: &str) -> Item {
 }
 
 async fn a_source(store: &Store, url_str: &str) -> Source {
-    let domain = store.domains().ensure("example.com").await.unwrap();
+    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
     store
         .sources()
         .create(
@@ -61,8 +66,8 @@ async fn a_source(store: &Store, url_str: &str) -> Source {
 #[tokio::test]
 async fn a_domain_is_created_once_and_reused() {
     let store = store().await;
-    let a = store.domains().ensure("example.com").await.unwrap();
-    let b = store.domains().ensure("example.com").await.unwrap();
+    let a = store.domains().ensure(&key("example.com")).await.unwrap();
+    let b = store.domains().ensure(&key("example.com")).await.unwrap();
     assert_eq!(a.id, b.id, "ensure must not create a second domain");
     assert_eq!(store.domains().list().await.unwrap().len(), 1);
 }
@@ -88,7 +93,7 @@ async fn a_source_round_trips_with_its_schedules_and_downloaders() {
 #[tokio::test]
 async fn multiple_schedules_and_downloaders_survive_a_round_trip() {
     let store = store().await;
-    let domain = store.domains().ensure("example.com").await.unwrap();
+    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
     let source = store
         .sources()
         .create(
@@ -113,7 +118,7 @@ async fn tracking_the_same_url_twice_is_refused() {
     let store = store().await;
     a_source(&store, "https://example.com/feed.xml").await;
 
-    let domain = store.domains().ensure("example.com").await.unwrap();
+    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
     let err = store
         .sources()
         .create(
@@ -157,7 +162,7 @@ async fn update_replaces_schedules_but_leaves_untouched_fields_alone() {
 #[tokio::test]
 async fn per_source_plugin_config_round_trips_through_toml() {
     let store = store().await;
-    let domain = store.domains().ensure("example.com").await.unwrap();
+    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
 
     let mut config = BTreeMap::new();
     config.insert(
@@ -436,7 +441,7 @@ async fn success_clears_backoff_and_failure_records_it() {
 async fn deleting_a_source_removes_its_items_and_orphans_no_children() {
     let store = store().await;
     let parent = a_source(&store, "https://example.com/index.html").await;
-    let domain = store.domains().ensure("example.com").await.unwrap();
+    let domain = store.domains().ensure(&key("example.com")).await.unwrap();
     let child = store
         .sources()
         .create(

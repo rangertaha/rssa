@@ -12,6 +12,17 @@ runs only what is new.
 **`domain`** — a site. `host` is unique, and includes the port when there is
 one, because `example.com:8080` and `example.com` serve different things.
 
+That key is derived in exactly one place, `DomainKey::of` in
+[`rssa-store`](../crates/rssa-store/src/repo/domains.rs), and the repository
+accepts nothing else. It used to be worked out by hand at each call site, and
+the copies disagreed about the port: creating a feed on `host:8099` filed it
+under `host` while scanning the same origin filed it under `host:8099`, so one
+site became two rows with the totals split between them. Derive the key through
+that type, or the same crack reopens.
+
+`enabled` is the site-wide switch. Setting it disables every feed beneath the
+domain *and* is stored on the domain itself, so the answer can be read back.
+
 **`source`** — one URI, fetched on a schedule. The interesting fields:
 
 - `downloaders[]` — more than one means their results are

@@ -6,7 +6,7 @@ use axum::Json;
 use rssa_core::bus::SchedulerCmd;
 use rssa_core::model::{Source, SourceId, SourceStatus};
 use rssa_core::schedule::Schedule;
-use rssa_store::repo::SourceUpdate;
+use rssa_store::repo::{DomainKey, SourceUpdate};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use url::Url;
@@ -56,6 +56,7 @@ impl From<Source> for FeedView {
 
 #[derive(Debug, Deserialize, Default)]
 pub struct ListQuery {
+    /// A domain record id, or a host — `rssa feed list --domain example.com`.
     pub domain: Option<String>,
     pub status: Option<String>,
     /// Substring match on the URL or title, for the TUI's filter.
@@ -67,12 +68,19 @@ pub async fn list(
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<FeedView>>> {
     let sources = match &query.domain {
+        // Resolved the same way as `/api/v1/domains/{id}`, because the CLI
+        // documents this filter as a HOST and every other identifier in this
+        // API takes one. Passing the value straight through as a record id made
+        // `--domain example.com` match nothing and report an empty list — which
+        // reads as "no feeds here", not "you named the domain a way I don't
+        // understand". An unknown host is now a 404, which says the latter.
         Some(d) => {
+            let domain = super::domains::resolve(&state, d).await?;
             state
                 .engine
                 .store
                 .sources()
-                .list_by_domain(&d.as_str().into())
+                .list_by_domain(&domain.id)
                 .await?
         }
         None => state.engine.store.sources().list().await?,
@@ -178,12 +186,15 @@ pub async fn create(
         }
     }
 
-    let host = url
-        .host_str()
-        .ok_or_else(|| ApiError::bad_request(format!("`{url}` has no host")))?
-        .to_string();
-
-    let domain = state.engine.store.domains().ensure(&host).await?;
+    // Through `DomainKey`, so that a feed on `host:8099` lands under the same
+    // domain record as a scan of `http://host:8099/`. Deriving the host here by
+    // hand dropped the port and split one origin across two domain records.
+    let domain = state
+        .engine
+        .store
+        .domains()
+        .ensure(&DomainKey::of(&url)?)
+        .await?;
     let parent = request.parent.map(SourceId::new);
 
     let source = state

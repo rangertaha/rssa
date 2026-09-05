@@ -6,6 +6,7 @@ use axum::Json;
 use rssa_core::bus::SchedulerCmd;
 use rssa_core::model::{Domain, DomainId};
 use rssa_core::schedule::Schedule;
+use rssa_store::repo::DomainKey;
 use serde::Deserialize;
 use url::Url;
 
@@ -27,8 +28,8 @@ pub async fn create(
     State(state): State<AppState>,
     Json(request): Json<CreateRequest>,
 ) -> ApiResult<Json<Domain>> {
-    let host = normalize_host(&request.host)?;
-    Ok(Json(state.engine.store.domains().ensure(&host).await?))
+    let key = normalize_host(&request.host)?;
+    Ok(Json(state.engine.store.domains().ensure(&key).await?))
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -41,11 +42,24 @@ pub async fn update(
     Path(id): Path<String>,
     Json(request): Json<UpdateRequest>,
 ) -> ApiResult<Json<Domain>> {
-    let domain = resolve(&state, &id).await?;
+    let mut domain = resolve(&state, &id).await?;
 
     // Disabling a domain disables everything under it, which is the only thing
-    // a user could mean by it.
+    // a user could mean by it — but the instruction is also recorded on the
+    // domain itself. It is an answer about the *site*, and the feeds beneath a
+    // site come and go; keeping it only on the children would mean the flag the
+    // caller just set could not be read back, which is exactly what used to
+    // happen: this handler acted on the children and then returned the
+    // untouched record, so the response said `enabled: true` immediately after
+    // the caller set it to false.
     if let Some(enabled) = request.enabled {
+        domain = state
+            .engine
+            .store
+            .domains()
+            .set_enabled(&domain.id, enabled)
+            .await?;
+
         for source in state
             .engine
             .store
@@ -119,11 +133,11 @@ pub async fn scan(
     // When the caller gave a full URL — `rssa feed scan http://example.com:8080/`
     // — that URL *is* the page to scan. Rebuilding it from the bare host would
     // silently drop the port and force https, fetching something else entirely.
-    let (url, host) = if let Some(explicit) = &request.url {
+    let (url, key) = if let Some(explicit) = &request.url {
         let url = Url::parse(explicit)
             .map_err(|e| ApiError::bad_request(format!("`{explicit}`: {e}")))?;
-        let host = host_of(&url)?;
-        (url, host)
+        let key = DomainKey::of(&url)?;
+        (url, key)
     } else if let Some(domain) = state
         .engine
         .store
@@ -131,13 +145,16 @@ pub async fn scan(
         .get(&DomainId::new(&id))
         .await?
     {
+        // The stored host already carries the port when there is one, so this
+        // round-trips back to the same key.
         let url = Url::parse(&format!("https://{}/", domain.host))
             .map_err(|e| ApiError::bad_request(format!("`{}`: {e}", domain.host)))?;
-        (url, domain.host)
+        let key = DomainKey::of(&url)?;
+        (url, key)
     } else {
         let url = scan_url(&id)?;
-        let host = host_of(&url)?;
-        (url, host)
+        let key = DomainKey::of(&url)?;
+        (url, key)
     };
 
     let schedules = if request.schedules.is_empty() {
@@ -149,7 +166,7 @@ pub async fn scan(
         Schedule::parse(expr).map_err(ApiError::from)?;
     }
 
-    let domain = state.engine.store.domains().ensure(&host).await?;
+    let domain = state.engine.store.domains().ensure(&key).await?;
 
     // Already tracked: just run it again rather than failing.
     if let Some(existing) = state.engine.store.sources().by_url(&url).await? {
@@ -230,37 +247,29 @@ fn scan_url(input: &str) -> ApiResult<Url> {
         .ok_or_else(|| ApiError::bad_request(format!("`{input}` is not a host or URL")))
 }
 
-/// The domain key for a URL: its host, plus the port when one is given.
-///
-/// The port is part of the key because `example.com:8080` and `example.com` are
-/// different origins serving different things.
-fn host_of(url: &Url) -> ApiResult<String> {
-    let host = url
-        .host_str()
-        .ok_or_else(|| ApiError::bad_request(format!("`{url}` has no host")))?
-        .to_ascii_lowercase();
-
-    Ok(match url.port() {
-        Some(port) => format!("{host}:{port}"),
-        None => host,
-    })
-}
-
 /// Accept `example.com`, `https://example.com/anything`, or `example.com:8080`.
-fn normalize_host(input: &str) -> ApiResult<String> {
-    host_of(&scan_url(input)?)
+///
+/// The rule for what a host *is* belongs to [`DomainKey`], which every other
+/// call site shares; all this adds is the CLI's convenience of writing a bare
+/// host where a URL is meant.
+fn normalize_host(input: &str) -> ApiResult<DomainKey> {
+    Ok(DomainKey::of(&scan_url(input)?)?)
 }
 
-async fn resolve(state: &AppState, id: &str) -> ApiResult<Domain> {
+/// Resolve a path segment that may be a record id *or* a host.
+///
+/// Shared with the feeds endpoint's `?domain=` filter, so that a host means the
+/// same thing wherever a domain is named.
+pub(super) async fn resolve(state: &AppState, id: &str) -> ApiResult<Domain> {
     if let Some(domain) = state.engine.store.domains().get(&DomainId::new(id)).await? {
         return Ok(domain);
     }
-    let host = normalize_host(id)?;
+    let key = normalize_host(id)?;
     state
         .engine
         .store
         .domains()
-        .by_host(&host)
+        .by_host(&key)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("domain `{id}`")))
 }
@@ -271,13 +280,22 @@ mod tests {
 
     #[test]
     fn hosts_are_accepted_bare_or_as_a_url() {
-        assert_eq!(normalize_host("example.com").unwrap(), "example.com");
         assert_eq!(
-            normalize_host("https://example.com/feed").unwrap(),
+            normalize_host("example.com").unwrap().as_str(),
             "example.com"
         );
-        assert_eq!(normalize_host("HTTP://Example.COM").unwrap(), "example.com");
-        assert_eq!(normalize_host("  example.com  ").unwrap(), "example.com");
+        assert_eq!(
+            normalize_host("https://example.com/feed").unwrap().as_str(),
+            "example.com"
+        );
+        assert_eq!(
+            normalize_host("HTTP://Example.COM").unwrap().as_str(),
+            "example.com"
+        );
+        assert_eq!(
+            normalize_host("  example.com  ").unwrap().as_str(),
+            "example.com"
+        );
         assert!(normalize_host("").is_err());
     }
 
@@ -285,11 +303,11 @@ mod tests {
     fn a_port_is_part_of_the_domain_key() {
         // example.com:8080 and example.com are different origins.
         assert_eq!(
-            normalize_host("http://example.com:8080/").unwrap(),
+            normalize_host("http://example.com:8080/").unwrap().as_str(),
             "example.com:8080"
         );
         assert_eq!(
-            normalize_host("example.com:8080").unwrap(),
+            normalize_host("example.com:8080").unwrap().as_str(),
             "example.com:8080"
         );
         assert_ne!(

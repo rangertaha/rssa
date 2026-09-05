@@ -78,7 +78,10 @@ mod tests {
     #[tokio::test]
     async fn a_sweep_removes_aged_items_but_keeps_starred_ones() {
         let store = Store::memory().await.unwrap();
-        let domain = store.domains().ensure("example.com").await.unwrap();
+        let key =
+            rssa_store::repo::DomainKey::of(&url::Url::parse("https://example.com/").unwrap())
+                .unwrap();
+        let domain = store.domains().ensure(&key).await.unwrap();
         let source = store
             .sources()
             .create(

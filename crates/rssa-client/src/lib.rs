@@ -241,6 +241,18 @@ impl Client {
         self.get("/api/v1/domains", &[]).await
     }
 
+    /// Switch a domain and every feed beneath it on or off.
+    ///
+    /// The returned record is the updated one, so a caller can show what it
+    /// now says rather than what it said before the call.
+    pub async fn set_domain_enabled(&self, id_or_host: &str, enabled: bool) -> Result<Domain> {
+        self.patch(
+            &format!("/api/v1/domains/{}", encode(id_or_host)),
+            &serde_json::json!({ "enabled": enabled }),
+        )
+        .await
+    }
+
     pub async fn scan(&self, host: &str, schedules: &[String]) -> Result<serde_json::Value> {
         self.post(
             &format!("/api/v1/domains/{}/scan", encode(host)),
