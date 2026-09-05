@@ -76,6 +76,22 @@ per_source = false   # true: the same story in two feeds is stored twice
 prefer_guid = false  # true: trust the publisher's guid over the URL
 ```
 
+A guid is only globally meaningful if it is a **URI**. RSS requires
+`<guid>` to be unique within one feed and nothing more —
+`isPermaLink="false"` says so outright — so `<guid>1234</guid>` is an ordinary
+thing for two unrelated publishers to emit. A guid with no scheme is therefore
+scoped to its feed; one with a scheme (`https:`, and equally the `tag:` and
+`urn:uuid:` forms an Atom `<id>` takes, which RFC 4287 requires to be
+universally unique) identifies the story itself and still merges across feeds.
+
+> **Upgrading with `prefer_guid = true`.** That scoping changed in `v0.1.2`, so
+> items already stored whose identity came from a **bare-token** guid will
+> fingerprint differently and be stored a second time on the next poll of their
+> feed. It is a one-off, and it affects only this setting: with the default
+> `prefer_guid = false`, and for any guid that is a URI, nothing changes. If you
+> would rather not have the duplicates, prune the affected feed before
+> upgrading.
+
 ## `language`: detecting, and filtering on, the language
 
 Detection needs a paragraph to work with — a five-word headline cannot separate
