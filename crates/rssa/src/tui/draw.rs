@@ -261,7 +261,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
         feeds.iter().map(|f| (0, *f)).collect()
     };
 
-    let rows: Vec<Row> = ordered
+    let rows: Vec<[Cell; _]> = ordered
         .iter()
         .map(|(depth, f)| {
             let (status_text, status_color) = status_style(f.status);
@@ -275,7 +275,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 String::new()
             };
 
-            Row::new(vec![
+            [
                 Cell::from(f.id.clone()).style(Style::default().fg(Color::DarkGray)),
                 Cell::from(format!("{indent}{}", super::app::short_url(&f.url))),
                 Cell::from(f.schedules.join(",")).style(Style::default().fg(Color::Blue)),
@@ -302,7 +302,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     Cell::from(status_text).style(Style::default().fg(status_color))
                 },
-            ])
+            ]
         })
         .collect();
 
@@ -318,7 +318,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
         if app.sort_reversed { "↑" } else { "↓" }
     );
 
-    let table = Table::new(
+    let table = table(
         rows,
         [
             Constraint::Length(10),
@@ -329,10 +329,8 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(7),
             Constraint::Length(5),
         ],
+        ["ID", "FEED", "SCHEDULE", "LAST", "NEXT", "ITEMS", "ST"],
     )
-    .header(header_row(&[
-        "ID", "FEED", "SCHEDULE", "LAST", "NEXT", "ITEMS", "ST",
-    ]))
     .block(table_block(title))
     .row_highlight_style(
         Style::default()
@@ -357,7 +355,7 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
         return;
     }
 
-    let rows: Vec<Row> = items
+    let rows: Vec<[Cell; _]> = items
         .iter()
         .map(|i| {
             let style = if i.read {
@@ -365,18 +363,18 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
             } else {
                 Style::default().fg(Color::White)
             };
-            Row::new(vec![
+            [
                 Cell::from(if i.starred { "★" } else { " " })
                     .style(Style::default().fg(Color::Yellow)),
                 Cell::from(ago(i.published_at.or(Some(i.fetched_at))))
                     .style(Style::default().fg(Color::DarkGray)),
                 Cell::from(i.title.clone()).style(style),
                 Cell::from(i.provenance.join(",")).style(Style::default().fg(Color::DarkGray)),
-            ])
+            ]
         })
         .collect();
 
-    let table = Table::new(
+    let table = table(
         rows,
         [
             Constraint::Length(1),
@@ -384,8 +382,8 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Min(30),
             Constraint::Length(12),
         ],
+        ["", "WHEN", "TITLE", "VIA"],
     )
-    .header(header_row(&["", "WHEN", "TITLE", "VIA"]))
     .block(table_block(format!(" Items ({}) ", items.len())))
     .row_highlight_style(
         Style::default()
@@ -402,7 +400,7 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
     // join, and no rule over URL text reproduces this one.
     let groups = app.domain_groups();
 
-    let rows: Vec<Row> = groups
+    let rows: Vec<[Cell; _]> = groups
         .iter()
         .map(|(host, feeds)| {
             let items: u64 = feeds.iter().map(|f| f.item_count).sum();
@@ -411,7 +409,7 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 .filter(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
                 .count();
 
-            Row::new(vec![
+            [
                 Cell::from(host.clone()),
                 Cell::from(feeds.len().to_string()),
                 Cell::from(items.to_string()),
@@ -425,11 +423,11 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     Color::DarkGray
                 })),
-            ])
+            ]
         })
         .collect();
 
-    let table = Table::new(
+    let table = table(
         rows,
         [
             Constraint::Min(30),
@@ -437,8 +435,8 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(9),
             Constraint::Length(8),
         ],
+        ["DOMAIN", "FEEDS", "ITEMS", "FAILING"],
     )
-    .header(header_row(&["DOMAIN", "FEEDS", "ITEMS", "FAILING"]))
     .block(table_block(format!(" Domains ({}) ", groups.len())))
     .row_highlight_style(
         Style::default()
@@ -464,11 +462,11 @@ fn health_cell(health: &rssa_core::plugin::Health) -> (&'static str, Color) {
 }
 
 fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
-    let rows: Vec<Row> = app
+    let rows: Vec<[Cell; _]> = app
         .plugins
         .iter()
         .map(|p| {
-            Row::new(vec![
+            [
                 Cell::from(p.kind.as_str()).style(Style::default().fg(Color::Blue)),
                 Cell::from(p.name.clone()),
                 Cell::from(p.version.clone()).style(Style::default().fg(Color::DarkGray)),
@@ -488,11 +486,11 @@ fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
                     Cell::from(text).style(Style::default().fg(color))
                 },
                 Cell::from(p.description.clone()).style(Style::default().fg(Color::Gray)),
-            ])
+            ]
         })
         .collect();
 
-    let table = Table::new(
+    let table = table(
         rows,
         [
             Constraint::Length(11),
@@ -502,15 +500,8 @@ fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(10),
             Constraint::Min(20),
         ],
+        ["KIND", "NAME", "VERSION", "ON", "HEALTH", "DESCRIPTION"],
     )
-    .header(header_row(&[
-        "KIND",
-        "NAME",
-        "VERSION",
-        "ON",
-        "HEALTH",
-        "DESCRIPTION",
-    ]))
     .block(table_block(format!(" Plugins ({}) ", app.plugins.len())))
     .row_highlight_style(
         Style::default()
@@ -582,14 +573,29 @@ fn log_view(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
-fn header_row(labels: &[&str]) -> Row<'static> {
-    Row::new(
-        labels
-            .iter()
-            .map(|l| Cell::from(l.to_string()))
-            .collect::<Vec<_>>(),
-    )
-    .style(
+/// A table whose rows, widths and headers cannot disagree.
+///
+/// `N` is the column count, and it is a const parameter for the same reason the
+/// CLI's `format::table` takes one: three parallel lists kept in step by
+/// remembering is how `rssa plugin list` came to print `ENABLED` over the
+/// yes/no column and `DESCRIPTION` over the plugin's health, for the entire
+/// life of the health feature, with nothing failing. Ratatui zips cells against
+/// widths and silently drops the remainder, so the same mistake here would be
+/// just as quiet.
+///
+/// The CLI half of that feature was fixed by making the arity a compile error.
+/// This is the other half, and it is here because the fix was applied to the
+/// file the author was editing rather than to the class.
+fn table<const N: usize>(
+    rows: Vec<[Cell<'static>; N]>,
+    widths: [Constraint; N],
+    headers: [&str; N],
+) -> Table<'static> {
+    Table::new(rows.into_iter().map(Row::new), widths).header(header_row(headers))
+}
+
+fn header_row<const N: usize>(labels: [&str; N]) -> Row<'static> {
+    Row::new(labels.map(|l| Cell::from(l.to_string()))).style(
         Style::default()
             .fg(Color::Black)
             .bg(Color::Green)

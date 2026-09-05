@@ -3,10 +3,16 @@
 //! # The rule
 //!
 //! **A lane exits when its input closes, never on the cancellation token.**
-//! Only the scheduler and the downloader lane watch the token, because they are
-//! the two that must stop *starting* work; everything downstream of them lives
-//! exactly as long as its input, and shutdown is the closure of one sender
-//! cascading through the rest.
+//! Of the five lanes, only the scheduler and the downloader lane watch the
+//! token, because they are the two that must stop *starting* work; everything
+//! downstream of them lives exactly as long as its input, and shutdown is the
+//! closure of one sender cascading through the rest.
+//!
+//! The periodic watchers — `retention` and the metrics sampler — do watch it,
+//! for the same reason the scheduler does: they are timers that start work
+//! rather than lanes that carry it. "Only the scheduler and the downloader
+//! lane" is a statement about the five lanes, not about every task in the
+//! engine.
 //!
 //! # Why it is written down here
 //!
@@ -41,9 +47,16 @@
 //! finish what is in hand, spend at most a few seconds doing it, and let the
 //! engine's own ten-second cap catch anything that ignores both.
 //!
-//! When you add a lane, take its input and this budget. Do not add a
-//! cancellation arm to its receive loop — that is the bug, and it has been
-//! written twice.
+//! When you add a lane, take its input and a budget — the budget itself, built
+//! by the caller, not the engine token to build one from. `pipeline::run` took
+//! the token for exactly one line (`drain_budget(&cancel, …)`) and was for a
+//! while the last lane where the three-times bug was still typeable; it takes
+//! the budget now, as `export::run` takes nothing. A lane cannot misuse a token
+//! it was never handed, and that is worth more than the paragraph you are
+//! reading.
+//!
+//! Do not add a cancellation arm to a receive loop. That is the bug, and it has
+//! been written three times.
 
 use std::time::Duration;
 use tokio_util::sync::CancellationToken;

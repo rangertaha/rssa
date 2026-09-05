@@ -363,6 +363,18 @@ pub struct PipeCtx {
     /// Topics with their rules, refreshed by the engine when they change, so the
     /// `topics` stage needs no database access.
     pub topics: Arc<Vec<Topic>>,
+    /// The **drain budget**, not the engine's shutdown token.
+    ///
+    /// It stays live for a few seconds *after* shutdown begins, so a stage
+    /// chain finishes the batch it is holding rather than returning it
+    /// half-processed. A stage doing something long — `extract` fetches an
+    /// article per item — should check it and give up; a stage that returns
+    /// promptly can ignore it.
+    ///
+    /// This has the same name and type as [`FetchCtx::cancel`] and means
+    /// something different, which is worth knowing before you copy code from a
+    /// downloader into a stage: a downloader's token fires the instant shutdown
+    /// starts, and this one does not.
     pub cancel: tokio_util::sync::CancellationToken,
 }
 

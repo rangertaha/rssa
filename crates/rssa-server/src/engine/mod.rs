@@ -167,7 +167,7 @@ impl Engine {
             receivers.merged,
             channels.exported.clone(),
             channels.events.clone(),
-            cancel.clone(),
+            lane::drain_budget(&cancel, lane::DRAIN_BUDGET),
         ));
 
         // Subscribed before any lane can publish, so no run is missed.

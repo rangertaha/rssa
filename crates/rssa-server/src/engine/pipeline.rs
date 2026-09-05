@@ -89,19 +89,23 @@ impl Pipeline {
 
 /// Run the pipeline lane until its input closes.
 ///
-/// The loop does not watch the cancellation token — see [`super::lane`] for why
-/// a `try_recv` drain on that token lost the last batch of every shutdown. What
-/// bounds shutdown here is the stage budget, which the stages watch and the loop
-/// does not.
+/// **This lane never sees the engine's cancellation token.** `stages` is a
+/// [drain budget](super::lane::drain_budget), built by the caller: live until
+/// shutdown and for a few seconds after it, and passed straight through to the
+/// stages. The loop watches nothing.
+///
+/// Taking the budget rather than building it from the engine token is the same
+/// move that made `export::run` safe. Three lanes have exited on that token and
+/// every one of them lost the last batch of a shutdown (see [`super::lane`]);
+/// the rule was written down after the third, and this was the last lane where
+/// breaking it was still typeable.
 pub async fn run(
     pipeline: Arc<Pipeline>,
     mut input: mpsc::Receiver<Batch>,
     exported: mpsc::Sender<Batch>,
     events: EventBus,
-    cancel: CancellationToken,
+    stages: CancellationToken,
 ) {
-    let stages = super::lane::drain_budget(&cancel, super::lane::DRAIN_BUDGET);
-
     while let Some(batch) = input.recv().await {
         if process_one(&pipeline, batch, &exported, &events, &stages)
             .await
