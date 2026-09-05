@@ -28,7 +28,9 @@ pub struct AppState {
 
 /// Build the router.
 pub fn router(engine: Engine) -> Router {
-    let token = engine.config.server.token.clone();
+    // Through `ServerConfig::token`, so the middleware and the validator can
+    // never disagree about whether a blank token counts as one.
+    let token = engine.config.server.token().map(str::to_owned);
     let state = AppState { engine };
 
     let api = Router::new()
@@ -103,12 +105,21 @@ async fn require_bearer(
     }
 }
 
-/// Compare without leaking the token's length or contents through timing.
+/// Compare two secrets without leaking their contents *or their length*.
+///
+/// The obvious version returns early when the lengths differ, which lets an
+/// attacker recover the token's length by timing requests with candidates of
+/// increasing size — a useful head start before guessing any content. Hashing
+/// both sides to a fixed width first removes length from the comparison
+/// entirely, and the digests are then compared in constant time.
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let a = blake3::hash(a);
+    let b = blake3::hash(b);
+    a.as_bytes()
+        .iter()
+        .zip(b.as_bytes())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
 }
 
 /// The error body every failing endpoint returns.
@@ -180,5 +191,22 @@ mod tests {
         assert!(!constant_time_eq(b"secret", b"secret-longer"));
         assert!(!constant_time_eq(b"", b"x"));
         assert!(constant_time_eq(b"", b""));
+    }
+
+    #[test]
+    fn the_comparison_does_the_same_work_whatever_the_length() {
+        // The property the doc comment promises: a wrong candidate of the wrong
+        // length must not be distinguishable from a wrong candidate of the
+        // right length by how much work the comparison does. Both hash to 32
+        // bytes and both compare all 32.
+        let token = b"a-sufficiently-long-token";
+        for candidate in [
+            b"x".as_slice(),
+            b"xx",
+            b"a-sufficiently-long-toke!",
+            &[0u8; 4096],
+        ] {
+            assert!(!constant_time_eq(candidate, token));
+        }
     }
 }

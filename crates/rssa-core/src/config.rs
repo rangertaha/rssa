@@ -96,6 +96,32 @@ impl Default for ServerConfig {
     }
 }
 
+impl ServerConfig {
+    /// The bearer token, treating blank as absent.
+    ///
+    /// A blank token is not a token. `RSSA_SERVER__TOKEN=` from an unset shell
+    /// variable, or `token = ""` in the file, used to be `Some("")` — which
+    /// satisfied the "is a token set?" check while `Authorization: Bearer `
+    /// authenticated from anywhere, leaving the write API world-open on a
+    /// public interface.
+    ///
+    /// Every caller goes through this, so the rule has exactly one
+    /// implementation and cannot drift between the validator and the
+    /// middleware that enforces it.
+    pub fn token(&self) -> Option<&str> {
+        self.token
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    }
+}
+
+/// Below this, a token on a public interface is not worth the name.
+///
+/// Enforced only off loopback: a local-only daemon may reasonably use a short
+/// one, but anything reachable from a network is subject to guessing.
+pub const MIN_PUBLIC_TOKEN_LEN: usize = 16;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct DatabaseConfig {
@@ -449,14 +475,28 @@ impl Config {
                 "no exporters are enabled; items would be fetched and discarded",
             ));
         }
-        // A non-loopback listener without a token would expose an
+        // A non-loopback listener without a usable token would expose an
         // unauthenticated write API to the network.
-        if self.server.token.is_none() && !self.listens_on_loopback() {
-            return Err(Error::config(format!(
-                "server.listen is {} but server.token is unset; \
-                 set a token or listen on 127.0.0.1",
-                self.server.listen
-            )));
+        if !self.listens_on_loopback() {
+            match self.server.token() {
+                None => {
+                    return Err(Error::config(format!(
+                        "server.listen is {} but server.token is unset or blank; \
+                         set a token or listen on 127.0.0.1",
+                        self.server.listen
+                    )))
+                }
+                Some(token) if token.len() < MIN_PUBLIC_TOKEN_LEN => {
+                    return Err(Error::config(format!(
+                        "server.token is only {} characters; a listener on {} needs at \
+                         least {MIN_PUBLIC_TOKEN_LEN}. Generate one with \
+                         `openssl rand -hex 24`.",
+                        token.len(),
+                        self.server.listen
+                    )))
+                }
+                Some(_) => {}
+            }
         }
         Ok(())
     }
@@ -749,8 +789,46 @@ mod tests {
         cfg.server.listen = "0.0.0.0:8787".into();
         assert!(cfg.validate().is_err());
 
-        cfg.server.token = Some("secret".into());
+        cfg.server.token = Some("a-sufficiently-long-token".into());
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn a_blank_token_does_not_count_as_a_token() {
+        // `RSSA_SERVER__TOKEN=` from an unset shell variable used to satisfy
+        // the check while `Authorization: Bearer ` authenticated from anywhere.
+        let mut cfg = Config::default();
+        cfg.server.listen = "0.0.0.0:8787".into();
+
+        for blank in ["", "   ", "\t"] {
+            cfg.server.token = Some(blank.into());
+            assert!(
+                cfg.validate().is_err(),
+                "a blank token ({blank:?}) must not open a public listener"
+            );
+            assert_eq!(cfg.server.token(), None, "and must read as absent");
+        }
+    }
+
+    #[test]
+    fn a_short_token_is_refused_on_a_public_listener_but_fine_on_loopback() {
+        let mut cfg = Config::default();
+        cfg.server.token = Some("short".into());
+
+        cfg.server.listen = "0.0.0.0:8787".into();
+        let err = cfg.validate().unwrap_err();
+        assert!(err.to_string().contains("at least"), "{err}");
+
+        // A local-only daemon may reasonably use a short one.
+        cfg.server.listen = "127.0.0.1:8787".into();
+        cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn a_token_is_trimmed_so_stray_whitespace_cannot_change_it() {
+        let mut cfg = Config::default();
+        cfg.server.token = Some("  a-sufficiently-long-token  ".into());
+        assert_eq!(cfg.server.token(), Some("a-sufficiently-long-token"));
     }
 
     #[test]

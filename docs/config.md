@@ -109,8 +109,11 @@ format = "text"    # text | json
 The config is checked at startup, not at the first fetch. Refused outright:
 
 - an unknown key — typos are errors, not silently ignored settings;
-- a non-loopback `listen` with no `token`, which would put an unauthenticated
-  write API on the network;
+- a non-loopback `listen` with no `token` — or a **blank** or under-16-character
+  one — which would put an unauthenticated or trivially-guessed write API on the
+  network. A blank value is treated as absent everywhere, so
+  `RSSA_SERVER__TOKEN=` from an unset shell variable is refused rather than
+  silently accepted;
 - every exporter disabled, which would fetch items and discard them;
 - a `default_schedules` entry that will not parse;
 - a `pipeline.stages` entry, or an enabled plugin, that is not registered — the

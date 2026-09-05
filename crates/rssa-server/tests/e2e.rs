@@ -792,3 +792,56 @@ async fn the_retention_sweep_actually_runs() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_configured_token_gates_the_api_but_not_the_health_check() {
+    let token = "a-sufficiently-long-test-token";
+    let h = Harness::with_config(|c| c.server.token = Some(token.into())).await;
+
+    // No credential: refused.
+    let anonymous = rssa_client::Client::new(h.client.server(), None).unwrap();
+    assert!(
+        anonymous.feeds().await.is_err(),
+        "an unauthenticated request must not reach the API"
+    );
+
+    // Wrong credential: refused.
+    let wrong = rssa_client::Client::new(h.client.server(), Some("wrong".into())).unwrap();
+    assert!(wrong.feeds().await.is_err());
+
+    // The right one works.
+    let authorised = rssa_client::Client::new(h.client.server(), Some(token.into())).unwrap();
+    authorised
+        .feeds()
+        .await
+        .expect("the configured token must be accepted");
+
+    // /healthz stays open, deliberately: a container healthcheck has no
+    // credential, and it reveals nothing.
+    assert!(
+        anonymous.healthy().await,
+        "the health endpoint must not require a token"
+    );
+}
+
+#[tokio::test]
+async fn a_blank_token_cannot_open_a_public_listener() {
+    // The security regression test. `RSSA_SERVER__TOKEN=` from an unset shell
+    // variable is `Some("")`, which used to satisfy the "is a token set?" check
+    // while `Authorization: Bearer ` then authenticated from anywhere.
+    use rssa_core::config::Config;
+
+    for blank in ["", "   "] {
+        let mut config = Config::default();
+        config.server.listen = "0.0.0.0:8787".into();
+        config.server.token = Some(blank.into());
+
+        let err = config
+            .validate()
+            .expect_err("a blank token must not open a public listener");
+        assert!(
+            err.to_string().contains("unset or blank"),
+            "the error should name the cause: {err}"
+        );
+    }
+}

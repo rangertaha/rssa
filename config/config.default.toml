@@ -19,7 +19,12 @@ listen = "127.0.0.1:8787"
 
 # Bearer token required on every API request. Optional while listening on
 # loopback; mandatory otherwise, since the API can create and delete feeds.
-# token = "change-me"
+#
+# A blank value does NOT count as a token — `RSSA_SERVER__TOKEN=` from an unset
+# shell variable is refused rather than silently opening the API. Off loopback
+# it must also be at least 16 characters.
+#
+#     token = "generate one with: openssl rand -hex 24"
 
 
 [database]
