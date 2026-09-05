@@ -4,6 +4,7 @@
 //! other verb is a CLI call against the API.
 
 mod cli;
+mod mcp;
 mod tui;
 
 use anyhow::{Context, Result};
@@ -40,6 +41,9 @@ async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         // No subcommand: the TUI.
         None => tui::run(client).await,
+        // MCP owns stdout — it is the transport — so it is dispatched before
+        // anything that might print to it.
+        Some(Command::Mcp { read_only }) => mcp::run(client, read_only).await,
         Some(command) => dispatch(&client, command, cli.json).await,
     }
 }
@@ -103,6 +107,8 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
         }
 
         Command::Server { .. } => unreachable!("handled before the client is built"),
+
+        Command::Mcp { .. } => unreachable!("handled before anything can print to stdout"),
     }
 }
 

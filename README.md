@@ -83,6 +83,10 @@ rssa plugin list
 # TUI API client
 rssa
 
+# Serve the aggregator to an AI agent over MCP, on stdin/stdout.
+rssa mcp
+rssa mcp --read-only     # only the tools that read
+
 # Is the daemon up? Exit status only — for a container healthcheck.
 rssa health
 ```
@@ -108,6 +112,9 @@ intervals all work.
   against the database and detects language.
 - **Pluggable exporters** — SurrealDB, NATS, JSONL and webhooks, all at once if
   you like.
+- **An MCP server** — `rssa mcp` gives an AI agent 25 tools over the same API,
+  with a `--read-only` mode that serves only the ten that read. See
+  [docs/mcp.md](docs/mcp.md).
 - **Topics** — tags you create and apply by hand, from the CLI or the TUI's
   picker. Nothing derives them.
 - **Full-text search** with BM25 ranking and topic scoping.

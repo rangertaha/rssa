@@ -14,7 +14,7 @@ name = "rssa"
 path = "src/main.rs"
 
 [dependencies]
-rssa-core.workspace = true
+rssa-core = { workspace = true, features = ["schema"] }
 rssa-store.workspace = true
 rssa-plugins.workspace = true
 rssa-server.workspace = true
@@ -33,6 +33,8 @@ tracing-subscriber.workspace = true
 
 ratatui = "0.30"
 crossterm = { version = "0.29", features = ["event-stream"] }
+rmcp = { version = "3.2", features = ["server", "transport-io", "macros", "schemars"] }
+schemars = "1"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "macros"] }

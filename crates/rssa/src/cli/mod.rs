@@ -94,6 +94,18 @@ pub enum Command {
         limit: usize,
     },
 
+    /// Serve the aggregator to AI agents over MCP, on stdin/stdout.
+    ///
+    /// Every tool is one call against the same API this CLI uses, so an agent
+    /// can do what you can do at the terminal. Point a client at
+    /// `rssa mcp`; see `docs/mcp.md`.
+    Mcp {
+        /// Offer only the tools that read. Nothing can be created, changed or
+        /// deleted through the server.
+        #[arg(long)]
+        read_only: bool,
+    },
+
     /// Check that the server is up. Exits non-zero if it is not.
     ///
     /// Hits the unauthenticated health endpoint, so it needs no token — which

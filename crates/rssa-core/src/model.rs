@@ -197,6 +197,7 @@ impl Source {
 ///   value = "by ([^<]+)"
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExtractRule {
     /// Which field to assign the match to. Absent on a rule that only narrows —
     /// that is, one with children.
@@ -215,6 +216,7 @@ pub struct ExtractRule {
 
 /// The item fields a rule may assign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ItemField {
     Title,
@@ -240,6 +242,7 @@ impl ItemField {
 
 /// How a rule's `value` is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum RuleKind {
     /// A CSS selector, as the `html` downloader uses.

@@ -34,6 +34,7 @@ and every enabled exporter receives the result.
 | [Configuration](config.md) | `config.toml`, and where it is found |
 | [HTTP API](api.md) | Endpoints and the live event stream |
 | [TUI](tui.md) | Screen layout and key bindings |
+| [MCP](mcp.md) | Serving the aggregator to AI agents, and the tool list |
 | [Extending rssa](contributing.md) | The standards this project keeps, the guards, and how to add a plugin |
 
 ## Quick start

@@ -28,5 +28,14 @@ humantime.workspace = true
 humantime-serde.workspace = true
 directories.workspace = true
 
+# Optional, and only for the JSON Schemas the MCP server publishes for its
+# tools. The model types are the schema — describing them a second time in the
+# `rssa` crate is exactly the duplication that drifts.
+schemars = { version = "1", optional = true }
+
+[features]
+# Derive `JsonSchema` on the model types an MCP tool takes as an argument.
+schema = ["dep:schemars"]
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
