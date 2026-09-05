@@ -146,6 +146,7 @@ impl Downloader for HtmlDownloader {
             etag: target.source.etag.clone(),
             last_modified: target.source.last_modified.clone(),
             accept: Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8".into()),
+            headers: Default::default(),
         };
 
         let response = ctx.http.get(target.url, request).await?;

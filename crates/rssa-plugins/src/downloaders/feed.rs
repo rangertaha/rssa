@@ -58,6 +58,7 @@ impl Downloader for FeedDownloader {
                  application/xml;q=0.9, */*;q=0.8"
                     .into(),
             ),
+            headers: Default::default(),
         };
 
         let response = ctx.http.get(target.url, request).await?;

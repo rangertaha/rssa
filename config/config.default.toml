@@ -85,7 +85,9 @@ max_redirects = 5
 
 # Honour robots.txt. One file is fetched per host and cached for six hours, so
 # this costs one extra request per host, not one per fetch. A host with no
-# robots.txt, or one that cannot be read, is treated as allowing everything.
+# robots.txt, or one that cannot be read, is treated as allowing everything -
+# but a host that could not be *reached* is retried after five minutes rather
+# than six hours, so one timeout cannot grant a day of crawling what it forbids.
 # Turning this off is your responsibility.
 respect_robots = true
 
@@ -137,6 +139,9 @@ enabled = true
 enabled = false
 # url = "https://example.com/v2/news"
 # items_path = "articles"
+# Extra request headers, sent on every fetch. This is where an API key goes.
+# [downloaders.jsonapi.headers]
+# X-Api-Key = "your-key-here"
 # [downloaders.jsonapi.fields]
 # title = "headline"
 # url = "web_url"

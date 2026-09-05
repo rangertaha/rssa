@@ -185,6 +185,13 @@ pub struct HttpRequest {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub accept: Option<String>,
+    /// Extra request headers, applied on top of the three above. This is how a
+    /// downloader passes an endpoint's API key: without it a configured key is
+    /// accepted, validated and then dropped on the floor, and the user sees a
+    /// 401 reported as a plugin error rather than as the missing header it is.
+    ///
+    /// Values are credentials as often as not, so they are never logged.
+    pub headers: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone)]

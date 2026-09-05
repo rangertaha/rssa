@@ -22,7 +22,13 @@ pub struct LanguageOptions {
     /// Detection needs a reasonable amount of text; a five-word headline is not
     /// enough to tell Danish from Norwegian.
     pub min_chars: usize,
-    /// Keep only items in these ISO 639-1 codes. Empty keeps everything.
+    /// Keep only items in these languages. Empty keeps everything.
+    ///
+    /// Either spelling works: two-letter ISO 639-1 (`"en"`) or the three-letter
+    /// ISO 639-3 (`"eng"`) that detection actually reports. Accepting both is
+    /// not politeness — the field used to be compared against the detected code
+    /// verbatim, so `only = ["en"]` matched nothing and silently discarded every
+    /// item the stage managed to identify.
     pub only: Vec<String>,
 }
 
@@ -36,13 +42,121 @@ impl Default for LanguageOptions {
     }
 }
 
+/// ISO 639-1 spellings of the languages `whatlang` can detect, paired with the
+/// ISO 639-3 code it reports. Users reach for the two-letter form because it is
+/// what `<html lang>` and every feed's `<language>` element use; detection only
+/// speaks the three-letter one. This table is what lets the config say either.
+const ISO_639_1_TO_3: &[(&str, &str)] = &[
+    ("af", "afr"),
+    ("ak", "aka"),
+    ("am", "amh"),
+    ("ar", "ara"),
+    ("az", "aze"),
+    ("be", "bel"),
+    ("bg", "bul"),
+    ("bn", "ben"),
+    ("ca", "cat"),
+    ("cs", "ces"),
+    ("cy", "cym"),
+    ("da", "dan"),
+    ("de", "deu"),
+    ("el", "ell"),
+    ("en", "eng"),
+    ("eo", "epo"),
+    ("es", "spa"),
+    ("et", "est"),
+    ("fa", "pes"),
+    ("fi", "fin"),
+    ("fr", "fra"),
+    ("gu", "guj"),
+    ("he", "heb"),
+    ("hi", "hin"),
+    ("hr", "hrv"),
+    ("hu", "hun"),
+    ("hy", "hye"),
+    ("id", "ind"),
+    ("it", "ita"),
+    ("ja", "jpn"),
+    ("jv", "jav"),
+    ("ka", "kat"),
+    ("km", "khm"),
+    ("kn", "kan"),
+    ("ko", "kor"),
+    ("la", "lat"),
+    ("lt", "lit"),
+    ("lv", "lav"),
+    ("mk", "mkd"),
+    ("ml", "mal"),
+    ("mr", "mar"),
+    ("my", "mya"),
+    ("nb", "nob"),
+    ("ne", "nep"),
+    ("nl", "nld"),
+    ("no", "nob"),
+    ("or", "ori"),
+    ("pa", "pan"),
+    ("pl", "pol"),
+    ("pt", "por"),
+    ("ro", "ron"),
+    ("ru", "rus"),
+    ("si", "sin"),
+    ("sk", "slk"),
+    ("sl", "slv"),
+    ("sn", "sna"),
+    ("sr", "srp"),
+    ("sv", "swe"),
+    ("ta", "tam"),
+    ("te", "tel"),
+    ("tg", "tgl"),
+    ("th", "tha"),
+    ("tk", "tuk"),
+    ("tl", "tgl"),
+    ("tr", "tur"),
+    ("uk", "ukr"),
+    ("ur", "urd"),
+    ("uz", "uzb"),
+    ("vi", "vie"),
+    ("yi", "yid"),
+    ("zh", "cmn"),
+    ("zu", "zul"),
+];
+
+/// Reduce a language code to the three-letter form detection reports, so a
+/// config written either way compares equal to what `detect` returns.
+fn to_iso_639_3(code: &str) -> String {
+    let code = code.trim().to_ascii_lowercase();
+    match ISO_639_1_TO_3.iter().find(|(two, _)| *two == code) {
+        Some((_, three)) => (*three).to_string(),
+        // Already three letters, or a code we do not know. Leaving it alone
+        // means an unrecognised entry filters nothing rather than everything.
+        None => code,
+    }
+}
+
 pub struct Language {
     options: LanguageOptions,
+    /// `options.only`, reduced to ISO 639-3 once at build time rather than per
+    /// item. Empty means "keep everything".
+    only: Vec<String>,
 }
 
 impl Language {
     pub fn new(options: LanguageOptions) -> Self {
-        Self { options }
+        let only = options.only.iter().map(|c| to_iso_639_3(c)).collect();
+        Self { options, only }
+    }
+
+    /// Whether an item in `lang` survives the allow-list.
+    fn keeps(&self, lang: Option<&str>) -> bool {
+        if self.only.is_empty() {
+            return true;
+        }
+        match lang {
+            // An undetected language is kept: dropping it would silently
+            // discard short items in the wanted language.
+            None => true,
+            Some(l) => self.only.contains(&to_iso_639_3(l)),
+        }
     }
 
     /// Detect a language code, or `None` when there is too little to go on.
@@ -80,15 +194,9 @@ impl Stage for Language {
             item.lang = self.detect(&sample);
         }
 
-        if !self.options.only.is_empty() {
+        if !self.only.is_empty() {
             let before = batch.items.len();
-            batch.items.retain(|item| {
-                // An undetected language is kept: dropping it would silently
-                // discard short items in the wanted language.
-                item.lang
-                    .as_ref()
-                    .is_none_or(|l| self.options.only.contains(l))
-            });
+            batch.items.retain(|item| self.keeps(item.lang.as_deref()));
             batch.stats.filtered += (before - batch.items.len()) as u64;
         }
 
@@ -130,5 +238,53 @@ mod tests {
         let l = Language::new(LanguageOptions::default());
         assert_eq!(l.detect("Hi there"), None);
         assert_eq!(l.detect(""), None);
+    }
+
+    const ENGLISH: &str =
+        "The quick brown fox jumps over the lazy dog, and then it runs away into the woods.";
+
+    fn with_only(codes: &[&str]) -> Language {
+        Language::new(LanguageOptions {
+            only: codes.iter().map(|c| (*c).to_string()).collect(),
+            ..Default::default()
+        })
+    }
+
+    #[test]
+    fn an_allow_list_matches_whichever_iso_form_the_user_wrote() {
+        // Detection reports ISO 639-3 ("eng"); the config invites ISO 639-1
+        // ("en"). Comparing the two verbatim matched nothing, so `only = ["en"]`
+        // discarded every item whose language was successfully detected.
+        for codes in [["en"], ["eng"], ["EN"]] {
+            let l = with_only(&codes);
+            let detected = l.detect(ENGLISH);
+            assert_eq!(detected.as_deref(), Some("eng"));
+            assert!(
+                l.keeps(detected.as_deref()),
+                "only = {codes:?} dropped English"
+            );
+        }
+    }
+
+    #[test]
+    fn a_language_that_is_not_on_the_list_is_dropped() {
+        for codes in [["fr"], ["fra"]] {
+            let l = with_only(&codes);
+            assert!(!l.keeps(l.detect(ENGLISH).as_deref()), "only = {codes:?}");
+        }
+    }
+
+    #[test]
+    fn an_undetected_language_survives_the_allow_list() {
+        // Short items are the reason: refusing them would quietly lose
+        // headlines written in exactly the language being asked for.
+        assert!(with_only(&["en"]).keeps(None));
+    }
+
+    #[test]
+    fn an_empty_allow_list_keeps_everything() {
+        let l = Language::new(LanguageOptions::default());
+        assert!(l.keeps(Some("eng")));
+        assert!(l.keeps(Some("jpn")));
     }
 }
