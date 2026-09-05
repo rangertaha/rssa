@@ -33,13 +33,22 @@ pub async fn run(
     cancel: CancellationToken,
 ) {
     loop {
+        // recv first, so a batch already exported-bound is not thrown away by
+        // a shutdown that arrived a microsecond later. Items that reached this
+        // lane have been fetched, merged and pipelined; dropping them loses
+        // work no retry will redo, because their run is already recorded.
         let batch = tokio::select! {
             biased;
-            _ = cancel.cancelled() => break,
             b = input.recv() => match b {
                 Some(b) => b,
                 None => break,
             },
+            _ = cancel.cancelled() => {
+                while let Ok(pending) = input.try_recv() {
+                    export_batch(&exporters, &pending, &events, &store).await;
+                }
+                break;
+            }
         };
 
         export_batch(&exporters, &batch, &events, &store).await;

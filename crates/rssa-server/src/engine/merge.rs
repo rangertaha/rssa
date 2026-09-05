@@ -67,13 +67,15 @@ pub async fn run(
     let mut pending: HashMap<Uuid, Pending> = HashMap::new();
 
     loop {
+        // recv first: a downloader result already in the queue completes its
+        // run rather than leaving the run row open forever.
         let result = tokio::select! {
             biased;
-            _ = cancel.cancelled() => break,
             r = results.recv() => match r {
                 Some(r) => r,
                 None => break,
             },
+            _ = cancel.cancelled() => break,
         };
 
         let run_id = result.run_id;

@@ -82,15 +82,41 @@ pub async fn run(
     cancel: CancellationToken,
 ) {
     loop {
+        // recv is polled FIRST, so work already queued wins over the shutdown
+        // signal — and on cancel we drain what is buffered rather than
+        // discarding it. `lib.rs` promises the lanes drain in channel order;
+        // breaking cancel-first made that promise false, silently dropping a
+        // batch that had already been fetched and merged.
         let batch = tokio::select! {
             biased;
-            _ = cancel.cancelled() => break,
             b = input.recv() => match b {
                 Some(b) => b,
                 None => break,
             },
+            _ = cancel.cancelled() => {
+                while let Ok(pending) = input.try_recv() {
+                    process_one(&pipeline, pending, &exported, &events, &cancel).await;
+                }
+                break;
+            }
         };
 
+        process_one(&pipeline, batch, &exported, &events, &cancel).await;
+    }
+}
+
+/// Run one batch through the stages and forward it.
+///
+/// Shared by the steady path and the shutdown drain, so the two cannot drift —
+/// a drained batch gets exactly the treatment a normal one would.
+async fn process_one(
+    pipeline: &Arc<Pipeline>,
+    batch: Batch,
+    exported: &mpsc::Sender<Batch>,
+    events: &EventBus,
+    cancel: &CancellationToken,
+) {
+    {
         let run_id = batch.run_id;
         let source = batch.source.clone();
         let stats = batch.stats.clone();
@@ -110,11 +136,9 @@ pub async fn run(
                         transient: true,
                         at: chrono::Utc::now(),
                     });
-                    continue;
+                    return;
                 }
-                if exported.send(processed).await.is_err() {
-                    break;
-                }
+                let _ = exported.send(processed).await;
             }
             Err(e) => {
                 events.publish(rssa_core::bus::Event::RunFinished {
