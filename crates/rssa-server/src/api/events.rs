@@ -17,6 +17,7 @@ pub async fn stream(
     State(state): State<AppState>,
 ) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
     let receiver = state.engine.events.subscribe();
+    let cancel = state.engine.cancel_token();
 
     let stream = BroadcastStream::new(receiver).filter_map(|result| match result {
         Ok(event) => serde_json::to_string(&event)
@@ -30,6 +31,16 @@ pub async fn stream(
             Some(Ok(SseEvent::default().data(payload.to_string())))
         }
     });
+
+    // End the stream when the engine is shutting down.
+    //
+    // Without this, a graceful shutdown never completes: hyper waits for live
+    // connections, and this one only ends when the broadcast Sender drops —
+    // which it cannot, because the Engine holding it is owned by the router
+    // state that hyper is waiting on. The 15s keep-alive holds the socket open
+    // indefinitely, so one attached TUI meant the process had to be SIGKILLed.
+    let stream =
+        futures::stream::StreamExt::take_until(stream, async move { cancel.cancelled().await });
 
     // A comment every 15s keeps proxies from closing an idle stream.
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))

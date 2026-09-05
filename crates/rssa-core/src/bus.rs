@@ -290,14 +290,32 @@ pub fn channels(caps: Capacities) -> (Channels, ChannelReceivers) {
 }
 
 /// Channel capacities, from `[engine]` in the config.
+///
+/// `deny_unknown_fields` matters here as much as anywhere: without it a typo
+/// like `fetch_job` silently kept the default while the user watched jobs keep
+/// being dropped, with no diagnostic — and every other config section rejects
+/// the same mistake loudly.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Capacities {
     pub fetch_jobs: usize,
     pub download_results: usize,
     pub batches: usize,
     pub events: usize,
     pub scheduler_cmds: usize,
+}
+
+impl Capacities {
+    /// Every capacity, paired with its config key, for validation and messages.
+    pub fn entries(&self) -> [(&'static str, usize); 5] {
+        [
+            ("fetch_jobs", self.fetch_jobs),
+            ("download_results", self.download_results),
+            ("batches", self.batches),
+            ("events", self.events),
+            ("scheduler_cmds", self.scheduler_cmds),
+        ]
+    }
 }
 
 impl Default for Capacities {

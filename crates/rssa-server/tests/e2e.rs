@@ -845,3 +845,59 @@ async fn a_blank_token_cannot_open_a_public_listener() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_attached_event_stream_does_not_block_shutdown() {
+    // The SSE handler had no cancellation, so `axum::serve` never returned:
+    // hyper waits for live connections, and a BroadcastStream ends only when
+    // its Sender drops — which it could not, because the Engine holding it was
+    // owned by the router state hyper was waiting on. The 15s keep-alive held
+    // the socket open indefinitely, so one attached TUI meant the process had
+    // to be SIGKILLed. This asserts the server actually stops.
+    use std::time::Duration;
+
+    let origin = harness::Origin::start().await;
+
+    let mut config = rssa_core::config::Config::default();
+    config.server.listen = "127.0.0.1:0".into();
+    config.database.url = "memory".into();
+    config.scheduler.catch_up_on_start = false;
+    config.validate().unwrap();
+
+    let server = rssa_server::Server::bind(config, &std::env::temp_dir())
+        .await
+        .unwrap();
+    let addr = server.local_addr().unwrap();
+
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let serving = tokio::spawn(async move {
+        server
+            .serve(async {
+                let _ = stop_rx.await;
+            })
+            .await
+    });
+
+    let client = rssa_client::Client::new(&format!("http://{addr}"), None).unwrap();
+    for _ in 0..100 {
+        if client.healthy().await {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // Attach a live event stream and hold it open.
+    let _events = client.events().await.expect("the event stream should open");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    stop_tx.send(()).ok();
+
+    // With the bug, this future never resolves.
+    tokio::time::timeout(Duration::from_secs(20), serving)
+        .await
+        .expect("the server must shut down with a client attached to /v1/events")
+        .expect("the serve task must not panic")
+        .expect("serving must end cleanly");
+
+    drop(origin);
+}

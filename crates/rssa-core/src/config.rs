@@ -452,6 +452,14 @@ impl Config {
                 "scheduler.per_host_concurrent must be at least 1",
             ));
         }
+        // tokio's channel constructors assert on a zero capacity, so without
+        // this a `[engine] fetch_jobs = 0` panics at startup instead of being
+        // reported as the configuration error it is.
+        for (key, capacity) in self.engine.entries() {
+            if capacity == 0 {
+                return Err(Error::config(format!("engine.{key} must be at least 1")));
+            }
+        }
         if self.pipeline.stages.is_empty() {
             return Err(Error::config(
                 "pipeline.stages must name at least one stage",
@@ -756,6 +764,32 @@ mod tests {
         cfg.retention.items = Duration::ZERO;
         cfg.retention.runs = Duration::ZERO;
         cfg.validate().unwrap();
+    }
+
+    #[test]
+    fn a_zero_channel_capacity_is_a_config_error_not_a_panic() {
+        // tokio asserts on a zero-capacity channel, so this must be caught by
+        // validation rather than crashing the daemon during Engine::start.
+        for key in [
+            "fetch_jobs",
+            "download_results",
+            "batches",
+            "events",
+            "scheduler_cmds",
+        ] {
+            let toml = format!("[engine]\n{key} = 0\n");
+            let cfg: Config = toml::from_str(&toml).unwrap();
+            let err = cfg.validate().unwrap_err();
+            assert!(err.to_string().contains(key), "{key}: {err}");
+        }
+    }
+
+    #[test]
+    fn a_typo_in_the_engine_table_is_an_error_like_every_other_section() {
+        // `fetch_job` used to load fine and silently keep the default, while
+        // the user watched jobs being dropped with no diagnostic.
+        let err = toml::from_str::<Config>("[engine]\nfetch_job = 8192\n").unwrap_err();
+        assert!(err.to_string().contains("fetch_job"), "{err}");
     }
 
     #[test]
