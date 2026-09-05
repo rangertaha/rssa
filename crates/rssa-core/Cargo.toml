@@ -32,6 +32,7 @@ directories.workspace = true
 # tools. The model types are the schema — describing them a second time in the
 # `rssa` crate is exactly the duplication that drifts.
 schemars = { version = "1", optional = true }
+encoding_rs = "0.8.35"
 
 [features]
 # Derive `JsonSchema` on the model types an MCP tool takes as an argument.

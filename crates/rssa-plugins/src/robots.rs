@@ -91,6 +91,58 @@ impl Entry {
     }
 }
 
+/// How many hosts' rules to keep.
+///
+/// The map only ever grew, and its keys are not ours: every hop of every
+/// redirect chain adds one, so a feed whose server bounces through fresh
+/// wildcard subdomains adds an entry and a robots.txt fetch per hop per poll —
+/// unbounded, in a process meant to run for months. Four thousand hosts is far
+/// more than any real installation tracks and small enough to stay cheap.
+const MAX_HOSTS: usize = 4096;
+
+/// Make room, cheapest first.
+///
+/// Entries whose rules have expired go first: they would be refetched on their
+/// next use anyway, so forgetting them costs nothing that was not already due.
+/// If that is not enough the oldest are dropped until the map is under the cap
+/// — an actual bound, which "evict what is stale" alone is not: the case this
+/// exists for is a redirect chain minting fresh hosts, and every one of those
+/// entries is new.
+///
+/// Slots that are locked are a load in flight and are left alone.
+fn evict(hosts: &mut HashMap<String, Arc<Mutex<Option<Entry>>>>) {
+    hosts.retain(|_, slot| match slot.try_lock() {
+        Ok(held) => match held.as_ref() {
+            Some(entry) => !entry.is_stale(),
+            // Never loaded, and nobody is holding it: nothing to keep.
+            None => false,
+        },
+        // Locked: a load is in flight for this host.
+        Err(_) => true,
+    });
+
+    if hosts.len() < MAX_HOSTS {
+        return;
+    }
+
+    let mut by_age: Vec<(Instant, String)> = hosts
+        .iter()
+        .filter_map(|(key, slot)| {
+            let held = slot.try_lock().ok()?;
+            let entry = held.as_ref()?;
+            Some((entry.fetched_at, key.clone()))
+        })
+        .collect();
+    by_age.sort_by_key(|(at, _)| *at);
+
+    // Down to three quarters, so this runs once in a while rather than on
+    // every insertion at the cap.
+    let target = MAX_HOSTS * 3 / 4;
+    for (_, key) in by_age.into_iter().take(hosts.len().saturating_sub(target)) {
+        hosts.remove(&key);
+    }
+}
+
 /// Per-host robots.txt rules, fetched on demand and cached.
 pub struct Robots {
     http: Arc<dyn HttpClient>,
@@ -176,12 +228,12 @@ impl Robots {
         if let Some(slot) = self.hosts.read().await.get(key) {
             return slot.clone();
         }
-        self.hosts
-            .write()
-            .await
-            .entry(key.to_string())
-            .or_default()
-            .clone()
+
+        let mut hosts = self.hosts.write().await;
+        if !hosts.contains_key(key) && hosts.len() >= MAX_HOSTS {
+            evict(&mut hosts);
+        }
+        hosts.entry(key.to_string()).or_default().clone()
     }
 
     /// Fetch and parse a host's robots.txt.
@@ -279,6 +331,53 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).unwrap()
+    }
+
+    /// The cache is bounded, and the bound falls on entries that were due to
+    /// be refetched anyway.
+    ///
+    /// The map only ever grew, and a redirect chain writes its keys: a feed
+    /// whose server bounces through fresh wildcard subdomains added an entry
+    /// and a robots.txt fetch per hop per poll, for ever, in a daemon meant to
+    /// run for months.
+    #[tokio::test]
+    async fn the_host_cache_does_not_grow_without_end() {
+        let http = Arc::new(FakeHttpClient::new());
+        let robots = Robots::new(http, "rssa-test");
+
+        for i in 0..MAX_HOSTS + 64 {
+            robots
+                .allows(&url(&format!("https://h{i}.example.com/feed")))
+                .await;
+        }
+
+        let held = robots.hosts.read().await.len();
+        assert!(
+            held <= MAX_HOSTS,
+            "the cache held {held} hosts, past its {MAX_HOSTS} cap"
+        );
+        assert!(
+            held > MAX_HOSTS / 2,
+            "and it must still be a cache: {held} hosts left"
+        );
+
+        // Rules that are still fresh survive the sweep — eviction takes what
+        // was due to be refetched, not what is in use.
+        let known = url("https://kept.example.com/feed");
+        robots.allows(&known).await;
+        for i in 0..64 {
+            robots
+                .allows(&url(&format!("https://later{i}.example.com/x")))
+                .await;
+        }
+        assert!(
+            robots
+                .hosts
+                .read()
+                .await
+                .contains_key("https://kept.example.com"),
+            "a fresh entry must not be thrown away to make room"
+        );
     }
 
     #[tokio::test]

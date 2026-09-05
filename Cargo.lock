@@ -4556,6 +4556,7 @@ dependencies = [
  "chrono",
  "croner",
  "directories",
+ "encoding_rs",
  "figment",
  "humantime",
  "humantime-serde",

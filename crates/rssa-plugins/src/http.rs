@@ -42,36 +42,55 @@ impl ReqwestClient {
     }
 }
 
+/// Put the conditional, accept and plugin headers on a request.
+///
+/// **Plugin headers REPLACE.** They are collected into a `HeaderMap` and
+/// applied with `headers()`, not added one at a time with `header()`, which
+/// appends: a plugin setting `Accept: application/vnd.github+json` did not
+/// override the downloader's `application/json`, both went on the wire, the
+/// server answered with its default representation, and `items_path` then
+/// failed to find its array on every poll. "Plugin headers last, so a
+/// downloader can override the defaults" was a comment rather than a
+/// behaviour, and a fake that records an `HttpRequest` cannot tell the
+/// difference — which is why this is a function a test can build.
+fn apply_headers(
+    mut request: reqwest::RequestBuilder,
+    req: &HttpRequest,
+) -> Result<reqwest::RequestBuilder> {
+    // Conditional request: an unchanged feed then costs one 304 and no body.
+    if let Some(etag) = &req.etag {
+        request = request.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    if let Some(lm) = &req.last_modified {
+        request = request.header(reqwest::header::IF_MODIFIED_SINCE, lm);
+    }
+    if let Some(accept) = &req.accept {
+        request = request.header(reqwest::header::ACCEPT, accept);
+    }
+
+    let mut overrides = reqwest::header::HeaderMap::new();
+    for (name, value) in &req.headers {
+        // Validated here rather than at send time: the error then names the
+        // header the user actually mistyped. The value is deliberately left out
+        // of it — these carry API keys.
+        let name = reqwest::header::HeaderName::try_from(name.as_str())
+            .map_err(|_| Error::plugin("http", anyhow::anyhow!("invalid header name {name:?}")))?;
+        let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
+            Error::plugin("http", anyhow::anyhow!("invalid value for header {name:?}"))
+        })?;
+        overrides.insert(name, value);
+    }
+    if !overrides.is_empty() {
+        request = request.headers(overrides);
+    }
+
+    Ok(request)
+}
+
 #[async_trait]
 impl HttpClient for ReqwestClient {
     async fn get(&self, url: &Url, req: HttpRequest) -> Result<HttpResponse> {
-        let mut request = self.client.get(url.clone());
-
-        // Conditional request: an unchanged feed then costs one 304 and no body.
-        if let Some(etag) = &req.etag {
-            request = request.header(reqwest::header::IF_NONE_MATCH, etag);
-        }
-        if let Some(lm) = &req.last_modified {
-            request = request.header(reqwest::header::IF_MODIFIED_SINCE, lm);
-        }
-        if let Some(accept) = &req.accept {
-            request = request.header(reqwest::header::ACCEPT, accept);
-        }
-
-        // Plugin-supplied headers last, so a downloader can override the
-        // defaults above when an endpoint insists on something unusual.
-        for (name, value) in &req.headers {
-            // Validate here rather than letting reqwest fail at send time: the
-            // error then names the header the user actually mistyped. The value
-            // is deliberately left out of it — these carry API keys.
-            let name = reqwest::header::HeaderName::try_from(name.as_str()).map_err(|_| {
-                Error::plugin("http", anyhow::anyhow!("invalid header name {name:?}"))
-            })?;
-            let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
-                Error::plugin("http", anyhow::anyhow!("invalid value for header {name:?}"))
-            })?;
-            request = request.header(name, value);
-        }
+        let request = apply_headers(self.client.get(url.clone()), &req)?;
 
         let response = request.send().await.map_err(|e| {
             // Timeouts, connection resets and DNS failures deserve a retry;
@@ -549,4 +568,77 @@ impl HttpClient for FakeHttpClient {
 /// Duration helper for plugins that expose their own timeouts.
 pub fn secs(n: u64) -> Duration {
     Duration::from_secs(n)
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+
+    /// A plugin's header replaces the downloader's, rather than joining it.
+    ///
+    /// `jsonapi` sets `Accept: application/json` and a user configuring
+    /// `[downloaders.jsonapi.headers]` with `Accept =
+    /// "application/vnd.github+json"` means the second INSTEAD. Appending sent
+    /// both, the server answered with its default representation, and
+    /// `items_path` failed to find its array on every poll — with the override
+    /// visible in the config and doing nothing.
+    #[test]
+    fn a_plugin_header_replaces_the_default_rather_than_joining_it() {
+        let client = reqwest::Client::new();
+        let mut headers = std::collections::BTreeMap::new();
+        headers.insert(
+            "accept".to_string(),
+            "application/vnd.github+json".to_string(),
+        );
+
+        let req = HttpRequest {
+            accept: Some("application/json".into()),
+            headers,
+            ..Default::default()
+        };
+
+        let built = apply_headers(client.get("https://example.com/"), &req)
+            .expect("the headers are valid")
+            .build()
+            .expect("a request");
+
+        let sent: Vec<&str> = built
+            .headers()
+            .get_all(reqwest::header::ACCEPT)
+            .iter()
+            .map(|v| v.to_str().unwrap())
+            .collect();
+        assert_eq!(
+            sent,
+            vec!["application/vnd.github+json"],
+            "the plugin's Accept must be the only one on the wire"
+        );
+    }
+
+    #[test]
+    fn the_conditional_headers_still_go_out() {
+        let client = reqwest::Client::new();
+        let req = HttpRequest {
+            etag: Some("\"abc\"".into()),
+            last_modified: Some("Wed, 21 Oct 2015 07:28:00 GMT".into()),
+            ..Default::default()
+        };
+
+        let built = apply_headers(client.get("https://example.com/"), &req)
+            .unwrap()
+            .build()
+            .unwrap();
+
+        assert_eq!(
+            built
+                .headers()
+                .get(reqwest::header::IF_NONE_MATCH)
+                .and_then(|v| v.to_str().ok()),
+            Some("\"abc\""),
+            "an unchanged feed must still cost one 304 and no body"
+        );
+        assert!(built
+            .headers()
+            .contains_key(reqwest::header::IF_MODIFIED_SINCE));
+    }
 }

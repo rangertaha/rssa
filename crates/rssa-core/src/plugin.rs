@@ -217,9 +217,46 @@ impl HttpResponse {
         self.status == 304
     }
 
+    /// The body as text, decoded with the charset the server declared.
+    ///
+    /// Not `from_utf8_lossy`. A windows-1252 or Shift-JIS page — still ordinary
+    /// on older European and Japanese sites — has bytes that are not valid
+    /// UTF-8, and lossy decoding replaces each of them with U+FFFD. `Michèle`
+    /// became `Mich?le`, and that is what the scraper kept, `normalize`
+    /// cleaned, `fingerprint` hashed and every exporter delivered — permanently,
+    /// because `dedupe` recognises the corrupted item on the next poll and
+    /// never replaces it.
+    ///
+    /// The feed downloader is unaffected (feed-rs does its own XML encoding
+    /// detection on the raw bytes) but the HTML scraper and the `extract` stage
+    /// both read text, so the decoding belongs here, where they share it,
+    /// rather than in whichever of them someone remembers.
+    ///
+    /// An unknown or absent charset falls back to UTF-8, which is right for the
+    /// overwhelming majority and identical to the old behaviour.
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
-        String::from_utf8_lossy(&self.body)
+        let encoding = self
+            .content_type
+            .as_deref()
+            .and_then(charset_of)
+            .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
+            .unwrap_or(encoding_rs::UTF_8);
+
+        let (text, _, _) = encoding.decode(&self.body);
+        text
     }
+}
+
+/// The `charset=` parameter of a Content-Type, if it has one.
+fn charset_of(content_type: &str) -> Option<String> {
+    content_type.split(';').skip(1).find_map(|param| {
+        let (key, value) = param.split_once('=')?;
+        if !key.trim().eq_ignore_ascii_case("charset") {
+            return None;
+        }
+        let value = value.trim().trim_matches('"');
+        (!value.is_empty()).then(|| value.to_string())
+    })
 }
 
 /// What a downloader is pointed at.
@@ -458,4 +495,64 @@ pub trait Exporter: Send + Sync {
 pub trait ExporterFactory: Send + Sync + 'static {
     fn meta(&self) -> &'static PluginMeta;
     fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Exporter>>;
+}
+
+#[cfg(test)]
+mod text_decoding_tests {
+    use super::*;
+
+    fn response(body: Vec<u8>, content_type: Option<&str>) -> HttpResponse {
+        HttpResponse {
+            status: 200,
+            body,
+            etag: None,
+            last_modified: None,
+            content_type: content_type.map(str::to_string),
+            final_url: Url::parse("https://example.com/").unwrap(),
+        }
+    }
+
+    /// A page that says what it is encoded in is read that way.
+    ///
+    /// `Michèle` in windows-1252 is `Mich\xE8le`, which is not valid UTF-8.
+    /// Lossy decoding turned the byte into U+FFFD, and the mojibake was what
+    /// the scraper kept, `normalize` cleaned, `fingerprint` hashed and every
+    /// exporter delivered — permanently, since `dedupe` recognises the
+    /// corrupted item on the next poll.
+    #[test]
+    fn a_declared_charset_is_honoured() {
+        let mut body = b"Mich".to_vec();
+        body.push(0xE8);
+        body.extend_from_slice(b"le");
+
+        let latin = response(body.clone(), Some("text/html; charset=windows-1252"));
+        assert_eq!(latin.text(), "Michèle");
+
+        // And the same bytes with nothing declared still decode as UTF-8,
+        // lossily, exactly as before.
+        let unknown = response(body, Some("text/html"));
+        assert!(unknown.text().contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn a_quoted_or_odd_charset_parameter_is_still_read() {
+        let body = vec![0xE8];
+        for header in [
+            "text/html;charset=windows-1252",
+            "text/html; charset=\"windows-1252\"",
+            "text/html; Charset=WINDOWS-1252",
+            "text/html; boundary=x; charset=windows-1252",
+        ] {
+            assert_eq!(
+                response(body.clone(), Some(header)).text(),
+                "è",
+                "failed for {header:?}"
+            );
+        }
+
+        // Nonsense falls back to UTF-8 rather than failing.
+        assert!(response(body, Some("text/html; charset=nonsense"))
+            .text()
+            .contains('\u{FFFD}'));
+    }
 }

@@ -55,6 +55,34 @@ impl JsonlExporter {
     }
 }
 
+/// Write a batch out and make sure it actually went.
+///
+/// **Both destinations go through here.** Flushing before reporting is the
+/// whole contract: `tokio::fs::File` and `tokio::io::stdout()` both buffer, so
+/// `write_all` copies into a buffer, returns `Ok`, and stashes any error for
+/// the NEXT write. A full disk let one batch report every item written when
+/// nothing had reached the file, with the `ENOSPC` arriving attached to the
+/// following batch — blaming the wrong run, or if there was no following
+/// batch, appearing only as a warning at shutdown.
+///
+/// It is one function because the two branches were two copies and only one of
+/// them was fixed: the stdout branch kept `flush().await.ok()`, so
+/// `rssa server | head` reported every item exported after the reader had gone
+/// and logged nothing at all.
+async fn write_out<W>(writer: &mut W, payload: &str, what: &str) -> Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    writer
+        .write_all(payload.as_bytes())
+        .await
+        .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("{what}: {e}")))?;
+    writer
+        .flush()
+        .await
+        .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("{what}: {e}")))
+}
+
 #[async_trait]
 impl Exporter for JsonlExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
@@ -69,12 +97,7 @@ impl Exporter for JsonlExporter {
         }
 
         if self.options.path.is_empty() {
-            let mut stdout = tokio::io::stdout();
-            stdout
-                .write_all(payload.as_bytes())
-                .await
-                .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("writing to stdout: {e}")))?;
-            stdout.flush().await.ok();
+            write_out(&mut tokio::io::stdout(), &payload, "writing to stdout").await?;
         } else {
             let mut guard = self.file.lock().await;
             if guard.is_none() {
@@ -93,22 +116,7 @@ impl Exporter for JsonlExporter {
                 *guard = Some(file);
             }
             let file = guard.as_mut().expect("just opened");
-            file.write_all(payload.as_bytes())
-                .await
-                .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("writing items: {e}")))?;
-
-            // Flushed before the batch is reported as exported.
-            //
-            // `tokio::fs::File` buffers: `write_all` copies into its own buffer
-            // and returns `Ok` immediately, stashing any error to be surfaced
-            // on the NEXT write. So a full disk let one batch report every item
-            // written when nothing had reached the file, and the `ENOSPC`
-            // arrived attached to the following batch — blaming the wrong run,
-            // and if there was no following batch, appearing only as a warning
-            // during shutdown. `flush` is what turns "queued" into "written".
-            file.flush()
-                .await
-                .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("writing items: {e}")))?;
+            write_out(file, &payload, "writing items").await?;
         }
 
         Ok(ExportReport::exported(batch.items.len()))
@@ -140,5 +148,52 @@ impl ExporterFactory for JsonlFactory {
 
     fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Exporter>> {
         Ok(std::sync::Arc::new(JsonlExporter::new(cfg.get()?)))
+    }
+}
+
+#[cfg(test)]
+mod write_tests {
+    use super::*;
+    use std::pin::Pin;
+    use std::task::{Context, Poll};
+
+    /// A writer that takes the bytes and fails when asked to make them real —
+    /// a closed pipe, or a full disk.
+    struct FailsOnFlush;
+
+    impl tokio::io::AsyncWrite for FailsOnFlush {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(buf.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    /// A write that never reached its destination is not an export.
+    ///
+    /// `write_all` on a buffered writer returns `Ok` having copied into a
+    /// buffer. Reporting the batch on the strength of that told the engine
+    /// items had been delivered that had not — and on the stdout path the
+    /// flush error was discarded outright, so `rssa server | head` reported
+    /// every item exported after the reader had gone, and logged nothing.
+    #[tokio::test]
+    async fn a_failed_flush_is_reported_rather_than_swallowed() {
+        let err = write_out(&mut FailsOnFlush, "{}\n", "writing to stdout")
+            .await
+            .expect_err("a write that did not land must be an error");
+        assert!(
+            err.to_string().contains("writing to stdout"),
+            "and it must say which destination: {err}"
+        );
     }
 }
