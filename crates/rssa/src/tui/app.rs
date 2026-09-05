@@ -6,8 +6,8 @@
 
 use rssa_client::{Client, Feed, ItemQuery, PluginInfo};
 use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{Item, SourceStatus, Topic};
-use std::collections::VecDeque;
+use rssa_core::model::{Domain, Item, SourceStatus, Topic};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 /// The panes, cycled with Tab.
@@ -135,6 +135,9 @@ pub struct App {
 
     pub feeds: Vec<Feed>,
     pub items: Vec<Item>,
+    /// The domain records feeds hang off. Held so the Domains view can group by
+    /// the real `Feed.domain -> Domain.id` relation instead of guessing from URLs.
+    pub domains: Vec<Domain>,
     pub topics: Vec<Topic>,
     pub plugins: Vec<PluginInfo>,
     pub metrics: Metrics,
@@ -164,6 +167,7 @@ impl App {
             filter: String::new(),
             feeds: Vec::new(),
             items: Vec::new(),
+            domains: Vec::new(),
             topics: Vec::new(),
             plugins: Vec::new(),
             metrics: Metrics::default(),
@@ -202,6 +206,9 @@ impl App {
         };
         if let Ok(items) = self.client.items(&query).await {
             self.items = items;
+        }
+        if let Ok(domains) = self.client.domains().await {
+            self.domains = domains;
         }
         if let Ok(topics) = self.client.topics().await {
             self.topics = topics;
@@ -381,6 +388,58 @@ impl App {
         feeds
     }
 
+    /// The visible feeds re-ordered as a forest, each row paired with its depth.
+    ///
+    /// A discovered feed records the feed it was found under, so the flat list
+    /// hides the `DOMAIN -> URI -> URI` chain the scan actually walked. Roots
+    /// come first in the ordinary sort order and each is followed immediately by
+    /// its descendants, depth-first, so a subtree reads as one block.
+    ///
+    /// Two things it must survive, because both reach the TUI from the store:
+    /// a feed whose parent is not in the visible set — filtered out, or deleted
+    /// out from under it — still renders, as a root, rather than vanishing; and
+    /// a corrupted parent chain that loops back on itself terminates instead of
+    /// recursing forever. Every visible feed appears exactly once, which is what
+    /// lets `row_count` and `selected_feed` stay in step with what is drawn.
+    pub fn visible_feeds_tree(&self) -> Vec<(usize, &Feed)> {
+        let feeds = self.visible_feeds();
+
+        let present: HashSet<&str> = feeds.iter().map(|f| f.id.as_str()).collect();
+        let mut children: HashMap<&str, Vec<&Feed>> = HashMap::new();
+        for &feed in &feeds {
+            if let Some(parent) = feed.parent.as_deref() {
+                if present.contains(parent) {
+                    children.entry(parent).or_default().push(feed);
+                }
+            }
+        }
+
+        let mut out: Vec<(usize, &Feed)> = Vec::with_capacity(feeds.len());
+        let mut seen: HashSet<&str> = HashSet::new();
+
+        for &feed in &feeds {
+            let is_root = feed
+                .parent
+                .as_deref()
+                .is_none_or(|parent| !present.contains(parent));
+            if is_root {
+                push_subtree(&mut out, &mut seen, &children, feed);
+            }
+        }
+
+        // Anything still unvisited sits in a parent cycle, so no root could ever
+        // reach it. Promote each to a root in sort order: the nesting it shows is
+        // arbitrary, but a corrupt link must not make a feed disappear from the
+        // one view the operator uses to find and delete it.
+        for &feed in &feeds {
+            if !seen.contains(feed.id.as_str()) {
+                push_subtree(&mut out, &mut seen, &children, feed);
+            }
+        }
+
+        out
+    }
+
     pub fn visible_items(&self) -> Vec<&Item> {
         let needle = self.filter.to_lowercase();
         self.items
@@ -393,17 +452,54 @@ impl App {
             .collect()
     }
 
+    /// The Domains view's rows: each host with the feeds that belong to it.
+    ///
+    /// The join is on the domain record id a feed carries, never on its URL
+    /// text. Matching hosts by substring looked equivalent and is not: a feed on
+    /// `notexample.com` contains the string `example.com`, so it was counted
+    /// under both hosts and every FEEDS and ITEMS figure on the row was inflated.
+    ///
+    /// Sorted by host so the row order is stable between frames, which is what
+    /// keeps the cursor pointing at the row it pointed at last frame.
+    pub fn domain_groups(&self) -> Vec<(String, Vec<&Feed>)> {
+        let mut groups: Vec<(String, Vec<&Feed>)> = self
+            .domains
+            .iter()
+            .map(|d| {
+                let feeds = self
+                    .feeds
+                    .iter()
+                    .filter(|f| f.domain == d.id.as_str())
+                    .collect();
+                (d.host.clone(), feeds)
+            })
+            .collect();
+        groups.sort_by(|a, b| a.0.cmp(&b.0));
+
+        // A feed whose domain record is missing would otherwise be silently
+        // dropped, and its items with it, leaving totals that do not add up and
+        // no clue why. Collect them into one labelled row instead — the label
+        // says the state is unexpected rather than pretending it is a host.
+        let orphans: Vec<&Feed> = self
+            .feeds
+            .iter()
+            .filter(|f| !self.domains.iter().any(|d| d.id.as_str() == f.domain))
+            .collect();
+        if !orphans.is_empty() {
+            groups.push(("(no domain record)".to_string(), orphans));
+        }
+
+        groups
+    }
+
     /// How many rows the active view has.
     pub fn row_count(&self) -> usize {
         match self.view {
+            // Tree mode reorders the feed rows but never adds or drops one, so
+            // either ordering gives the same count.
             View::Feeds => self.visible_feeds().len(),
             View::Items => self.visible_items().len(),
-            View::Domains => {
-                let mut domains: Vec<&String> = self.feeds.iter().map(|f| &f.domain).collect();
-                domains.sort();
-                domains.dedup();
-                domains.len()
-            }
+            View::Domains => self.domain_groups().len(),
             View::Plugins => self.plugins.len(),
             View::Log => self.log.len(),
         }
@@ -449,16 +545,56 @@ impl App {
         }
     }
 
+    /// The feed under the cursor.
+    ///
+    /// Read through whichever ordering is on screen: tree mode moves rows around
+    /// and the cursor is an index into what was drawn, so consulting the flat
+    /// list here would hand F7/F8/delete a different feed than the highlighted
+    /// row names.
     pub fn selected_feed(&self) -> Option<Feed> {
-        self.visible_feeds()
-            .get(self.selected)
-            .map(|f| (*f).clone())
+        if self.tree {
+            self.visible_feeds_tree()
+                .get(self.selected)
+                .map(|(_, f)| (*f).clone())
+        } else {
+            self.visible_feeds()
+                .get(self.selected)
+                .map(|f| (*f).clone())
+        }
     }
 
     pub fn selected_item(&self) -> Option<Item> {
         self.visible_items()
             .get(self.selected)
             .map(|i| (*i).clone())
+    }
+}
+
+/// Append one feed and everything below it, depth-first, to `out`.
+///
+/// Iterative rather than recursive because the depth of the chain is data from
+/// the store, not something this code controls. `seen` does double duty: it
+/// records what has been emitted, and it is what stops a parent chain that loops
+/// back on itself — a feed already emitted is never expanded a second time.
+fn push_subtree<'a>(
+    out: &mut Vec<(usize, &'a Feed)>,
+    seen: &mut HashSet<&'a str>,
+    children: &HashMap<&'a str, Vec<&'a Feed>>,
+    root: &'a Feed,
+) {
+    let mut stack = vec![(0usize, root)];
+    while let Some((depth, feed)) = stack.pop() {
+        if !seen.insert(feed.id.as_str()) {
+            continue;
+        }
+        out.push((depth, feed));
+        if let Some(kids) = children.get(feed.id.as_str()) {
+            // Reversed on the way in so the stack pops siblings back out in the
+            // table's sort order.
+            for kid in kids.iter().rev() {
+                stack.push((depth + 1, kid));
+            }
+        }
     }
 }
 
@@ -503,6 +639,33 @@ mod tests {
             backoff_until: None,
             item_count: items,
         }
+    }
+
+    /// A feed pinned to a particular domain record and parent.
+    fn child(id: &str, url: &str, domain: &str, parent: Option<&str>) -> Feed {
+        let mut f = feed(id, url, 0, SourceStatus::Ok);
+        f.domain = domain.into();
+        f.parent = parent.map(str::to_string);
+        f
+    }
+
+    fn domain(id: &str, host: &str) -> Domain {
+        Domain {
+            id: id.into(),
+            host: host.into(),
+            title: None,
+            enabled: true,
+            tags: Vec::new(),
+            created_at: chrono::Utc::now(),
+        }
+    }
+
+    /// The tree as `(depth, id)` pairs, which is all the ordering tests care about.
+    fn tree_shape(app: &App) -> Vec<(usize, &str)> {
+        app.visible_feeds_tree()
+            .into_iter()
+            .map(|(depth, f)| (depth, f.id.as_str()))
+            .collect()
     }
 
     fn app() -> App {
@@ -623,6 +786,139 @@ mod tests {
             "example.com/feed"
         );
         assert_eq!(short_url("http://example.com/feed"), "example.com/feed");
+    }
+
+    #[test]
+    fn a_domain_counts_only_the_feeds_that_are_actually_its_own() {
+        // `notexample.com` contains `example.com`, which is exactly the pair a
+        // substring match gets wrong: it folded both feeds into the first row.
+        let mut app = app();
+        app.feeds = vec![
+            child("f1", "https://example.com/rss", "d-example", None),
+            child("f2", "https://notexample.com/rss", "d-not", None),
+            child("f3", "https://example.com/news", "d-example", None),
+        ];
+        app.feeds[0].item_count = 3;
+        app.feeds[1].item_count = 7;
+        app.feeds[2].item_count = 5;
+        app.domains = vec![
+            domain("d-example", "example.com"),
+            domain("d-not", "notexample.com"),
+        ];
+
+        let groups = app.domain_groups();
+        let hosts: Vec<&str> = groups.iter().map(|(h, _)| h.as_str()).collect();
+        assert_eq!(hosts, vec!["example.com", "notexample.com"]);
+
+        assert_eq!(groups[0].1.len(), 2, "example.com owns f1 and f3, not f2");
+        let items: u64 = groups[0].1.iter().map(|f| f.item_count).sum();
+        assert_eq!(items, 8, "notexample.com's items leaked into the total");
+
+        assert_eq!(groups[1].1.len(), 1);
+        assert_eq!(groups[1].1[0].id, "f2");
+        let expected = groups.len();
+
+        app.view = View::Domains;
+        assert_eq!(
+            app.row_count(),
+            expected,
+            "the cursor would index rows that are not drawn"
+        );
+    }
+
+    #[test]
+    fn a_feed_with_no_matching_domain_record_is_still_accounted_for() {
+        let mut app = app();
+        app.feeds = vec![
+            child("f1", "https://example.com/rss", "d-example", None),
+            child("f2", "https://orphan.test/rss", "d-vanished", None),
+        ];
+        app.domains = vec![domain("d-example", "example.com")];
+
+        let groups = app.domain_groups();
+        let last = groups.last().unwrap();
+        assert_eq!(last.0, "(no domain record)");
+        assert_eq!(last.1.len(), 1);
+        assert_eq!(last.1[0].id, "f2", "a feed must not silently drop out");
+    }
+
+    #[test]
+    fn the_tree_gives_every_generation_its_own_depth() {
+        let mut app = app();
+        app.feeds = vec![
+            child("f1", "https://example.com/root.xml", "d1", None),
+            child("f2", "https://example.com/child.xml", "d1", Some("f1")),
+            child("f3", "https://example.com/grand.xml", "d1", Some("f2")),
+        ];
+
+        assert_eq!(
+            tree_shape(&app),
+            vec![(0, "f1"), (1, "f2"), (2, "f3")],
+            "a grandchild must sit one step deeper than its parent"
+        );
+    }
+
+    #[test]
+    fn a_looping_parent_chain_terminates_and_keeps_every_row() {
+        let mut app = app();
+        app.feeds = vec![
+            child("a", "https://example.com/a", "d1", Some("b")),
+            child("b", "https://example.com/b", "d1", Some("a")),
+            child("c", "https://example.com/c", "d1", None),
+        ];
+
+        let tree = app.visible_feeds_tree();
+        assert_eq!(
+            tree.len(),
+            3,
+            "a corrupt link must not swallow the rows caught in it"
+        );
+        let mut ids: Vec<&str> = tree.iter().map(|(_, f)| f.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, vec!["a", "b", "c"], "each feed appears exactly once");
+    }
+
+    #[test]
+    fn an_orphan_renders_as_a_root_instead_of_disappearing() {
+        let mut app = app();
+        app.feeds = vec![child(
+            "f1",
+            "https://example.com/child.xml",
+            "d1",
+            Some("deleted-parent"),
+        )];
+
+        assert_eq!(
+            tree_shape(&app),
+            vec![(0, "f1")],
+            "a parent that is gone or filtered out must not take the child with it"
+        );
+    }
+
+    #[test]
+    fn the_cursor_in_tree_mode_picks_the_feed_the_highlighted_row_shows() {
+        let mut app = app();
+        app.feeds = vec![
+            child("f1", "https://example.com/a", "d1", None),
+            child("f2", "https://example.com/z", "d1", Some("f1")),
+            child("f3", "https://example.com/m", "d1", None),
+        ];
+        app.selected = 1;
+
+        // Sorted flat the middle row is f3; nested it is f1's child, f2. The
+        // cursor has to follow whichever ordering is on screen.
+        assert_eq!(app.visible_feeds()[1].id, "f3");
+        assert_eq!(app.selected_feed().unwrap().id, "f3", "flat mode");
+
+        app.tree = true;
+        assert_eq!(tree_shape(&app), vec![(0, "f1"), (1, "f2"), (0, "f3")]);
+        assert_eq!(app.selected_feed().unwrap().id, "f2", "tree mode");
+
+        assert_eq!(
+            app.row_count(),
+            app.visible_feeds_tree().len(),
+            "tree mode reorders rows but must never add or lose one"
+        );
     }
 
     #[test]
