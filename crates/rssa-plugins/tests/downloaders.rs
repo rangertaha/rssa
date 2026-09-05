@@ -27,7 +27,7 @@ fn source(url: &str) -> Source {
         schedules: vec![],
         config: Default::default(),
         enabled: true,
-        status: SourceStatus::Ok,
+        stored_status: SourceStatus::Ok,
         etag: None,
         last_modified: None,
         last_run: None,

@@ -31,6 +31,22 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// and finished the job.
 const CORPUS_JOB_TIMEOUT: Duration = Duration::from_secs(3600);
 
+/// How long the event stream may take to connect.
+///
+/// Short, because the TUI reconnects on a timer and a slow connect is
+/// indistinguishable from a dead one at this scale.
+const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long the event stream may go without a byte before it is considered
+/// dead.
+///
+/// The server sends a keep-alive comment every 15 seconds, so silence for four
+/// times that means the peer is gone or something in between is buffering the
+/// response. Ending the stream is what lets the TUI notice and reconnect; the
+/// alternative is a connection that is alive at TCP level, silent for ever, and
+/// indistinguishable from a quiet engine.
+const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(60);
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// The daemon is not running, or is not reachable at this address.
@@ -68,6 +84,9 @@ impl ClientError {
 }
 
 pub type Result<T> = std::result::Result<T, ClientError>;
+
+/// The live event stream, boxed so it can be stored and reconnected.
+pub type EventStream = std::pin::Pin<Box<dyn Stream<Item = Event> + Send>>;
 
 /// A feed as the API presents it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -188,6 +207,15 @@ impl Client {
             .build()
             .map_err(|e| ClientError::Other(format!("building the HTTP client: {e}")))?;
         let stream_http = reqwest::Client::builder()
+            // No TOTAL timeout — the stream is meant to stay open — but every
+            // other bound still applies. reqwest defaults both of these to
+            // `None`, so a client built bare has no deadline of any kind:
+            // connecting to a host that drops SYNs would block for the
+            // kernel's whole retry budget, and a peer that is alive but silent
+            // would leave the stream pending for ever, which is the silent
+            // death this client exists to avoid.
+            .connect_timeout(STREAM_CONNECT_TIMEOUT)
+            .read_timeout(STREAM_READ_TIMEOUT)
             .build()
             .map_err(|e| ClientError::Other(format!("building the stream client: {e}")))?;
 
@@ -445,7 +473,12 @@ impl Client {
     }
 
     /// Subscribe to the live event stream. This is what drives the TUI.
-    pub async fn events(&self) -> Result<impl Stream<Item = Event> + Unpin> {
+    ///
+    /// Boxed rather than `impl Stream` so the caller can hold it in a struct
+    /// field and reconnect on a background task — which the TUI has to do,
+    /// because opening this inline in its event loop froze the terminal for the
+    /// whole connect timeout.
+    pub async fn events(&self) -> Result<EventStream> {
         use futures::StreamExt;
 
         // `stream_http`, which has no total timeout — see the field. A 24-hour

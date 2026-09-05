@@ -94,7 +94,23 @@ pub struct Source {
     #[serde(default)]
     pub config: BTreeMap<String, toml::Value>,
     pub enabled: bool,
-    pub status: SourceStatus,
+    /// The column as stored. **Read [`Source::status`] instead**, unless you are
+    /// the code that writes this row.
+    ///
+    /// The name is deliberately awkward. Runnability has always depended on two
+    /// fields, `enabled` and this one, and every renderer that read only this
+    /// one was wrong: a disabled feed kept whatever it had — `ok`, or `error`
+    /// from before it was switched off — and was displayed and counted as
+    /// though it were still being fetched. Three renderers were fixed by
+    /// hand and a fourth, the `/stats` failure counters, was found still
+    /// reading the raw column a day later.
+    ///
+    /// So the field is renamed rather than merely documented: every reader is
+    /// now a compile error until it goes through the accessor, which is the
+    /// only way this codebase has of enumerating the population a fix has to
+    /// cover.
+    #[serde(rename = "status")]
+    pub stored_status: SourceStatus,
     /// HTTP validators, so an unchanged feed costs one 304.
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -131,9 +147,17 @@ pub fn display_status(enabled: bool, status: SourceStatus) -> SourceStatus {
 }
 
 impl Source {
+    /// What this source's state actually is, and what every reader wants.
+    ///
+    /// `enabled` and [`stored_status`](Self::stored_status) together; see that
+    /// field for why reading it directly is a mistake with a history.
+    pub fn status(&self) -> SourceStatus {
+        display_status(self.enabled, self.stored_status)
+    }
+
     /// Whether the scheduler should consider this source right now.
     pub fn is_runnable(&self, now: DateTime<Utc>) -> bool {
-        display_status(self.enabled, self.status) != SourceStatus::Disabled
+        self.status() != SourceStatus::Disabled
             && self.backoff_until.is_none_or(|until| now >= until)
     }
 }

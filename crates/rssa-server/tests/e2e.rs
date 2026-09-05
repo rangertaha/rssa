@@ -1444,3 +1444,56 @@ async fn a_feed_added_to_a_disabled_domain_starts_disabled() {
          this site off"
     );
 }
+
+#[tokio::test]
+async fn disabling_a_failing_feed_clears_it_from_the_failure_counters() {
+    // The operator's remedy for a broken feed is to switch it off. That used to
+    // leave the dashboard permanently red: `sources_failing` and `error_rate`
+    // read the stored column, which for a disabled feed keeps whatever it had
+    // — and since a disabled feed is never fetched again, nothing can ever
+    // clear it. The feed's own row said OFF while the meter above it said one
+    // source failing, for ever.
+    let h = harness::Harness::start().await;
+
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/broken"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["feed".into()],
+            fetch_now: true,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+    eventually("the feed to fail", || async {
+        h.client
+            .stats()
+            .await
+            .is_ok_and(|m| m.sources_failing + m.sources_backoff > 0)
+    })
+    .await;
+
+    h.client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let stats = h.client.stats().await.unwrap();
+    assert_eq!(
+        stats.sources_failing + stats.sources_backoff,
+        0,
+        "a feed that has been switched off is not failing; it is off"
+    );
+    assert_eq!(
+        stats.error_rate, 0.0,
+        "and it must not hold the error rate up for ever"
+    );
+}

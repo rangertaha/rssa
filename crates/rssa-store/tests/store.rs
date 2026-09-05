@@ -79,7 +79,7 @@ async fn a_source_round_trips_with_its_schedules_and_downloaders() {
 
     assert_eq!(source.schedules, vec!["@hourly"]);
     assert_eq!(source.downloaders, vec!["feed"]);
-    assert_eq!(source.status, SourceStatus::New);
+    assert_eq!(source.status(), SourceStatus::New);
     assert!(source.enabled);
 
     let fetched = store
@@ -443,7 +443,7 @@ async fn success_clears_backoff_and_failure_records_it() {
         .unwrap();
 
     let after_failure = store.sources().get(&source.id).await.unwrap().unwrap();
-    assert_eq!(after_failure.status, SourceStatus::Backoff);
+    assert_eq!(after_failure.status(), SourceStatus::Backoff);
     assert_eq!(
         after_failure.last_error.as_deref(),
         Some("connection refused")
@@ -472,7 +472,7 @@ async fn success_clears_backoff_and_failure_records_it() {
         .unwrap();
 
     let after_success = store.sources().get(&source.id).await.unwrap().unwrap();
-    assert_eq!(after_success.status, SourceStatus::Ok);
+    assert_eq!(after_success.status(), SourceStatus::Ok);
     assert_eq!(after_success.failure_count, 0);
     assert!(
         after_success.backoff_until.is_none(),

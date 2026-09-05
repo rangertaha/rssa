@@ -305,7 +305,7 @@ mod tests {
             schedules: vec!["@hourly".into()],
             config: Default::default(),
             enabled: true,
-            status: SourceStatus::Ok,
+            stored_status: SourceStatus::Ok,
             etag: None,
             last_modified: None,
             last_run: None,

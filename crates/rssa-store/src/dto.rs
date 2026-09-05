@@ -114,7 +114,7 @@ impl TryFrom<SourceRow> for Source {
             schedules: r.schedules,
             config: value_to_config_map(r.config),
             enabled: r.enabled,
-            status: parse_status(&r.status),
+            stored_status: parse_status(&r.status),
             etag: r.etag,
             last_modified: r.last_modified,
             last_run: from_opt_dt(r.last_run),

@@ -26,6 +26,14 @@ use std::time::Duration;
 
 /// Redraw rate. Fast enough for the meters to feel live, slow enough not to
 /// spin a core doing it.
+/// How often a lost event stream is retried.
+///
+/// Not every frame: a daemon that is down, or a token the server rejects,
+/// would otherwise cost ten requests a second for as long as the TUI is open —
+/// and each failed reconnect that is followed by an immediate stream end
+/// triggers a full six-call `refresh()` as well.
+const RECONNECT_INTERVAL: Duration = Duration::from_secs(3);
+
 const FRAME: Duration = Duration::from_millis(100);
 
 pub async fn run(client: Client) -> Result<()> {
@@ -86,6 +94,21 @@ async fn event_loop(terminal: &mut Terminal, client: Client) -> Result<()> {
         }
     };
 
+    // A reconnect in flight, on its own task.
+    //
+    // Never inline in a `select!` arm. `events()` opens a connection, and an
+    // arm's body must return before the loop can poll again — so calling it
+    // from the arm that draws and reads keys froze the terminal for the whole
+    // connect attempt. Against a host that drops SYNs that is the kernel's
+    // entire retry budget, around two minutes, during which the TUI paints
+    // nothing and `q` does not work, because in raw mode `q` is a key event
+    // this loop has to read rather than a signal.
+    let mut reconnecting: Option<
+        tokio::task::JoinHandle<rssa_client::Result<rssa_client::EventStream>>,
+    > = None;
+    let mut next_attempt = tokio::time::Instant::now();
+    let mut last_failure: Option<String> = None;
+
     loop {
         tokio::select! {
             biased;
@@ -125,16 +148,51 @@ async fn event_loop(terminal: &mut Terminal, client: Client) -> Result<()> {
                 }
             }
 
-            _ = ticker.tick() => {
-                // Reopen a stream that has gone. On the frame timer rather than
-                // in a tight loop, so a daemon that is down is retried a few
-                // times a second at most and the TUI stays usable meanwhile.
-                if events.is_none() {
-                    if let Ok(stream) = client.events().await {
+            // A reconnect finishing. Only armed while one is in flight.
+            Some(joined) = async {
+                match reconnecting.as_mut() {
+                    Some(handle) => Some(handle.await),
+                    None => std::future::pending().await,
+                }
+            } => {
+                reconnecting = None;
+                match joined {
+                    Ok(Ok(stream)) => {
                         events = Some(stream);
+                        last_failure = None;
                         app.log(LogLevel::Info, "live updates resumed".into());
                         app.refresh().await;
                     }
+                    Ok(Err(e)) => {
+                        // Said once per distinct reason, not once per attempt:
+                        // a wrong token would otherwise fill the log with the
+                        // same line several times a second.
+                        let reason = e.to_string();
+                        if last_failure.as_deref() != Some(reason.as_str()) {
+                            app.log(
+                                LogLevel::Warn,
+                                format!("live updates unavailable: {reason}"),
+                            );
+                            last_failure = Some(reason);
+                        }
+                    }
+                    Err(_) => {} // the task was cancelled; nothing to say
+                }
+                next_attempt = tokio::time::Instant::now() + RECONNECT_INTERVAL;
+            }
+
+            _ = ticker.tick() => {
+                // Start a reconnect if one is due. Spawned, so the draw below
+                // happens on this frame whatever the network is doing, and
+                // spaced by `RECONNECT_INTERVAL` so a daemon that is down or a
+                // token that is wrong costs one request every few seconds
+                // rather than one per frame.
+                if events.is_none()
+                    && reconnecting.is_none()
+                    && tokio::time::Instant::now() >= next_attempt
+                {
+                    let client = client.clone();
+                    reconnecting = Some(tokio::spawn(async move { client.events().await }));
                 }
 
                 terminal.draw(|frame| draw::render(frame, &mut app))?;

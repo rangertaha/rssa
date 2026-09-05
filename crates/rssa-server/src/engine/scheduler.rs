@@ -537,7 +537,7 @@ mod tests {
             schedules: schedules.iter().map(|s| s.to_string()).collect(),
             config: Default::default(),
             enabled: true,
-            status: SourceStatus::Ok,
+            stored_status: SourceStatus::Ok,
             etag: None,
             last_modified: None,
             last_run: None,
@@ -620,7 +620,7 @@ mod tests {
         let mut p = planner();
         let mut s = source("s1", &["@hourly"]);
         s.backoff_until = Some(at("2026-09-04T18:00:00Z"));
-        s.status = SourceStatus::Backoff;
+        s.stored_status = SourceStatus::Backoff;
         p.upsert(&s, at("2026-09-04T10:00:00Z"));
 
         assert_eq!(p.take_due(at("2026-09-04T11:00:00Z")).len(), 1);

@@ -275,13 +275,18 @@ impl Engine {
             items_per_min: recent as f64 / 5.0,
             error_rate: error_rate(&sources),
             sources_total: sources.len() as u64,
+            // `status()`, not the stored column. A feed that failed and was
+            // then switched off keeps `error` in the database for ever — it is
+            // never fetched again, so nothing can clear it — and used to be
+            // counted as failing on the meters and in the error rate
+            // permanently, while `GET /api/v1/feeds` reported it disabled.
             sources_failing: sources
                 .iter()
-                .filter(|s| s.status == rssa_core::model::SourceStatus::Error)
+                .filter(|s| s.status() == rssa_core::model::SourceStatus::Error)
                 .count() as u64,
             sources_backoff: sources
                 .iter()
-                .filter(|s| s.status == rssa_core::model::SourceStatus::Backoff)
+                .filter(|s| s.status() == rssa_core::model::SourceStatus::Backoff)
                 .count() as u64,
             items_total,
             uptime_secs: self.uptime().as_secs(),
@@ -296,7 +301,7 @@ fn error_rate(sources: &[rssa_core::model::Source]) -> f64 {
     }
     let bad = sources
         .iter()
-        .filter(|s| matches!(s.status, SourceStatus::Error | SourceStatus::Backoff))
+        .filter(|s| matches!(s.status(), SourceStatus::Error | SourceStatus::Backoff))
         .count();
     bad as f64 / sources.len() as f64
 }

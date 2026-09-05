@@ -4,7 +4,7 @@ use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use rssa_core::bus::SchedulerCmd;
-use rssa_core::model::{display_status, Source, SourceId, SourceStatus};
+use rssa_core::model::{Source, SourceId, SourceStatus};
 use rssa_core::schedule::Schedule;
 use rssa_store::repo::{DomainKey, SourceUpdate};
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,8 @@ pub struct FeedView {
 
 impl From<Source> for FeedView {
     fn from(s: Source) -> Self {
+        // Taken before the struct is picked apart, since it reads two fields.
+        let status = s.status();
         FeedView {
             id: s.id.0,
             url: s.url.to_string(),
@@ -49,8 +51,9 @@ impl From<Source> for FeedView {
             // `rssa feed list --status disabled` returned an empty list for
             // ever, and `--status ok` returned feeds that will never be
             // fetched. The CLI and TUI apply the same rule, which made this the
-            // one renderer of three that still disagreed.
-            status: display_status(s.enabled, s.status),
+            // one renderer of three that still disagreed. `Source::status()`
+            // is now the only way to ask, so a fourth cannot appear.
+            status,
             last_run: s.last_run,
             next_run: s.next_run,
             last_error: s.last_error,
@@ -101,7 +104,7 @@ pub async fn list(
             query.status.as_deref().is_none_or(|want| {
                 // The same rule the response body uses, or `?status=` would
                 // filter on one answer and display another.
-                status_name(display_status(s.enabled, s.status)).eq_ignore_ascii_case(want)
+                status_name(s.status()).eq_ignore_ascii_case(want)
             })
         })
         .filter(|s| {
