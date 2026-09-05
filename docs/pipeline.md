@@ -147,8 +147,17 @@ XPath expression or the pattern. A regex takes its first capturing group, or
 the whole match when the pattern has none.
 
 Rules **nest**. A rule with children assigns nothing itself: it narrows the
-document, and its children are asked of what it matched. That is what the blank
-field column above means. Nesting is not decoration — `h1` on its own finds the
+document, and its children are asked of what it matched. That is what the `·`
+in the field column above means — a rule that both named a field and had
+children would be stored looking as though the field were in force and never
+write it, so the server refuses that shape outright.
+
+Narrow with a **CSS selector or a regex**. Both hand their children markup: a
+CSS match keeps its inner HTML, and a regex match is a slice of the document as
+it was written. XPath cannot narrow — it yields a node's *string value*, which
+is its text with every tag removed, so its children would be given prose with
+no elements left to match. The server refuses an XPath rule with children for
+that reason; use XPath for the value itself, at the leaf. Nesting is not decoration — `h1` on its own finds the
 site name in the page's nav, and selecting the article first turns each child
 rule into a local question that stays right when the page around it changes.
 

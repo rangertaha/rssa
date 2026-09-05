@@ -321,5 +321,18 @@ fn read_rules(path: &std::path::Path) -> Result<Vec<rssa_core::model::ExtractRul
         std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
     let file: RulesFile =
         toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+
+    // A file with no rules in it parses perfectly and would replace the whole
+    // set with nothing — the same destruction `--clear` asks for by name,
+    // reached by a truncated edit or a mistyped table header, with the same
+    // output afterwards. Deleting a rule set is a thing to say on purpose.
+    if file.rules.is_empty() {
+        anyhow::bail!(
+            "{} defines no rules. Rules are written as `[[rules]]` tables; \
+             if you meant to remove the feed's rules, say `--clear`.",
+            path.display()
+        );
+    }
+
     Ok(file.rules)
 }
