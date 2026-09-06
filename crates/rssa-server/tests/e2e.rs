@@ -665,7 +665,16 @@ async fn stats_reflect_what_the_engine_has_done() {
 
 #[tokio::test]
 async fn a_permanently_broken_feed_backs_off_further_than_a_transient_one() {
-    let h = Harness::start().await;
+    // `jsonapi` is off in the shipped defaults, so this test has to switch it
+    // on. It did not have to before, because a disabled downloader ran anyway
+    // — with its options silently dropped — which is the defect this fixture
+    // was quietly relying on.
+    let h = Harness::with_config(|config| {
+        if let Some(section) = config.downloaders.get_mut("jsonapi") {
+            section.enabled = true;
+        }
+    })
+    .await;
 
     // Not a feed and never will be: a permanent failure.
     let permanent = h
@@ -1995,4 +2004,66 @@ async fn creating_a_feed_is_announced_on_the_event_stream() {
     .expect("an event must arrive");
 
     assert!(announced, "the new feed must be announced");
+}
+
+/// A downloader the configuration switched off does not run, and cannot be
+/// attached to a feed.
+///
+/// `enabled = false` used to mean only "drop this plugin's options": the engine
+/// built its downloader-config map from the enabled sections, and a name
+/// missing from that map fell through to an empty config. So `jsonapi` — off in
+/// the shipped defaults, with its documented `items_path` and API key sitting
+/// beneath it — ran on `rssa feed create … -d jsonapi` without the mapping or
+/// the key, and the 401 that came back was charged to the publisher on every
+/// poll. Switching `html` off likewise kept scraping, with the operator's
+/// selectors discarded.
+#[tokio::test]
+async fn a_disabled_downloader_cannot_be_attached_and_does_not_run() {
+    let h = Harness::start().await;
+
+    // `jsonapi` is disabled in the shipped defaults.
+    let err = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            downloaders: vec!["jsonapi".into()],
+            ..Default::default()
+        })
+        .await
+        .expect_err("a disabled downloader must not be attachable");
+    assert!(
+        err.to_string().contains("switched off"),
+        "and the message must say what to do about it: {err}"
+    );
+
+    // An enabled one is fine, and inference never picks a disabled one either.
+    let feed = h
+        .client
+        .create_feed(&CreateFeed {
+            url: h.origin.url("/feed.xml"),
+            schedules: vec!["@hourly".into()],
+            ..Default::default()
+        })
+        .await
+        .expect("inference must find an enabled downloader");
+    assert!(
+        !feed.downloaders.iter().any(|d| d == "jsonapi"),
+        "inference must not pick a downloader the operator switched off: {:?}",
+        feed.downloaders
+    );
+
+    // And the same refusal on update.
+    let err = h
+        .client
+        .update_feed(
+            &feed.id,
+            &UpdateFeed {
+                downloaders: Some(vec!["jsonapi".into()]),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("a disabled downloader must not be attachable by update either");
+    assert!(err.to_string().contains("switched off"), "{err}");
 }

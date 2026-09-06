@@ -7,6 +7,21 @@ pipeline stages and exporters are all trait objects registered by name and
 selected from `config.toml`. `surrealdb` is an exporter with no special status;
 the framework would work identically if you deleted it and wrote your own.
 
+## `enabled` means the plugin does not run
+
+`[downloaders.x] enabled = false` (or `[exporters.x]`) takes the plugin out of
+service: a feed cannot be created naming it, discovery will not infer it, and a
+source that already names it is not fetched with it. It used to mean only "drop
+this plugin's options" — the disabled plugin still ran, with an empty config —
+so `jsonapi`, off in the shipped defaults with its `items_path` and API key
+sitting beneath it, ran on `rssa feed create … -d jsonapi` without either, and
+the 401 that came back was charged to the publisher on every poll.
+
+A downloader the config does not mention takes the shipped default; one that is
+not shipped at all — a plugin you added — is enabled, because a config naming
+only `[downloaders.jsonapi]` replaces the whole table and must not thereby
+switch off `feed` and `html`.
+
 ## The three traits
 
 All three carry `health()`, and all three are asked: `GET /api/v1/plugins`

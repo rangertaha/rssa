@@ -91,11 +91,23 @@ impl Engine {
             .map(|(name, section)| (name.clone(), section.plugin_config()))
             .collect();
 
+        // Which downloaders may run, decided once — see
+        // `Config::downloader_enabled`. Only the names this build actually has:
+        // a config section for a plugin that is not installed cannot run
+        // either.
+        let enabled_downloaders: std::collections::HashSet<String> = registry
+            .names(rssa_core::plugin::PluginKind::Downloader)
+            .into_iter()
+            .filter(|name| config.downloader_enabled(name))
+            .map(|name| name.to_string())
+            .collect();
+
         let pool = Arc::new(download::Pool::new(
             registry.clone(),
             http.clone(),
             config.scheduler.clone(),
             downloader_configs,
+            enabled_downloaders,
         ));
 
         // Build the stage chain once, in the configured order.

@@ -195,16 +195,7 @@ pub async fn create(
         request.downloaders
     };
     for name in &downloaders {
-        if !state.engine.registry.has_downloader(name) {
-            return Err(ApiError::bad_request(format!(
-                "`{name}` is not a registered downloader. Available: {}",
-                state
-                    .engine
-                    .registry
-                    .names(rssa_core::plugin::PluginKind::Downloader)
-                    .join(", ")
-            )));
-        }
+        check_downloader(&state, name)?;
     }
 
     // The domain is derived inside `Sources::create`, from the feed's own URL
@@ -273,6 +264,33 @@ pub async fn create(
     Ok(Json(source.into()))
 }
 
+/// Refuse a downloader this build does not have, or the config has switched off.
+///
+/// Both, in one place, because they were separate questions with one answer:
+/// `has_downloader` was checked and `enabled` was not, so a feed could be
+/// created naming a disabled plugin — which then ran anyway, with its options
+/// dropped, and charged the failure to the publisher. See
+/// [`rssa_core::config::Config::downloader_enabled`].
+fn check_downloader(state: &AppState, name: &str) -> ApiResult<()> {
+    if !state.engine.registry.has_downloader(name) {
+        return Err(ApiError::bad_request(format!(
+            "`{name}` is not a registered downloader. Available: {}",
+            state
+                .engine
+                .registry
+                .names(rssa_core::plugin::PluginKind::Downloader)
+                .join(", ")
+        )));
+    }
+    if !state.engine.config.downloader_enabled(name) {
+        return Err(ApiError::bad_request(format!(
+            "`{name}` is switched off in the configuration. Set `enabled = true` \
+             under `[downloaders.{name}]` to use it."
+        )));
+    }
+    Ok(())
+}
+
 /// Pick downloaders for a URL when the user named none, by asking each
 /// registered downloader whether it recognises the URL.
 fn infer_downloaders(state: &AppState, url: &Url) -> Vec<String> {
@@ -282,6 +300,12 @@ fn infer_downloaders(state: &AppState, url: &Url) -> Vec<String> {
         .registry
         .names(rssa_core::plugin::PluginKind::Downloader)
     {
+        // A downloader the operator switched off must not be inferred either:
+        // this is how a feed came to name `jsonapi` without anyone asking for
+        // it.
+        if !state.engine.config.downloader_enabled(name) {
+            continue;
+        }
         let cfg = state.engine.config.downloader_config(name);
         if let Ok(downloader) = state.engine.registry.downloader(name, &cfg) {
             if downloader.accepts(url, None) {
@@ -340,11 +364,7 @@ pub async fn update(
     }
     if let Some(downloaders) = &request.downloaders {
         for name in downloaders {
-            if !state.engine.registry.has_downloader(name) {
-                return Err(ApiError::bad_request(format!(
-                    "`{name}` is not a registered downloader"
-                )));
-            }
+            check_downloader(&state, name)?;
         }
     }
 

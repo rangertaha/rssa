@@ -82,7 +82,7 @@ events           = 1024
 scheduler_cmds   = 64
 
 [pipeline]
-stages = ["normalize", "fingerprint", "dedupe", "language", "topics"]
+stages = ["fields", "normalize", "fingerprint", "dedupe", "language"]
 # `extract` is available but not in the default chain — see docs/pipeline.md
 
 [retention]              # how long history is kept
@@ -123,6 +123,10 @@ The config is checked at startup, not at the first fetch. Refused outright:
   silently accepted;
 - every exporter disabled, which would fetch items and discard them;
 - a `default_schedules` entry that will not parse;
+- a config file named explicitly is not a different installation: `--config`,
+  `$RSSA_CONFIG` and the search ladder all give the same data directory for the
+  same file, so `rssa server --config ~/.config/rssa/config.toml` opens the
+  database `rssa server` opens on its own;
 - a `pipeline.stages` entry, or an enabled plugin, that is not registered — the
   error lists what *is* available;
 - an empty `pipeline.stages`;

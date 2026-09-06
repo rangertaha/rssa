@@ -292,8 +292,20 @@ pub async fn run(
     let mut planner = Planner::new(config.clone());
     let now = Utc::now();
 
-    // Load every source at startup.
-    let sources = store.sources().list().await?;
+    // Load every source at startup, waiting for the database if we must.
+    //
+    // This used to be one `?`. A blip on the first read — a `ws://` database
+    // still coming up, a write conflict — returned from `run`, and the lane is
+    // spawned into a `JoinSet` that nothing drains until shutdown: the process
+    // stayed up, `/healthz` answered `ok`, every other lane sat idle, and NO
+    // SOURCE WAS EVER FETCHED AGAIN. The dropped command receiver then made
+    // `Engine::notify` fail silently, so `POST /feeds/{id}/fetch` went on
+    // answering `{"queued": true}` for work nobody would do.
+    let sources = match load_sources(&store, &cancel).await {
+        Some(sources) => sources,
+        // Cancelled while waiting: a clean stop, not a failure.
+        None => return Ok(()),
+    };
     let mut startup_jobs = Vec::new();
     for source in sources {
         // A source whose schedule elapsed while the daemon was stopped is run
@@ -324,8 +336,12 @@ pub async fn run(
     }
     persist_next_runs(&store, &planner).await;
 
+    // Sources whose reload failed. Retried on the next tick, because nothing
+    // else ever re-plans one — see the `Upsert` error arm.
+    let mut stale: std::collections::HashSet<SourceId> = std::collections::HashSet::new();
+
     loop {
-        let deadline = planner.next_deadline();
+        let deadline = next_wake(planner.next_deadline(), !stale.is_empty(), Utc::now());
 
         tokio::select! {
             biased;
@@ -337,12 +353,17 @@ pub async fn run(
 
             command = commands.recv() => {
                 match command {
-                    Some(cmd) => handle_command(&store, &mut planner, &channels, cmd).await,
+                    Some(cmd) => {
+                        handle_command(&store, &mut planner, &channels, &mut stale, cmd).await
+                    }
                     None => return Ok(()),
                 }
             }
 
             _ = sleep_until(deadline) => {
+                if !stale.is_empty() {
+                    retry_stale(&store, &mut planner, &mut stale).await;
+                }
                 let now = Utc::now();
                 // Only the timers that just fired have a new `next_run`.
                 let fired = planner.take_due(now);
@@ -352,6 +373,85 @@ pub async fn run(
                 }
                 persist_next_runs_of(&store, &planner, moved.iter()).await;
             }
+        }
+    }
+}
+
+/// How long to wait before retrying a source whose reload failed.
+const STALE_RETRY_SECS: i64 = 30;
+
+/// When to wake next: the planner's own deadline, brought forward when a
+/// source is waiting to be re-planned.
+///
+/// A stale entry needs a wake of its own. `next_deadline()` is `None` when
+/// nothing is planned, and the source that failed to load may be the only one
+/// there is — a brand-new feed whose first `Upsert` hit a blip — so without
+/// this the retry would be waiting for a timer that does not exist, and the
+/// only other thing that wakes the loop is the next command.
+fn next_wake(
+    planned: Option<DateTime<Utc>>,
+    have_stale: bool,
+    now: DateTime<Utc>,
+) -> Option<DateTime<Utc>> {
+    if !have_stale {
+        return planned;
+    }
+    let retry_at = now + chrono::Duration::seconds(STALE_RETRY_SECS);
+    Some(planned.map_or(retry_at, |at| at.min(retry_at)))
+}
+
+/// The startup source list, retried until the database answers.
+///
+/// Returns `None` only when the engine is stopping.
+async fn load_sources(
+    store: &Store,
+    cancel: &CancellationToken,
+) -> Option<Vec<rssa_core::model::Source>> {
+    let mut wait = std::time::Duration::from_millis(200);
+
+    loop {
+        match store.sources().list().await {
+            Ok(sources) => return Some(sources),
+            Err(e) => {
+                tracing::error!(
+                    "could not read the sources to schedule ({e}); retrying in {wait:?}"
+                );
+                tokio::select! {
+                    _ = cancel.cancelled() => return None,
+                    _ = tokio::time::sleep(wait) => {}
+                }
+                wait = (wait * 2).min(std::time::Duration::from_secs(30));
+            }
+        }
+    }
+}
+
+/// Re-plan the sources whose reload failed.
+///
+/// Without this a single failed read left the plan wrong for ever: a new feed
+/// was never planned at all, and one whose schedules had been replaced kept the
+/// old timers while every client showed the new ones. There is no periodic
+/// reload to fall back on, and `Upsert` is sent only when something changes.
+async fn retry_stale(
+    store: &Store,
+    planner: &mut Planner,
+    stale: &mut std::collections::HashSet<SourceId>,
+) {
+    let pending: Vec<SourceId> = stale.iter().cloned().collect();
+    for id in pending {
+        match read_source(store, &id).await {
+            Ok(Some(source)) => {
+                planner.upsert(&source, Utc::now());
+                persist_next_runs_of(store, planner, std::iter::once(&id)).await;
+                stale.remove(&id);
+                tracing::info!(source = %id, "re-planned a source after a failed reload");
+            }
+            Ok(None) => {
+                planner.remove(&id);
+                stale.remove(&id);
+            }
+            // Still failing. Keep it and try again on the next tick.
+            Err(e) => tracing::debug!(source = %id, "re-planning still failing: {e}"),
         }
     }
 }
@@ -370,6 +470,30 @@ async fn sleep_until(deadline: Option<DateTime<Utc>>) {
     }
 }
 
+/// Read one source, with a single immediate retry.
+///
+/// **Every scheduler read goes through this.** A read that fails here is not
+/// like a read that fails in a handler: there is no caller to tell, and the
+/// consequence outlives the error. A dropped read in `dispatch_due` means that
+/// occurrence never happens — a whole day for an `@daily` source — and a
+/// dropped read in `Upsert` means the plan keeps the schedules the source no
+/// longer has, for ever, because nothing re-plans it afterwards.
+///
+/// The retry does NOT sleep. Dispatch runs sequentially inside the tick, so
+/// 200 sources due together would turn a database blip into 50 seconds during
+/// which the scheduler could service no commands and could not observe
+/// cancellation — blowing straight past the shutdown budget. An immediate
+/// second attempt catches the blip that matters without holding the loop.
+async fn read_source(store: &Store, id: &SourceId) -> Result<Option<rssa_core::model::Source>> {
+    match store.sources().get(id).await {
+        Ok(found) => Ok(found),
+        Err(first) => {
+            tracing::debug!(source = %id, "retrying a failed source read: {first}");
+            store.sources().get(id).await
+        }
+    }
+}
+
 /// Load a due source and dispatch it, if it is still worth fetching.
 ///
 /// Reading the source here rather than from a cached copy is what makes
@@ -377,24 +501,7 @@ async fn sleep_until(deadline: Option<DateTime<Utc>>) {
 /// [`Tracked`]. It costs one point read per fire, which is nothing beside the
 /// HTTP request it is deciding about.
 async fn dispatch_due(store: &Store, channels: &Channels, due: Due, now: DateTime<Utc>) {
-    // One retry, because this read is the only thing standing between a timer
-    // and a fetch: a momentary database error used to mean that occurrence
-    // simply never happened, and for an `@daily` source that is a whole day.
-    //
-    // The retry does NOT sleep. Dispatch runs sequentially inside the tick, so
-    // 200 sources due together turned a database blip into 50 seconds during
-    // which the scheduler could service no commands and could not observe
-    // cancellation — blowing straight past the shutdown budget. An immediate
-    // second attempt catches the blip that matters without holding the loop.
-    let loaded = match store.sources().get(&due.source).await {
-        Ok(found) => Ok(found),
-        Err(first) => {
-            tracing::debug!(source = %due.source, "retrying a failed source read: {first}");
-            store.sources().get(&due.source).await
-        }
-    };
-
-    let source = match loaded {
+    let source = match read_source(store, &due.source).await {
         Ok(Some(source)) => source,
         // Deleted between the timer being planned and firing.
         Ok(None) => return,
@@ -448,16 +555,30 @@ async fn handle_command(
     store: &Store,
     planner: &mut Planner,
     channels: &Channels,
+    stale: &mut std::collections::HashSet<SourceId>,
     cmd: SchedulerCmd,
 ) {
     match cmd {
-        SchedulerCmd::Upsert(id) => match store.sources().get(&id).await {
+        SchedulerCmd::Upsert(id) => match read_source(store, &id).await {
             Ok(Some(source)) => {
                 planner.upsert(&source, Utc::now());
                 persist_next_runs_of(store, planner, std::iter::once(&id)).await;
+                stale.remove(&id);
             }
-            Ok(None) => planner.remove(&id),
-            Err(e) => tracing::error!(source = %id, "reloading a source failed: {e}"),
+            Ok(None) => {
+                planner.remove(&id);
+                stale.remove(&id);
+            }
+            // The plan is now out of date for this source and nothing else
+            // will notice: there is no periodic reload, and `Upsert` is only
+            // sent when something changes. A new feed would never be planned
+            // and a rescheduled one would keep its old timers for ever, while
+            // `rssa feed list` showed the new ones. So it is remembered and
+            // retried on the next tick.
+            Err(e) => {
+                tracing::error!(source = %id, "reloading a source failed: {e}");
+                stale.insert(id);
+            }
         },
 
         SchedulerCmd::Remove(id) => planner.remove(&id),
@@ -465,7 +586,7 @@ async fn handle_command(
         SchedulerCmd::FetchNow(id) => {
             // Load fresh rather than trusting the planner's copy: the source may
             // have been created moments ago by the same API call.
-            match store.sources().get(&id).await {
+            match read_source(store, &id).await {
                 Ok(Some(source)) => {
                     let job = FetchJob::new(Arc::new(source), Trigger::Manual, None);
                     dispatch(channels, job).await;
@@ -885,5 +1006,80 @@ mod tests {
     fn nothing_scheduled_means_no_deadline_rather_than_a_busy_loop() {
         let p = planner();
         assert_eq!(p.next_deadline(), None);
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+
+    fn at(s: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    }
+
+    /// A source waiting to be re-planned always gets a wake.
+    ///
+    /// The failing case is the one that matters: a brand-new feed whose first
+    /// `Upsert` hit a database blip may be the ONLY source, so the planner has
+    /// no deadline at all and `sleep_until(None)` waits for ever. The plan
+    /// would stay empty and the feed would never be fetched, while
+    /// `rssa feed list` showed it happily scheduled.
+    #[test]
+    fn a_stale_source_is_woken_for_even_when_nothing_else_is_planned() {
+        let now = at("2026-01-01T00:00:00Z");
+
+        assert_eq!(
+            next_wake(None, false, now),
+            None,
+            "nothing planned and nothing stale: sleep until a command arrives"
+        );
+
+        let wake = next_wake(None, true, now).expect("a stale source must be woken for");
+        assert!(
+            wake > now && wake <= now + chrono::Duration::seconds(STALE_RETRY_SECS),
+            "and soon: {wake}"
+        );
+
+        // A planned timer that comes first is not delayed by the retry.
+        let soon = now + chrono::Duration::seconds(5);
+        assert_eq!(next_wake(Some(soon), true, now), Some(soon));
+
+        // A planned timer far away is brought forward to the retry.
+        let far = now + chrono::Duration::hours(1);
+        assert_eq!(
+            next_wake(Some(far), true, now),
+            Some(now + chrono::Duration::seconds(STALE_RETRY_SECS))
+        );
+    }
+
+    /// Re-planning takes a source out of the stale set and into the plan.
+    #[tokio::test]
+    async fn a_stale_source_is_planned_on_the_next_tick() {
+        let store = rssa_store::Store::memory().await.expect("in-memory store");
+        let created = store
+            .sources()
+            .create(
+                &rssa_core::model::FetchableUrl::parse("https://example.com/feed.xml").unwrap(),
+                vec!["feed".into()],
+                vec!["@hourly".into()],
+                None,
+                Default::default(),
+            )
+            .await
+            .expect("a source");
+
+        let mut planner = Planner::new(SchedulerConfig::default());
+        let mut stale = std::collections::HashSet::from([created.id.clone()]);
+        assert_eq!(planner.tracked_count(), 0);
+
+        retry_stale(&store, &mut planner, &mut stale).await;
+
+        assert!(stale.is_empty(), "the source is no longer stale");
+        assert_eq!(
+            planner.tracked_count(),
+            1,
+            "and it is in the plan — without this a failed reload left it out \
+             for the life of the process, because nothing else re-plans one"
+        );
     }
 }

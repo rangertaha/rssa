@@ -117,13 +117,23 @@ async fn export_batch(
     // but it still has to be reported, or the bookkeeper's `record_success`
     // clears the source's health and the operator never learns that half of
     // every fetch is failing.
+    // Both, when both happened, and the SOURCE's fault first.
+    //
+    // `also_failed` was put ahead of `partial_error` and masked it: the
+    // bookkeeper writes this string as the source's `last_error`, so one dead
+    // webhook made every feed in the installation report the webhook — and the
+    // one feed whose RSS endpoint had actually gone 404 lost the only notice of
+    // it. A run-wide fault must not evict a source-specific one.
+    let mut notes = Vec::new();
+    if let Some(partial) = &batch.partial_error {
+        notes.push(partial.clone());
+    }
+    if !also_failed.is_empty() {
+        notes.push(format!("some exporters failed: {}", also_failed.join("; ")));
+    }
     let error = primary_error
         .clone()
-        .or_else(|| {
-            (!also_failed.is_empty())
-                .then(|| format!("some exporters failed: {}", also_failed.join("; ")))
-        })
-        .or_else(|| batch.partial_error.clone());
+        .or_else(|| (!notes.is_empty()).then(|| notes.join(" | ")));
 
     events.publish(Event::RunFinished {
         run_id: batch.run_id,

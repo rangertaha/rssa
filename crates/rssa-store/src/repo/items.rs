@@ -439,9 +439,19 @@ impl<'a> Items<'a> {
                 .store
                 .db()
                 .query(
+                    // No ORDER BY, deliberately — see the paging guard's
+                    // exemption list. This is a delete loop, not a page: the
+                    // rows it reads are the rows it deletes, so the next
+                    // iteration runs against a table that no longer contains
+                    // them and a tie can never hide a row. An `ORDER BY` here
+                    // costs the whole point of the batching: SurrealDB can only
+                    // cancel on LIMIT when the statement has no ordering it
+                    // cannot serve from an index, so every batch would scan and
+                    // sort every remaining matching row — turning a linear
+                    // sweep of two million items into a quadratic one.
                     "SELECT id, source FROM item
                      WHERE fetched_at < $cutoff AND starred = false
-                     ORDER BY id LIMIT $limit",
+                     LIMIT $limit",
                 )
                 .bind(("cutoff", Datetime::from(cutoff)))
                 .bind(("limit", BATCH as i64))

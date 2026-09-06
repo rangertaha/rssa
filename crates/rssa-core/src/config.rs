@@ -528,6 +528,30 @@ impl Config {
     }
 
     /// Options for one downloader, or an empty table if it has no section.
+    /// Whether this downloader may be used to fetch a source.
+    ///
+    /// **The one place that answers it.** `enabled = false` used to mean only
+    /// "drop this plugin's options": the engine built its `downloader_configs`
+    /// map from the enabled sections, and `fetch_one` then ran whatever a
+    /// source named with an EMPTY config. So `[downloaders.jsonapi] enabled =
+    /// false` — the shipped default, with the documented `items_path` and API
+    /// key sitting beneath it — still ran on `rssa feed create … -d jsonapi`,
+    /// without the mapping or the key, and the 401 that came back was charged
+    /// to the publisher on every poll. An operator switching `html` off kept
+    /// scraping, with their selectors silently discarded.
+    ///
+    /// A downloader the config does not mention takes the shipped default, and
+    /// one that is not shipped at all is enabled — a third-party plugin
+    /// somebody installed and named on a feed is meant to run. That matters
+    /// because a config naming only `[downloaders.jsonapi]` replaces the whole
+    /// map, and it must not thereby switch off `feed` and `html`.
+    pub fn downloader_enabled(&self, name: &str) -> bool {
+        match self.downloaders.get(name) {
+            Some(section) => section.enabled,
+            None => default_downloaders().get(name).is_none_or(|s| s.enabled),
+        }
+    }
+
     pub fn downloader_config(&self, name: &str) -> crate::plugin::PluginConfig {
         self.downloaders
             .get(name)
@@ -566,6 +590,31 @@ impl Config {
     }
 }
 
+/// The paths for a config file the user named, wherever it is.
+///
+/// **The data directory follows the config file, not the way it was reached.**
+/// Both explicit branches used to hard-code the system data directory, so one
+/// file meant two different databases: `rssa server` found
+/// `~/.config/rssa/config.toml` on its own and stored under
+/// `~/.local/share/rssa`, while `rssa server --config
+/// ~/.config/rssa/config.toml` — the same file — resolved the shipped relative
+/// `surrealkv://db` against `/var/lib/rssa` and either failed on permissions or
+/// silently opened a second, empty database in which every feed had vanished.
+/// `docs/config.md` presents the two as one ladder, and they have to behave
+/// like one.
+///
+/// A path in neither well-known directory keeps the system data directory, as
+/// before; such a config can name an absolute `[database].url` and usually
+/// does.
+fn paths_for(config_file: PathBuf) -> Paths {
+    let user_scoped = user_config_dir().is_some_and(|dir| config_file.starts_with(dir));
+    Paths {
+        config_file,
+        data_dir: default_data_dir(user_scoped),
+        user_scoped,
+    }
+}
+
 /// Decide which config file and data directory to use, creating them if needed.
 pub fn resolve_paths(explicit: Option<&Path>) -> Result<Paths> {
     // 1. An explicit --config must exist; silently creating it elsewhere would
@@ -574,11 +623,7 @@ pub fn resolve_paths(explicit: Option<&Path>) -> Result<Paths> {
         if !path.exists() {
             return Err(Error::config(format!("{}: no such file", path.display())));
         }
-        return Ok(Paths {
-            config_file: path.to_path_buf(),
-            data_dir: default_data_dir(false),
-            user_scoped: false,
-        });
+        return Ok(paths_for(path.to_path_buf()));
     }
 
     // 2. $RSSA_CONFIG, same rule.
@@ -590,11 +635,7 @@ pub fn resolve_paths(explicit: Option<&Path>) -> Result<Paths> {
                 path.display()
             )));
         }
-        return Ok(Paths {
-            config_file: path,
-            data_dir: default_data_dir(false),
-            user_scoped: false,
-        });
+        return Ok(paths_for(path));
     }
 
     // 3. An existing file, system first.
@@ -736,6 +777,39 @@ mod tests {
             std::env::remove_var(var);
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// One config file means one database, however it was reached.
+    ///
+    /// Both explicit branches — `--config` and `$RSSA_CONFIG` — hard-coded the
+    /// system data directory, so `rssa server` finding
+    /// `~/.config/rssa/config.toml` on its own stored under
+    /// `~/.local/share/rssa` while `rssa server --config <that same file>`
+    /// resolved the shipped relative `surrealkv://db` against `/var/lib/rssa`:
+    /// a permission failure for a normal user, or a second empty database in
+    /// which every feed had vanished.
+    #[test]
+    fn a_config_file_gets_the_same_data_dir_however_it_is_named() {
+        let Some(user_dir) = user_config_dir() else {
+            return; // no home directory in this environment
+        };
+
+        let named = paths_for(user_dir.join(CONFIG_FILE));
+        assert!(
+            named.user_scoped,
+            "a config in the user's own config directory is user-scoped"
+        );
+        assert_eq!(
+            named.data_dir,
+            default_data_dir(true),
+            "and its data directory is the user's, exactly as when the same \
+             file is found by the search ladder"
+        );
+
+        // A path in neither well-known place keeps the system directory.
+        let elsewhere = paths_for(PathBuf::from("/tmp/rssa-somewhere/config.toml"));
+        assert!(!elsewhere.user_scoped);
+        assert_eq!(elsewhere.data_dir, default_data_dir(false));
     }
 
     #[test]

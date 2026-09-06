@@ -232,6 +232,23 @@ async fn every_toml_block_in_the_documentation_is_valid_and_real() {
                 failures.push(format!("{file}:{line} — [exporters.{name}] {e}"));
             }
         }
+        // A stage name the build does not have is a failure, not something to
+        // skip. Skipping it is why `docs/config.md` could show
+        // `stages = [… , "topics"]` — a stage removed when topics became plain
+        // tags — for as long as it did: the daemon refuses to start on that
+        // list, and the guard whose subject is "configuration the docs show
+        // that does not work" passed it over in silence.
+        if body.contains("[pipeline]") {
+            for name in &config.pipeline.stages {
+                if !registry.has_stage(name) {
+                    failures.push(format!(
+                        "{file}:{line} — `{name}` is not a registered stage, so this \
+                         pipeline would not start"
+                    ));
+                }
+            }
+        }
+
         for name in &config.pipeline.stages {
             if !mentions("pipeline.options", name) || !registry.has_stage(name) {
                 continue;

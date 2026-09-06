@@ -130,6 +130,20 @@ fn the_scanner_finds_every_paging_query() {
     }
 }
 
+/// `(file, a distinctive fragment, why it is not a page)`.
+///
+/// A `LIMIT $limit` that is not paging. An exemption is a claim; say what makes
+/// the order irrelevant.
+const EXEMPT: &[(&str, &str, &str)] = &[(
+    "items.rs",
+    "WHERE fetched_at < $cutoff",
+    "retention's delete loop: the rows it reads are the rows it deletes, so the \
+     next iteration cannot see them again and a tie can never hide one. It also \
+     must NOT be ordered — SurrealDB cancels on LIMIT only when it has no \
+     ordering to satisfy, so an ORDER BY makes each batch scan and sort every \
+     remaining matching row and the sweep becomes quadratic.",
+)];
+
 #[test]
 fn a_query_that_pages_sorts_by_something_unique() {
     // `id` is the unique column every table has. A query that pages by anything
@@ -137,6 +151,11 @@ fn a_query_that_pages_sorts_by_something_unique() {
     // one, and this asks for the one that exists today.
     let offenders: Vec<String> = paging_queries()
         .into_iter()
+        .filter(|(file, _, text)| {
+            !EXEMPT
+                .iter()
+                .any(|(f, fragment, _)| f == file && text.contains(fragment))
+        })
         .filter(|(_, _, text)| {
             let Some(at) = text.find("ORDER BY") else {
                 // No ORDER BY at all is worse: the order is then whatever the

@@ -132,13 +132,28 @@ async fn record(
             transient,
             ..
         } => {
-            if let Some(record) = open.remove(&run_id) {
-                if let Err(e) = store
+            // The handle is dropped only once the row is actually closed.
+            //
+            // `open.remove` used to run first, so a single failed `finish` — a
+            // write conflict with the retention sweep's `DELETE run`, a
+            // momentary `ws://` blip — lost the only handle to that row and it
+            // stayed `status = running, finished_at = NONE` until retention
+            // deleted it a month later, showing in `rssa feed runs` and the TUI
+            // as a fetch still in flight. Keeping it means the shutdown path's
+            // `abandon_open_runs` closes it as abandoned, which is true and
+            // finite, rather than leaving it open for ever.
+            if let Some(record) = open.get(&run_id) {
+                match store
                     .runs()
-                    .finish(&record, status, stats.found, stats.stored, error.clone())
+                    .finish(record, status, stats.found, stats.stored, error.clone())
                     .await
                 {
-                    tracing::warn!(%source, "could not close a run record: {e}");
+                    Ok(()) => {
+                        open.remove(&run_id);
+                    }
+                    Err(e) => {
+                        tracing::warn!(%source, "could not close a run record: {e}");
+                    }
                 }
             }
 

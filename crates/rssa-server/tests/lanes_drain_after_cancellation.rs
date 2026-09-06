@@ -309,7 +309,11 @@ async fn a_secondary_exporter_that_fails_is_named_in_the_run() {
     ]);
     let lane = tokio::spawn(export::run(exporters, input_rx, events.clone(), store));
 
-    let (run_id, batch) = a_batch();
+    // With a downloader fault already on the batch, which is the case that
+    // matters: the bookkeeper writes this string as the SOURCE's `last_error`,
+    // so a run-wide exporter fault must not evict the source-specific one.
+    let (run_id, mut batch) = a_batch();
+    batch.partial_error = Some("some downloaders failed: feed: 404".into());
     input_tx.send(batch).await.unwrap();
 
     let (status, error) = tokio::time::timeout(Duration::from_secs(5), async {
@@ -339,6 +343,11 @@ async fn a_secondary_exporter_that_fails_is_named_in_the_run() {
     assert!(
         error.contains("webhook") && error.contains("502"),
         "and it must say which exporter and why: {error}"
+    );
+    assert!(
+        error.contains("feed: 404"),
+        "and it must NOT have evicted the feed's own fault, which is the one \
+         thing about this source that its owner can act on: {error}"
     );
 
     drop(input_tx);

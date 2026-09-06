@@ -235,6 +235,29 @@ impl HttpResponse {
     /// An unknown or absent charset falls back to UTF-8, which is right for the
     /// overwhelming majority and identical to the old behaviour.
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        // A charset that is not byte-compatible with ASCII is believed
+        // outright.
+        //
+        // UTF-16 of ASCII text is all bytes below 0x80 — `"ab"` is
+        // `61 00 62 00` — so it passes the valid-UTF-8 test below and would be
+        // handed back with a NUL between every character: a `charset=utf-16`
+        // JSON endpoint failing as "invalid JSON", a `charset=utf-16` page
+        // matching no selector. The heuristic below is about single-byte
+        // legacy labels, where a wrong one is common and harmless to override;
+        // for these it would be wrong every time.
+        let declared = self
+            .content_type
+            .as_deref()
+            .and_then(charset_of)
+            .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
+
+        if let Some(encoding) = declared {
+            if !encoding.is_single_byte() && encoding != encoding_rs::UTF_8 {
+                let (text, _, _) = encoding.decode(&self.body);
+                return text;
+            }
+        }
+
         // Valid UTF-8 is UTF-8, whatever the header says.
         //
         // A declared charset is a claim, not a fact, and `charset=ISO-8859-1`
@@ -247,17 +270,14 @@ impl HttpResponse {
         // either way. This is also the cheap path, which matters because the
         // body can be megabytes.
         if let Ok(text) = std::str::from_utf8(&self.body) {
-            return std::borrow::Cow::Borrowed(text);
+            // Without the trim, a UTF-8 BOM survives into the text — which
+            // `encoding_rs::decode` strips, so taking the fast path would
+            // otherwise change behaviour for BOM'd bodies. `serde_json` refuses
+            // a leading U+FEFF.
+            return std::borrow::Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text));
         }
 
-        let encoding = self
-            .content_type
-            .as_deref()
-            .and_then(charset_of)
-            .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()))
-            .unwrap_or(encoding_rs::UTF_8);
-
-        let (text, _, _) = encoding.decode(&self.body);
+        let (text, _, _) = declared.unwrap_or(encoding_rs::UTF_8).decode(&self.body);
         text
     }
 }
@@ -571,6 +591,40 @@ mod text_decoding_tests {
             response(latin, Some("text/html; charset=windows-1252")).text(),
             "Michèle"
         );
+    }
+
+    /// A charset that is not ASCII-compatible is believed, not second-guessed.
+    ///
+    /// UTF-16 of ASCII text is all bytes below 0x80 — `"ab"` is
+    /// `61 00 62 00` — so it is valid UTF-8 and the "valid UTF-8 wins"
+    /// heuristic handed it back with a NUL between every character. A
+    /// `charset=utf-16` JSON endpoint then failed as "invalid JSON", which is
+    /// the failure honouring the charset was added to end.
+    #[test]
+    fn a_utf16_body_is_decoded_by_its_label() {
+        let body: Vec<u8> = "{\"items\":[]}"
+            .encode_utf16()
+            .flat_map(|u| u.to_le_bytes())
+            .collect();
+        assert!(
+            std::str::from_utf8(&body).is_ok(),
+            "the fixture must be valid UTF-8, or it does not exercise the bug"
+        );
+
+        let response = response(body, Some("application/json; charset=utf-16"));
+        assert_eq!(response.text(), "{\"items\":[]}");
+    }
+
+    /// A UTF-8 BOM does not survive into the text.
+    ///
+    /// `encoding_rs::decode` strips it, so the valid-UTF-8 fast path had to as
+    /// well — `serde_json` refuses a leading U+FEFF, and the fast path was
+    /// added after the decoder.
+    #[test]
+    fn a_byte_order_mark_is_not_part_of_the_body() {
+        let mut body = vec![0xEF, 0xBB, 0xBF];
+        body.extend_from_slice(b"{}");
+        assert_eq!(response(body, Some("application/json")).text(), "{}");
     }
 
     #[test]

@@ -29,6 +29,10 @@ pub struct Pool {
     per_host: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
     /// Downloader options from the config, layered under each source's own.
     downloader_configs: Arc<HashMap<String, PluginConfig>>,
+    /// The downloaders the config allows to run. Separate from the options map
+    /// because "no options" and "not allowed" were the same thing once, and a
+    /// disabled plugin ran with an empty config.
+    enabled_downloaders: Arc<std::collections::HashSet<String>>,
 }
 
 /// How many per-host semaphores to keep. See [`Pool::host_semaphore`].
@@ -40,6 +44,7 @@ impl Pool {
         http: HttpClientRef,
         config: SchedulerConfig,
         downloader_configs: HashMap<String, PluginConfig>,
+        enabled_downloaders: std::collections::HashSet<String>,
     ) -> Self {
         let global = Arc::new(Semaphore::new(config.max_concurrent));
         Self {
@@ -49,6 +54,7 @@ impl Pool {
             global,
             per_host: Arc::new(Mutex::new(HashMap::new())),
             downloader_configs: Arc::new(downloader_configs),
+            enabled_downloaders: Arc::new(enabled_downloaders),
         }
     }
 
@@ -242,6 +248,22 @@ async fn fetch_one(
     run_id: uuid::Uuid,
     cancel: CancellationToken,
 ) -> rssa_core::Result<rssa_core::plugin::Fetched> {
+    // A downloader the config has switched off does not run.
+    //
+    // It used to: `downloader_configs` holds only the ENABLED sections, and a
+    // name missing from it fell through to `unwrap_or_default()`, so a disabled
+    // plugin ran with an empty config — no `items_path`, no API key — and the
+    // 401 that came back was charged to the publisher on every poll. Dropping
+    // a plugin's options and dropping the plugin were the same line.
+    if !pool.enabled_downloaders.contains(name) {
+        return Err(Error::config(format!(
+            "`{name}` is switched off in the configuration, so {} was not fetched \
+             with it. Set `enabled = true` under `[downloaders.{name}]`, or take \
+             it off this feed.",
+            source.url
+        )));
+    }
+
     // Global options for this downloader, with the source's own layered on top.
     let base = pool
         .downloader_configs
@@ -363,6 +385,7 @@ mod tests {
             Arc::new(rssa_plugins::http::FakeHttpClient::new()),
             SchedulerConfig::default(),
             HashMap::new(),
+            std::collections::HashSet::from(["panicky".to_string()]),
         ));
 
         let (channels, mut receivers) =
