@@ -38,60 +38,9 @@
 //! can be checked deterministically is the one that matters: the `ORDER BY`
 //! ends in a unique column.
 
-use std::path::{Path, PathBuf};
+mod scan;
 
-fn repo_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("src/repo")
-}
-
-/// Every `.query(…)` argument in the repositories, with its file and line.
-fn queries() -> Vec<(String, usize, String)> {
-    let mut out = Vec::new();
-
-    for entry in std::fs::read_dir(repo_dir()).expect("src/repo should be readable") {
-        let path = entry.expect("a readable dir entry").path();
-        if path.extension().is_none_or(|e| e != "rs") {
-            continue;
-        }
-        let name = path
-            .file_name()
-            .unwrap_or_default()
-            .to_string_lossy()
-            .into_owned();
-        let source = std::fs::read_to_string(&path).expect("a readable source file");
-
-        for (offset, _) in source.match_indices(".query(") {
-            let line = source[..offset].matches('\n').count() + 1;
-            let mut depth = 0usize;
-            let mut in_string = false;
-            let mut text = String::new();
-
-            for c in source[offset + ".query".len()..].chars() {
-                if c == '"' {
-                    in_string = !in_string;
-                }
-                if !in_string {
-                    if c == '(' {
-                        depth += 1;
-                        if depth == 1 {
-                            continue;
-                        }
-                    } else if c == ')' {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                }
-                text.push(c);
-            }
-
-            out.push((name.clone(), line, text));
-        }
-    }
-
-    out
-}
+use scan::queries;
 
 /// The queries that return a page: a `LIMIT` bound to a variable.
 ///
@@ -134,15 +83,24 @@ fn the_scanner_finds_every_paging_query() {
 ///
 /// A `LIMIT $limit` that is not paging. An exemption is a claim; say what makes
 /// the order irrelevant.
-const EXEMPT: &[(&str, &str, &str)] = &[(
-    "items.rs",
-    "WHERE fetched_at < $cutoff",
-    "retention's delete loop: the rows it reads are the rows it deletes, so the \
+const EXEMPT: &[(&str, &str, &str)] = &[
+    (
+        "runs.rs",
+        "SELECT VALUE id FROM run WHERE started_at",
+        "retention's run sweep, the same delete loop as the item one: the rows \
+         it reads are the rows it deletes, and an ORDER BY would stop SurrealDB \
+         cancelling on LIMIT and make each batch scan the whole table.",
+    ),
+    (
+        "items.rs",
+        "WHERE fetched_at < $cutoff",
+        "retention's delete loop: the rows it reads are the rows it deletes, so the \
      next iteration cannot see them again and a tie can never hide one. It also \
      must NOT be ordered — SurrealDB cancels on LIMIT only when it has no \
      ordering to satisfy, so an ORDER BY makes each batch scan and sort every \
      remaining matching row and the sweep becomes quadratic.",
-)];
+    ),
+];
 
 #[test]
 fn a_query_that_pages_sorts_by_something_unique() {

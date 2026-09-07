@@ -41,6 +41,7 @@ impl Exporter for StoreExporter {
         // (the retention sweep contends for the same rows); losing forty-seven
         // stories to it is not.
         let mut first_error: Option<rssa_core::Error> = None;
+        let mut failed: u64 = 0;
 
         for item in &batch.items {
             // The unique fingerprint index is the last line of defence: the
@@ -51,6 +52,7 @@ impl Exporter for StoreExporter {
                 Ok(None) => report.duplicates += 1,
                 Err(e) => {
                     tracing::warn!(fingerprint = %item.fingerprint, "storing an item failed: {e}");
+                    failed += 1;
                     if first_error.is_none() {
                         first_error = Some(e);
                     }
@@ -58,21 +60,35 @@ impl Exporter for StoreExporter {
             }
         }
 
-        // Reported only if NOTHING landed. A batch that stored most of itself
-        // is a partial success, and saying so keeps `stats.stored` true; the
-        // failures are in the log with the fingerprints that hit them.
-        match first_error {
-            Some(e) if report.exported == 0 && report.duplicates == 0 => Err(e),
-            Some(e) => {
-                tracing::warn!(
-                    stored = report.exported,
-                    of = batch.items.len(),
-                    "part of a batch could not be stored: {e}"
-                );
-                Ok(report)
+        // Every failure is on the report, whatever else happened.
+        //
+        // The first version returned `Ok` whenever anything at all had landed
+        // — and counted a DUPLICATE as landing, so one item the `dedupe` stage
+        // missed could hide forty-nine write conflicts: the run was `Ok` with
+        // no error, `record_success` cleared the source's failure count, and
+        // forty-nine stories were lost with nothing but a log line. Whether the
+        // run fails is the lane's decision; whether anything failed is this
+        // exporter's, and it is now always told.
+        if let Some(e) = first_error {
+            report.failed = Some(rssa_core::plugin::Failures {
+                count: failed,
+                first: e.to_string(),
+            });
+
+            // Nothing at all landed: the batch is a failure, not a partial one.
+            if report.exported == 0 {
+                return Err(e);
             }
-            None => Ok(report),
+
+            tracing::warn!(
+                stored = report.exported,
+                failed,
+                of = batch.items.len(),
+                "part of a batch could not be stored: {e}"
+            );
         }
+
+        Ok(report)
     }
 }
 
@@ -153,14 +169,57 @@ mod tests {
             report.exported, 2,
             "the items either side of the failure must be stored and counted"
         );
+
+        let failures = report
+            .failed
+            .expect("and the failure must be on the report, not only in the log");
+        assert_eq!(failures.count, 1);
+        assert!(!failures.first.is_empty(), "with a reason to act on");
     }
 
-    /// What a batch stored is reported even when part of it did not.
+    /// One duplicate must not hide a batch that otherwise failed entirely.
     ///
-    /// The loop used to `?` on the first failure: the items already written
-    /// stayed written, their count was thrown away, and the run was recorded
-    /// `Failed` with `stored = 0` while the rest of the batch was never
-    /// attempted. Nothing retries a batch, so those items were simply lost.
+    /// The first version returned `Ok` as soon as anything had "landed", and
+    /// counted a duplicate as landing — so a batch where the `dedupe` stage
+    /// missed one item and every other insert hit a write conflict was reported
+    /// as a clean success. `record_success` then cleared the source's failure
+    /// count, and the items were gone with nothing but a log line.
+    #[tokio::test]
+    async fn a_duplicate_does_not_disguise_a_batch_that_stored_nothing() {
+        let store = store().await;
+        let source = SourceId::new("s1");
+        let exporter = StoreExporter::new(store.clone());
+
+        store
+            .items()
+            .insert(&item(&source, "fp-1"))
+            .await
+            .expect("seeding the duplicate");
+
+        let mut broken = item(&source, "fp-2");
+        broken.source = SourceId::new("");
+
+        let batch = Batch::new(
+            uuid::Uuid::new_v4(),
+            source.clone(),
+            vec![item(&source, "fp-1"), broken],
+        );
+
+        let err = exporter
+            .export(&batch)
+            .await
+            .expect_err("nothing new was stored, so the batch failed");
+        assert!(!err.to_string().is_empty(), "{err}");
+    }
+
+    /// A duplicate is not a failure and must not be reported as one.
+    ///
+    /// It is `Ok(None)` from `insert` — the unique index settling a race
+    /// between two runs of one source — so this pins the counting, not the
+    /// error handling. (An earlier version of this test claimed to prove the
+    /// short-circuit fix and could not: the pre-fix loop `?`d on `Err`, and a
+    /// duplicate never was one, so every assertion here passed against the
+    /// code it was written to catch. The test that does bite is above.)
     #[tokio::test]
     async fn a_duplicate_in_the_middle_does_not_cost_the_rest_of_the_batch() {
         let store = store().await;

@@ -81,6 +81,16 @@ async fn export_batch(
                     stats.stored = report.exported;
                     stats.duplicates += report.duplicates;
                 }
+                // A partial success is still a failure for the items it lost,
+                // and the run must say so — otherwise `record_success` clears
+                // the source's health and the operator never learns that a
+                // slice of every batch is being dropped.
+                if let Some(failures) = &report.failed {
+                    also_failed.push(format!(
+                        "{}: {} item(s) refused: {}",
+                        named.name, failures.count, failures.first
+                    ));
+                }
             }
             Err(e) => {
                 tracing::warn!(exporter = %named.name, "export failed: {e}");

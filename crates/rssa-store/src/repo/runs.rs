@@ -6,6 +6,7 @@ use crate::Store;
 use rssa_core::model::{Run, RunStatus, SourceId, Trigger};
 use rssa_core::Result;
 use surrealdb::types::Datetime;
+use surrealdb::types::RecordId;
 
 pub struct Runs<'a> {
     store: &'a Store,
@@ -75,14 +76,26 @@ impl<'a> Runs<'a> {
     /// tied block on each call, so `rssa feed runs` could omit a run that
     /// exists and show one twice across two calls.
     pub async fn recent(&self, source: Option<&SourceId>, limit: usize) -> Result<Vec<Run>> {
+        // The WHERE is written only when there is one — see `Items::list`.
+        // `($src = NONE OR …)` is an OR, and SurrealDB considers indexes only
+        // when every conjunct is ANDed, so `rssa feed runs <url>` scanned and
+        // sorted the whole `run` table with `run_source_started` sitting unused.
+        let sql = match source {
+            Some(_) => {
+                "SELECT * FROM run
+                 WHERE source = type::record('source', $src)
+                 ORDER BY started_at DESC, id DESC LIMIT $limit"
+            }
+            None => {
+                "SELECT * FROM run
+                 ORDER BY started_at DESC, id DESC LIMIT $limit"
+            }
+        };
+
         let mut res = self
             .store
             .db()
-            .query(
-                "SELECT * FROM run
-                 WHERE ($src = NONE OR source = type::record('source', $src))
-                 ORDER BY started_at DESC, id DESC LIMIT $limit",
-            )
+            .query(sql)
             .bind(("src", source.map(|s| s.0.clone())))
             .bind(("limit", limit.clamp(1, 1000) as i64))
             .await
@@ -92,15 +105,58 @@ impl<'a> Runs<'a> {
     }
 
     /// Drop run history older than a cutoff, so the table does not grow forever.
+    /// Delete runs older than `cutoff`, in bounded batches.
+    ///
+    /// **Batched, like the item sweep, and for the same reason.** It was one
+    /// unbounded `DELETE`: fine on a routine sweep of a few hundred rows, and
+    /// one transaction holding millions on the first sweep after run retention
+    /// is switched on — or after an upgrade from a build that did not have it.
+    /// Five hundred feeds polled hourly for a year is about four and a half
+    /// million rows in a single statement, and `retention` only logs the
+    /// failure, so the table would then never shrink at all.
+    ///
+    /// Each batch is one statement and therefore one transaction; a sweep
+    /// interrupted halfway has simply deleted fewer rows, which is the
+    /// behaviour a sweep is allowed to have.
     pub async fn prune_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<()> {
-        self.store
-            .db()
-            .query("DELETE run WHERE started_at < $cutoff")
-            .bind(("cutoff", Datetime::from(cutoff)))
-            .await
-            .map_err(|e| db_err("pruning runs", e))?
-            .check()
-            .map_err(|e| db_err("pruning runs", e))?;
-        Ok(())
+        /// Matches the item sweep's batch size.
+        const BATCH: usize = 1000;
+
+        loop {
+            let mut res = self
+                .store
+                .db()
+                // No ORDER BY: this is a delete loop, not a page — the rows it
+                // reads are the rows it deletes. Ordering it would also cost
+                // the batching its point, since SurrealDB can only cancel on
+                // LIMIT when it has no ordering to satisfy.
+                .query("SELECT VALUE id FROM run WHERE started_at < $cutoff LIMIT $limit")
+                .bind(("cutoff", Datetime::from(cutoff)))
+                .bind(("limit", BATCH as i64))
+                .await
+                .map_err(|e| db_err("finding runs to prune", e))?;
+
+            let doomed: Vec<RecordId> = res
+                .take(0)
+                .map_err(|e| db_err("finding runs to prune", e))?;
+            if doomed.is_empty() {
+                return Ok(());
+            }
+            let found = doomed.len();
+
+            self.store
+                .db()
+                .query("DELETE run WHERE id IN $ids")
+                .bind(("ids", doomed))
+                .await
+                .map_err(|e| db_err("pruning runs", e))?
+                .check()
+                .map_err(|e| db_err("pruning runs", e))?;
+
+            // A short final batch means there was nothing more to match.
+            if found < BATCH {
+                return Ok(());
+            }
+        }
     }
 }

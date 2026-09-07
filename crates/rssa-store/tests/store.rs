@@ -1038,3 +1038,52 @@ async fn tagging_with_a_topic_that_does_not_exist_is_refused() {
         fresh.topics
     );
 }
+
+/// Retention deletes old runs in batches, and keeps the recent ones.
+///
+/// It was one unbounded `DELETE`: fine on a routine sweep and one transaction
+/// holding millions of rows the first time run retention is switched on, or
+/// after an upgrade from a build without it. `retention` only logs a failure,
+/// so the table would then never shrink at all.
+#[tokio::test]
+async fn pruning_runs_is_batched_and_keeps_what_is_recent() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/runs.xml").await;
+
+    // Comfortably more than one batch, so the loop has to go round.
+    for _ in 0..1200 {
+        let run = store
+            .runs()
+            .start(&source.id, Trigger::Schedule)
+            .await
+            .expect("starting a run");
+        store
+            .runs()
+            .finish(&run, RunStatus::Ok, 0, 0, None)
+            .await
+            .expect("closing the run");
+    }
+
+    // Everything above is older than this instant; everything below is newer.
+    let cutoff = chrono::Utc::now();
+    store
+        .runs()
+        .start(&source.id, Trigger::Manual)
+        .await
+        .expect("a run after the cutoff");
+
+    store.runs().prune_before(cutoff).await.expect("the sweep");
+
+    let left = store.runs().recent(Some(&source.id), 1000).await.unwrap();
+    assert_eq!(
+        left.len(),
+        1,
+        "every run before the cutoff must go, across as many batches as it \
+         takes — one unbounded DELETE is what this replaced"
+    );
+    assert_eq!(
+        left[0].trigger,
+        Trigger::Manual,
+        "and the one after it must stay"
+    );
+}

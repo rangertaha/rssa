@@ -607,23 +607,30 @@ impl Config {
 /// before; such a config can name an absolute `[database].url` and usually
 /// does.
 fn paths_for(config_file: PathBuf) -> Paths {
-    // Compared absolute. `Path::starts_with` is component-wise on the string it
-    // is given, so `cd ~/.config/rssa && rssa server --config config.toml`
-    // compared `config.toml` against the home directory, decided "not the
-    // user's", and opened a different database from the one `rssa server`
-    // opens on its own for that very file — which is the disagreement this
-    // function exists to end.
-    let absolute = config_file
-        .canonicalize()
-        .unwrap_or_else(|_| config_file.clone());
-    let user_scoped = user_config_dir()
-        .and_then(|dir| dir.canonicalize().ok().or(Some(dir)))
-        .is_some_and(|dir| absolute.starts_with(dir));
+    let user_scoped = user_config_dir().is_some_and(|dir| is_inside(&config_file, &dir));
     Paths {
         config_file,
         data_dir: default_data_dir(user_scoped),
         user_scoped,
     }
+}
+
+/// Whether `path` is inside `dir`, whatever spelling either arrives in.
+///
+/// `Path::starts_with` compares components of the strings it is given, so
+/// `cd ~/.config/rssa && rssa server --config config.toml` compared
+/// `config.toml` against the home directory, decided "not the user's", and
+/// opened a different database from the one `rssa server` opens on its own for
+/// that very file. Both sides are made absolute first — resolving symlinks when
+/// the path exists, so a `$HOME` that is a symlink still matches, and falling
+/// back to plain absolutisation when it does not.
+fn is_inside(path: &Path, dir: &Path) -> bool {
+    fn normalise(p: &Path) -> PathBuf {
+        p.canonicalize()
+            .or_else(|_| std::path::absolute(p))
+            .unwrap_or_else(|_| p.to_path_buf())
+    }
+    normalise(path).starts_with(normalise(dir))
 }
 
 /// Decide which config file and data directory to use, creating them if needed.
@@ -821,33 +828,57 @@ mod tests {
         let elsewhere = paths_for(PathBuf::from("/tmp/rssa-somewhere/config.toml"));
         assert!(!elsewhere.user_scoped);
         assert_eq!(elsewhere.data_dir, default_data_dir(false));
+    }
 
-        // And a RELATIVE path to the same file is the same file.
-        //
-        // `Path::starts_with` compares components of the string it is given, so
-        // `cd ~/.config/rssa && rssa server --config config.toml` was judged
-        // "not the user's" and opened a different database from the one the
-        // search ladder opens for that very file.
-        let dir = user_dir.join("rssa-relative-test");
-        if std::fs::create_dir_all(&dir).is_ok() {
-            let file = dir.join(CONFIG_FILE);
-            if std::fs::write(&file, "").is_ok() {
-                let previous = std::env::current_dir().ok();
-                if std::env::set_current_dir(&dir).is_ok() {
-                    let relative = paths_for(PathBuf::from(CONFIG_FILE));
-                    assert!(
-                        relative.user_scoped,
-                        "a relative path to a config in the user's directory is \
-                         still in the user's directory"
-                    );
-                    assert_eq!(relative.data_dir, named.data_dir);
-                    if let Some(previous) = previous {
-                        let _ = std::env::set_current_dir(previous);
-                    }
-                }
-            }
-            std::fs::remove_dir_all(&dir).ok();
+    /// A relative path to a file inside a directory is inside that directory.
+    ///
+    /// Tested on `is_inside` rather than by changing the process's working
+    /// directory: the version that did chdir was wrapped in three `is_ok()`
+    /// guards and skipped itself in silence wherever `$HOME` was unset or
+    /// read-only — which is exactly where CI runs — and mutated global state
+    /// that an assertion panic would never restore.
+    #[test]
+    fn a_path_is_inside_a_directory_however_it_is_spelled() {
+        let dir = std::env::temp_dir().join(format!("rssa-inside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a temp directory");
+        let file = dir.join(CONFIG_FILE);
+        std::fs::write(&file, "").expect("a file to point at");
+
+        assert!(is_inside(&file, &dir), "the obvious case");
+
+        // The case that made this a function: a directory reached through a
+        // symlink. `$HOME` is one on plenty of systems — `/home/u` pointing at
+        // `/mnt/data/u` — and a component-wise comparison of the two spellings
+        // says "not inside", so the same config file got a different data
+        // directory depending on which name it was reached by.
+        let linked = dir.with_extension("link");
+        std::fs::remove_file(&linked).ok();
+        if std::os::unix::fs::symlink(&dir, &linked).is_ok() {
+            assert!(
+                is_inside(&linked.join(CONFIG_FILE), &dir),
+                "a path through a symlink is inside the directory it points at"
+            );
+            assert!(
+                is_inside(&file, &linked),
+                "and so is the directory named through one"
+            );
+            std::fs::remove_file(&linked).ok();
         }
+
+        assert!(
+            is_inside(&file, &dir.join(".")),
+            "a directory spelled with a `.` is the same directory"
+        );
+        assert!(
+            !is_inside(Path::new("/nowhere/else/config.toml"), &dir),
+            "but not something outside it"
+        );
+
+        // A path that does not exist cannot be canonicalised and must still be
+        // judged — `absolute` is the fallback.
+        assert!(is_inside(&dir.join("not-written-yet.toml"), &dir));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

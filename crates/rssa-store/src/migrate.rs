@@ -34,6 +34,11 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "source_extract_rules",
         sql: include_str!("../../../migrations/0003_source_extract_rules.surql"),
     },
+    Migration {
+        version: 4,
+        name: "run_started_index",
+        sql: include_str!("../../../migrations/0004_run_started_index.surql"),
+    },
 ];
 
 #[derive(Debug, SurrealValue)]

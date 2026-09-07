@@ -325,7 +325,13 @@ async fn move_in_pager(app: &mut App, delta: isize) {
     // direction `K` is for — skipped the real successor entirely, and marked
     // the story it landed on as read. Every other reader action was already
     // pinned; this one was not.
-    let Some(current) = app
+    // Falls back to the cursor when the article has left the window.
+    //
+    // `pager` already draws "This item is no longer in the list" for that
+    // state, and returning here left `J` and `K` dead in it — no movement, no
+    // message, nothing to do but `q`. Reading item 196 of a 200-row window and
+    // having a burst of new stories push it out is an ordinary Tuesday.
+    let current = app
         .focused_item()
         .and_then(|item| item.id.clone())
         .and_then(|id| {
@@ -333,9 +339,7 @@ async fn move_in_pager(app: &mut App, delta: isize) {
                 .iter()
                 .position(|i| i.id.as_ref().is_some_and(|k| k == &id))
         })
-    else {
-        return;
-    };
+        .unwrap_or_else(|| app.selected.min(count - 1));
 
     let next = current as isize + delta;
     if next < 0 || next as usize >= count {
@@ -974,6 +978,37 @@ mod tests {
         move_in_pager(&mut app, 1).await;
         match &app.mode {
             Mode::Reading { item, .. } => assert_eq!(item, "i2"),
+            other => panic!("still reading, surely: {other:?}"),
+        }
+    }
+
+    /// The reader still moves when the article has scrolled out of the window.
+    ///
+    /// `pager` draws "This item is no longer in the list" for that state, and
+    /// stepping from the pinned article returned without moving in it — `J` and
+    /// `K` dead, no message, nothing to do but `q`. Reading item 196 of a
+    /// 200-row window when a burst of new stories arrives is ordinary.
+    #[tokio::test]
+    async fn the_pager_still_moves_when_the_article_has_left_the_list() {
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "First"), item("i2", "Second")];
+        app.selected = 1;
+        app.mode = Mode::Reading {
+            item: "gone".into(),
+            scroll: 0,
+        };
+        assert!(
+            app.focused_item().is_none(),
+            "the pinned article is not in the list, or this test proves nothing"
+        );
+
+        move_in_pager(&mut app, -1).await;
+        match &app.mode {
+            Mode::Reading { item, .. } => assert_eq!(
+                item, "i1",
+                "it must fall back to the cursor rather than doing nothing"
+            ),
             other => panic!("still reading, surely: {other:?}"),
         }
     }

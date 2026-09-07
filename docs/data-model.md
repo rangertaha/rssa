@@ -47,6 +47,22 @@ became a feed that failed on every run for ever. The interesting fields:
 **`topic`** — a tag: a name, a slug and a description. Nothing derives one; items carry topics because someone put them there.
 
 **`run`** — one fetch, with its outcome and counts. What `rssa feed runs` shows.
+`run_started` on `started_at` is what retention's sweep uses; without it every
+sweep scanned the whole table, and the sweep is on by default.
+
+## Filters are written, not guarded
+
+A query names only the conditions the caller gave. `Items::list` and
+`Items::search` used to be one fixed statement with `($param = NONE OR …)`
+guards, which reads beautifully and cannot use an index: SurrealDB considers
+indexes only when every conjunct is ANDed, and each of those guards is an OR.
+So `?feed=<id>&limit=50` — the TUI's item view, on a timer — read every row in
+`item`, bodies and all, sorted the lot in memory and returned fifty, with
+`item_source_pub` sitting unused; and `rssa search` never let the FULLTEXT
+indexes drive the scan, using them only to test each row it had already read.
+
+If you add a filter, add its clause to the `WHERE` the same way, and check that
+the index you expect to serve it exists below.
 
 ## The two indexes that carry the weight
 

@@ -516,6 +516,24 @@ pub struct ExportReport {
     /// Items the destination already had. Only the SurrealDB exporter, which
     /// enforces the unique fingerprint index, reports these.
     pub duplicates: u64,
+    /// Items the destination refused, with the first reason.
+    ///
+    /// A batch is not all-or-nothing: an exporter that stores most of a batch
+    /// and fails on the rest has done something, and saying so is the only way
+    /// the run can be both honest about what landed and honest about what did
+    /// not. Without this the choice was between throwing the batch away over
+    /// one item and reporting a clean success — and the second is how one
+    /// duplicate could hide forty-nine write conflicts, leaving the feed
+    /// reading as perfectly healthy.
+    pub failed: Option<Failures>,
+}
+
+/// What an exporter could not deliver.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Failures {
+    pub count: u64,
+    /// The first one, for the operator to act on.
+    pub first: String,
 }
 
 impl ExportReport {
@@ -523,6 +541,7 @@ impl ExportReport {
         Self {
             exported: n as u64,
             duplicates: 0,
+            failed: None,
         }
     }
 }

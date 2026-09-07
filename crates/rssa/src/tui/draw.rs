@@ -43,8 +43,19 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         return;
     }
 
+    // Same for the help, and for the same reason: clamping only inside the
+    // renderer left the mode holding a scroll far past the end, so pressing
+    // Space a few times and then PageUp painted identical frames until the
+    // stored number came back into range — the keys looked broken.
+    if let Mode::Help { scroll } = app.mode {
+        let clamped = help_overlay(frame, scroll, area);
+        if let Mode::Help { scroll } = &mut app.mode {
+            *scroll = clamped;
+        }
+        return;
+    }
+
     match &app.mode {
-        Mode::Help { scroll } => help_overlay(frame, *scroll, area),
         Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
         Mode::Prompt(prompt) => prompt_overlay(frame, prompt, area),
         Mode::Tagging { item, cursor, .. } => tag_overlay(frame, app, item, *cursor, area),
@@ -834,7 +845,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-/// The key list, full screen and scrollable.
+/// The key list, full screen and scrollable. Returns the scroll it used.
 ///
 /// It used to be an overlay at 70% by 80% of the terminal with no scroll and no
 /// cursor, and the text is forty lines: on 80x24 it showed the first dozen keys
@@ -842,7 +853,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
 /// reader's own keys, and the line telling you how to close it. `log_view` and
 /// the tag picker window their content for exactly this reason; help did not.
 /// Full screen buys ten more lines, and the scroll covers the rest at any size.
-fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) {
+fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
     frame.render_widget(Clear, area);
 
     let text = vec![
@@ -919,6 +930,7 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) {
     let scroll = scroll.min(total.saturating_sub(area.height));
 
     frame.render_widget(paragraph.scroll((scroll, 0)), area);
+    scroll
 }
 
 /// The pager: one article, full screen, scrolled.

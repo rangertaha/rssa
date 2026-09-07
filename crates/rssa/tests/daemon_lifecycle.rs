@@ -162,11 +162,24 @@ fn check_reports_a_missing_config_file_rather_than_inventing_one() {
 /// A first run writes a config and uses the data directory beside it.
 ///
 /// This is the path every new installation takes, and it was covered by
-/// nothing. With `$HOME` redirected, `/etc/rssa` is not writable, so the daemon
-/// falls back to the XDG locations — and the data directory must follow, or the
-/// first run stores its feeds somewhere the second run will not look.
+/// nothing.
+///
+/// **Skipped where `/etc/rssa` is reachable.** The config ladder tries the
+/// system directory first, and redirecting `$HOME` does not change that — so as
+/// root, or on a machine with rssa installed system-wide, the daemon would
+/// correctly write `/etc/rssa/config.toml` and this test would both fail and
+/// leave files on the host. Saying so out loud beats a test that passes for the
+/// wrong reason on a developer's laptop and writes to `/etc` in CI.
 #[test]
 fn a_first_run_creates_its_config_and_stores_beside_it() {
+    if system_config_is_reachable() {
+        eprintln!(
+            "skipping: /etc/rssa is writable or already present, so a first run \
+             would correctly choose the system location rather than the user's"
+        );
+        return;
+    }
+
     let home = std::env::temp_dir().join(format!("rssa-first-run-{}", std::process::id()));
     std::fs::create_dir_all(&home).expect("a temp home");
 
@@ -213,4 +226,26 @@ fn a_first_run_creates_its_config_and_stores_beside_it() {
     );
 
     std::fs::remove_dir_all(&home).ok();
+}
+
+/// Whether a first run would choose `/etc/rssa` over the user's directory.
+///
+/// The ladder takes an existing `/etc/rssa/config.toml` first, and failing that
+/// tries to CREATE one there, falling back to XDG only on a permission error.
+fn system_config_is_reachable() -> bool {
+    let system = std::path::Path::new("/etc/rssa");
+    if system.join("config.toml").is_file() {
+        return true;
+    }
+    // Writable `/etc` means the daemon would create it there. Asked by trying,
+    // which is the only answer that accounts for root, permissions and
+    // read-only mounts at once — and cleaned up straight away.
+    let probe = system.with_extension("probe");
+    match std::fs::create_dir_all(&probe) {
+        Ok(()) => {
+            std::fs::remove_dir(&probe).ok();
+            true
+        }
+        Err(_) => false,
+    }
 }

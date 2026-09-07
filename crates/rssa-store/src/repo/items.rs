@@ -151,24 +151,55 @@ impl<'a> Items<'a> {
             filter.limit.min(1000)
         };
 
+        // The WHERE names only the filters the caller gave.
+        //
+        // It used to be one fixed string of `($p = NONE OR …)` guards, which
+        // reads well and cannot use an index: SurrealDB's planner only
+        // considers indexes when every conjunct is ANDed
+        // (`idx/planner/plan.rs` — index selection and the order-backed scan
+        // both live inside `if p.all_and`), and each of those guards is an OR.
+        // So `?feed=<id>&limit=50` — the TUI's item view, on a timer — read
+        // every row in `item`, `content` and all, sorted the lot in memory and
+        // returned fifty. `item_source_pub` on `(source, published_at)` is
+        // exactly the index for it and was never touched.
+        let mut wheres: Vec<&str> = Vec::new();
+        if filter.source.is_some() {
+            wheres.push("source = type::record('source', $src)");
+        }
+        if filter.topic.is_some() {
+            wheres.push("type::record('topic', $topic) IN topics");
+        }
+        if filter.since.is_some() {
+            wheres.push("fetched_at >= $since");
+        }
+        if filter.unread_only {
+            wheres.push("read = false");
+        }
+        if filter.starred_only {
+            wheres.push("starred = true");
+        }
+
+        let sql = format!(
+            "SELECT * FROM item{}
+             ORDER BY published_at DESC, fetched_at DESC, id DESC
+             LIMIT $limit START $offset",
+            if wheres.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n             WHERE {}",
+                    wheres.join("\n               AND ")
+                )
+            }
+        );
+
         let mut res = self
             .store
             .db()
-            .query(
-                "SELECT * FROM item
-                 WHERE ($src   = NONE OR source = type::record('source', $src))
-                   AND ($topic = NONE OR type::record('topic', $topic) IN topics)
-                   AND ($since = NONE OR fetched_at >= $since)
-                   AND ($unread = false OR read = false)
-                   AND ($starred = false OR starred = true)
-                 ORDER BY published_at DESC, fetched_at DESC, id DESC
-                 LIMIT $limit START $offset",
-            )
+            .query(sql)
             .bind(("src", filter.source.as_ref().map(|s| s.0.clone())))
             .bind(("topic", filter.topic.as_ref().map(|t| t.0.clone())))
             .bind(("since", filter.since.map(Datetime::from)))
-            .bind(("unread", filter.unread_only))
-            .bind(("starred", filter.starred_only))
             .bind(("limit", limit as i64))
             .bind(("offset", filter.offset as i64))
             .await
@@ -240,15 +271,35 @@ impl<'a> Items<'a> {
             .map(|t| RecordId::new(table::TOPIC, t.0.as_str()))
             .collect();
 
+        let sql = if topic_records.is_empty() {
+            "SELECT *, search::score(1) + search::score(2) AS score FROM item
+             WHERE (title @1@ $q OR summary @2@ $q)
+             ORDER BY score DESC, id DESC
+             LIMIT $limit"
+        } else {
+            "SELECT *, search::score(1) + search::score(2) AS score FROM item
+             WHERE (title @1@ $q OR summary @2@ $q)
+               AND topics ANYINSIDE $topics
+             ORDER BY score DESC, id DESC
+             LIMIT $limit"
+        };
+
         let mut res = self
             .store
             .db()
             .query(
-                "SELECT *, search::score(1) + search::score(2) AS score FROM item
-                 WHERE (title @1@ $q OR summary @2@ $q)
-                   AND ($topics = [] OR topics ANYINSIDE $topics)
-                 ORDER BY score DESC, id DESC
-                 LIMIT $limit",
+                // The topic filter is added only when there is one. As a
+                // `($topics = [] OR …)` guard it was an OR in the WHERE, and
+                // SurrealDB only considers indexes when every conjunct is
+                // ANDed — so the FULLTEXT indexes never drove the search.
+                // They still matched, per row, over a scan of the whole table:
+                // `docs/data-model.md` says they exist to back `rssa search`,
+                // and they were serving only as a membership oracle.
+                //
+                // The `title @1@ $q OR summary @2@ $q` disjunction is left as
+                // it is: both sides are index-backed, which is the case the
+                // planner's `MultiIndex` path is for.
+                sql,
             )
             .bind(("q", query.to_string()))
             .bind(("topics", topic_records))

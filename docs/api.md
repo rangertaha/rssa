@@ -74,6 +74,14 @@ not leave the scraper's selectors behind for the plugin loader to keep reading,
 and `{"config": {}}` has to be a way to clear a feed's config rather than a
 no-op. Send the whole config you want, not the delta.
 
+`PATCH /api/v1/domains/{id} {"enabled": …}` is a **site-wide switch, not an
+undo**. It writes the flag to every feed beneath the domain, so enabling a site
+enables all of them — including any you had disabled individually beforehand.
+The per-feed state is not remembered across a site-wide disable, and restoring
+it would mean recording, per source, whether the site or the operator turned it
+off. If you keep a feed disabled inside an otherwise-active site, re-check it
+after a domain disable/enable cycle.
+
 A field that is nullable takes `null` to mean **clear it**, which is different
 from leaving it out: `PATCH {"title": null}` removes a feed's stored title and
 lets the publisher's be adopted again, while a body with no `title` key leaves

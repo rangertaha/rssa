@@ -2150,4 +2150,10 @@ async fn scanning_is_refused_when_its_downloader_is_off() {
         h.client.feeds().await.unwrap().is_empty(),
         "nothing must have been created"
     );
+    assert!(
+        h.client.domains().await.unwrap().is_empty(),
+        "not even the domain — the check used to sit below `Domains::ensure`, \
+         which is a real insert, so a refused scan left a site behind with no \
+         feeds under it"
+    );
 }

@@ -43,78 +43,9 @@
 //! in step, a guard exception that must be extended. So the population is
 //! enumerated here instead: every multi-statement query in the crate, checked.
 
-use std::path::Path;
+mod scan;
 
-/// The whole crate, not only `src/repo`.
-///
-/// `migrate.rs` is not in `src/repo`, and it applies a migration in one query
-/// and records that it was applied in another — a failure between the two
-/// re-applies it on the next boot. Every migration shipped so far is idempotent
-/// DDL, so that is a near-miss rather than a live defect; the first one that
-/// carries a backfill makes it a real one.
-fn source_files() -> Vec<(String, String)> {
-    fn walk(dir: &Path, out: &mut Vec<(String, String)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, out);
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                if let (Some(name), Ok(text)) = (path.file_name(), std::fs::read_to_string(&path)) {
-                    out.push((name.to_string_lossy().into_owned(), text));
-                }
-            }
-        }
-    }
-
-    let mut out = Vec::new();
-    walk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut out);
-    out
-}
-
-/// Every `.query(…)` argument in the repositories, with its file and line.
-fn queries() -> Vec<(String, usize, String)> {
-    let mut out = Vec::new();
-
-    for (name, source) in source_files() {
-        // From each `.query(` to its matching `)`, tracking string literals so a
-        // `)` inside SQL does not end the call early. Byte offsets throughout:
-        // these files have em dashes in their comments, and mixing char counts
-        // with byte indices panics on the first one.
-        for (offset, _) in source.match_indices(".query(") {
-            let line = source[..offset].matches('\n').count() + 1;
-            let mut depth = 0usize;
-            let mut in_string = false;
-            let mut text = String::new();
-
-            for c in source[offset + ".query".len()..].chars() {
-                if c == '"' {
-                    in_string = !in_string;
-                }
-                if !in_string {
-                    if c == '(' {
-                        depth += 1;
-                        if depth == 1 {
-                            continue;
-                        }
-                    } else if c == ')' {
-                        depth -= 1;
-                        if depth == 0 {
-                            break;
-                        }
-                    }
-                }
-                text.push(c);
-            }
-
-            out.push((name.clone(), line, text));
-        }
-    }
-
-    out
-}
+use scan::{queries, source_files};
 
 #[test]
 fn the_query_scanner_actually_finds_queries() {
