@@ -834,7 +834,6 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-
 /// The key list, full screen and scrollable.
 ///
 /// It used to be an overlay at 70% by 80% of the terminal with no scroll and no
