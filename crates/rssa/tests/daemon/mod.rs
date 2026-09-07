@@ -77,6 +77,10 @@ impl Daemon {
         )
         .expect("writing the config");
 
+        Self::spawn(dir, config_file)
+    }
+
+    fn spawn(dir: PathBuf, config_file: PathBuf) -> Daemon {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rssa"))
             .arg("server")
             .arg("--config")
@@ -171,6 +175,41 @@ impl Daemon {
         };
         mcp.handshake();
         mcp
+    }
+}
+
+/// Poll until something is true, or fail the test saying what was waited for.
+///
+/// Fetching is asynchronous: `--now` queues a run, and the items appear when
+/// the pipeline has finished with them.
+pub fn eventually(what: &str, mut check: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while std::time::Instant::now() < deadline {
+        if check() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    panic!("timed out waiting for: {what}");
+}
+
+impl Daemon {
+    /// Stop the daemon and start another on the same config and database.
+    ///
+    /// What a restart really is: the migrations run again over an existing
+    /// store, the scheduler loads what is there, and everything tracked must
+    /// still be tracked.
+    pub fn restart(self) -> Daemon {
+        let dir = self.dir.clone();
+        let config_file = dir.join("config.toml");
+        // `self` owns the child and the directory; take the directory back
+        // before its `Drop` removes it.
+        let mut daemon = self;
+        let _ = daemon.child.kill();
+        let _ = daemon.child.wait();
+        daemon.dir = std::env::temp_dir().join("rssa-e2e-already-gone");
+
+        Daemon::spawn(dir, config_file)
     }
 }
 
@@ -285,5 +324,113 @@ impl Drop for Mcp {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+/// A publisher to fetch from: a few fixed documents over real HTTP.
+///
+/// Hand-rolled on a `TcpListener` rather than pulled in as a dependency,
+/// because the point of these tests is that nothing between the daemon and the
+/// wire is a test double. It answers one request per connection and closes,
+/// which is all reqwest needs.
+pub struct Origin {
+    pub addr: String,
+    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Origin {
+    pub fn start() -> Origin {
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("an ephemeral port for the origin");
+        let addr = listener
+            .local_addr()
+            .expect("the bound address")
+            .to_string();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counter = hits.clone();
+
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+
+                // The request line is all we need to route on.
+                let mut reader =
+                    BufReader::new(stream.try_clone().expect("cloning the connection"));
+                let mut request = String::new();
+                if reader.read_line(&mut request).is_err() {
+                    continue;
+                }
+                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+
+                let (content_type, body) = document(&path);
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.flush();
+            }
+        });
+
+        Origin { addr, hits }
+    }
+
+    pub fn url(&self, path: &str) -> String {
+        format!("http://{}{path}", self.addr)
+    }
+
+    /// How many requests it has answered, for tests about fetching at all.
+    pub fn hits(&self) -> usize {
+        self.hits.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+/// What the origin serves, by path.
+fn document(path: &str) -> (&'static str, String) {
+    match path {
+        // No robots.txt: the standard says that allows everything, and the
+        // daemon's own robots handling is tested in `rssa-plugins`.
+        "/robots.txt" => ("text/plain", String::new()),
+
+        // A feed whose fields are HTML, so extraction rules have something to
+        // do — and whose titles are distinctive enough to search for.
+        "/feed.xml" => (
+            "application/rss+xml",
+            r#"<?xml version="1.0"?><rss version="2.0"><channel>
+                 <title>Example News</title><link>http://example.com</link>
+                 <item>
+                   <title>Example News | World | Ada writes a compiler</title>
+                   <link>http://example.com/compiler</link>
+                   <guid>compiler-1</guid>
+                   <description><![CDATA[
+                     <div class="promo"><h1>Subscribe today</h1></div>
+                     <div class="article">
+                       <h1>Ada writes a compiler</h1>
+                       <p class="byline">Ada Lovelace</p>
+                       <p>She did, and it worked.</p>
+                     </div>]]></description>
+                 </item>
+                 <item>
+                   <title>Grace debugs a moth</title>
+                   <link>http://example.com/moth</link>
+                   <guid>moth-1</guid>
+                   <description>A literal one.</description>
+                 </item>
+               </channel></rss>"#
+                .to_string(),
+        ),
+
+        // A page advertising the feed above, for discovery.
+        "/" => (
+            "text/html",
+            "<html><head><title>Example News</title>\
+             <link rel=\"alternate\" type=\"application/rss+xml\" href=\"/feed.xml\">\
+             </head><body><p>Hello.</p></body></html>"
+                .to_string(),
+        ),
+
+        _ => ("text/plain", "not found".to_string()),
     }
 }
