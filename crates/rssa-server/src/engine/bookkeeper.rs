@@ -12,7 +12,7 @@
 //! * the exponential backoff that stops a broken feed being hammered
 
 use chrono::Utc;
-use rssa_core::bus::{Event, EventBus, Fault};
+use rssa_core::bus::{Event, Fault};
 use rssa_core::config::BackoffConfig;
 use rssa_core::model::{RunStatus, SourceId};
 use rssa_store::Store;
@@ -29,13 +29,31 @@ use uuid::Uuid;
 const PERMANENT_HEAD_START: u32 = 5;
 
 /// Consume events and persist their consequences until cancelled.
+/// Takes the receiver, not the bus.
+///
+/// Two reasons, and the second is why it is a parameter rather than something
+/// this function makes for itself.
+///
+/// **It must not hold a sender.** An `EventBus` is one, so holding it kept the
+/// sender count above zero for ever and `RecvError::Closed` — the only
+/// self-terminating exit — became dead code. A task that can only be stopped by
+/// its token then outlives anything that forgets to cancel it: `Server::serve`
+/// returning `Err` from `axum::serve` skips `lanes_finished()`, and this task
+/// went on running with a `Store` handle and an `open` map whose rows stay
+/// `status = running` until retention deletes them.
+///
+/// **It must subscribe before the lanes start.** A broadcast receiver sees only
+/// what is sent after it subscribes, and `subscribe()` on the first poll of a
+/// spawned task happens after every lane has been spawned — so a startup
+/// catch-up job could publish `RunStarted` into a bus nobody was reading yet,
+/// and its `run` row would never be written at all. `Engine::start` subscribes
+/// on its own thread of control and hands the receiver over.
 pub async fn run(
     store: Store,
     backoff: BackoffConfig,
-    events: EventBus,
+    mut stream: tokio::sync::broadcast::Receiver<rssa_core::bus::Event>,
     lanes_done: CancellationToken,
 ) {
-    let mut stream = events.subscribe();
     // Engine run id -> the `run` record it opened.
     let mut open: HashMap<Uuid, String> = HashMap::new();
 
@@ -389,16 +407,14 @@ mod tests {
 
         let events = EventBus::new(1);
         let lanes_done = CancellationToken::new();
-        let book = tokio::spawn(run(
-            store.clone(),
-            backoff(),
-            events.clone(),
-            lanes_done.clone(),
-        ));
+        // Subscribed here, before the spawn, exactly as `Engine::start` does —
+        // a broadcast receiver sees only what is sent after it subscribes, and
+        // a task's first poll happens after the spawn returns. This test used
+        // to spin waiting for the subscription to appear, which is the shape of
+        // the race the engine had.
+        let stream = events.subscribe();
+        let book = tokio::spawn(run(store.clone(), backoff(), stream, lanes_done.clone()));
 
-        // A broadcast subscriber only sees what is sent after it subscribes,
-        // and `run` subscribes on its first poll — which a spawn has not yet
-        // reached.
         while events.subscriber_count() == 0 {
             tokio::task::yield_now().await;
         }

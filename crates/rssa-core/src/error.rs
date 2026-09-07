@@ -52,6 +52,48 @@ pub enum Error {
 }
 
 impl Error {
+    /// Whose failure this is.
+    ///
+    /// **The one place that decides.** The question was answered at five
+    /// independent sites, and the only catch-all — `match e { Config |
+    /// UnknownPlugin => Ours, _ => Publisher }` — charged the publisher for
+    /// everything else. That is not a safe default: a typo in
+    /// `[downloaders.jsonapi.headers]` deserialises fine, passes preflight, and
+    /// then fails every fetch with `Error::Plugin` — which the catch-all read
+    /// as the publisher refusing us, so the feed took a failure and walked to
+    /// the six-hour backoff cap for a mistake in `config.toml`. The same
+    /// applied to `Store`, `Invalid` and `Other` on that path.
+    ///
+    /// The match is exhaustive on purpose: a new variant is a compile error
+    /// here, which is the only way this stays right. When you add one, ask what
+    /// it means for the publisher whose feed happened to be in flight.
+    pub fn fault(&self) -> crate::bus::Fault {
+        use crate::bus::Fault;
+        match self {
+            // Ours: the operator's configuration, our own plugins, our own
+            // database, our own shutdown, our own bug.
+            Error::Config(_)
+            | Error::UnknownPlugin { .. }
+            | Error::Schedule { .. }
+            | Error::Store(_)
+            | Error::Cancelled(_)
+            | Error::Invalid(_)
+            | Error::Other(_) => Fault::Ours,
+
+            // The publisher's: what happened when we went to their server, and
+            // what we found when we got there.
+            //
+            // `Plugin` belongs here because that is what a downloader returns
+            // for a document that is not what it claims to be — "not a
+            // parseable feed" is the publisher's business, and a feed that has
+            // stopped being a feed is exactly what the backoff curve is for.
+            // A plugin reporting on OUR configuration must not use it: see the
+            // header validation in `rssa_plugins::http`, which returns
+            // `Error::Config` for a name or value out of `config.toml`.
+            Error::Http(_) | Error::NotFound(_) | Error::Plugin { .. } => Fault::Publisher,
+        }
+    }
+
     /// A permanent plugin failure. The engine will not retry this run.
     pub fn plugin(plugin: impl Into<String>, source: impl Into<anyhow::Error>) -> Self {
         Error::Plugin {

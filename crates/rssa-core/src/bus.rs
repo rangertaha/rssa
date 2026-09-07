@@ -132,16 +132,14 @@ impl From<&crate::Error> for DownloadError {
             message: e.to_string(),
             transient: e.is_transient(),
             cancelled: e.is_cancelled(),
-            // A configuration fault is OURS by definition — the operator
-            // switched a downloader off, or named one this build does not
-            // have. Charging it to the publisher walked forty healthy feeds up
-            // the backoff curve to the six-hour cap for an edit to
-            // `config.toml`, which is the very failure the switch-off was
-            // added to prevent, reproduced by the fix for it.
-            fault: match e {
-                crate::Error::Config(_) | crate::Error::UnknownPlugin { .. } => Fault::Ours,
-                _ => Fault::Publisher,
-            },
+            // Asked of the error itself — see `Error::fault`, whose match is
+            // exhaustive so a new variant cannot quietly default to blaming
+            // the publisher. This was a two-arm match with a `_ =>
+            // Fault::Publisher` catch-all, and everything it did not name —
+            // `Store`, `Invalid`, `Other`, and a plugin error raised over the
+            // operator's own configuration — walked a healthy feed up the
+            // backoff curve.
+            fault: e.fault(),
         }
     }
 }

@@ -625,10 +625,19 @@ fn paths_for(config_file: PathBuf) -> Paths {
 /// the path exists, so a `$HOME` that is a symlink still matches, and falling
 /// back to plain absolutisation when it does not.
 fn is_inside(path: &Path, dir: &Path) -> bool {
+    // A path that does not exist cannot be canonicalised, so its PARENT is
+    // canonicalised instead and the file name put back. Canonicalising one side
+    // and merely absolutising the other made them disagree wherever a parent is
+    // a symlink — `/var` on macOS, `TMPDIR` on plenty of Linux boxes — which is
+    // exactly the case this function was written for.
     fn normalise(p: &Path) -> PathBuf {
-        p.canonicalize()
-            .or_else(|_| std::path::absolute(p))
-            .unwrap_or_else(|_| p.to_path_buf())
+        if let Ok(real) = p.canonicalize() {
+            return real;
+        }
+        match (p.parent(), p.file_name()) {
+            (Some(parent), Some(name)) => normalise(parent).join(name),
+            _ => std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf()),
+        }
     }
     normalise(path).starts_with(normalise(dir))
 }
@@ -851,9 +860,15 @@ mod tests {
         // `/mnt/data/u` — and a component-wise comparison of the two spellings
         // says "not inside", so the same config file got a different data
         // directory depending on which name it was reached by.
-        let linked = dir.with_extension("link");
-        std::fs::remove_file(&linked).ok();
-        if std::os::unix::fs::symlink(&dir, &linked).is_ok() {
+        //
+        // Unix only: `std::os::unix` does not compile on Windows, which the
+        // release workflow builds. It was the one `std::os::unix` reference in
+        // the workspace and it was ungated.
+        #[cfg(unix)]
+        {
+            let linked = dir.with_extension("link");
+            std::fs::remove_file(&linked).ok();
+            std::os::unix::fs::symlink(&dir, &linked).expect("a symlink");
             assert!(
                 is_inside(&linked.join(CONFIG_FILE), &dir),
                 "a path through a symlink is inside the directory it points at"
@@ -861,6 +876,12 @@ mod tests {
             assert!(
                 is_inside(&file, &linked),
                 "and so is the directory named through one"
+            );
+            assert!(
+                is_inside(&linked.join("not-written-yet.toml"), &dir),
+                "including a file that does not exist yet, whose parent is the \
+                 symlink — one side canonicalised and the other merely made \
+                 absolute is how the two spellings disagreed"
             );
             std::fs::remove_file(&linked).ok();
         }

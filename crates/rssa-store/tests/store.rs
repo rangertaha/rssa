@@ -1087,3 +1087,68 @@ async fn pruning_runs_is_batched_and_keeps_what_is_recent() {
         "and the one after it must stay"
     );
 }
+
+/// Sixteen concurrent writes to one source all land.
+///
+/// **A smoke test, not the guard.** It does not reproduce the write conflict
+/// the retry exists for — the in-memory engine serialises these without
+/// contending, as the probe for this test showed — so it would pass with the
+/// retry removed. What bites is `repo::retrying`'s own unit test, which injects
+/// the conflict. This one is kept for what it does prove: that the two writers
+/// the API actually has do not corrupt each other.
+#[tokio::test]
+async fn concurrent_writes_to_one_source_all_land() {
+    let store = store().await;
+    let source = a_source(&store, "https://example.com/contended.xml").await;
+
+    // Two writers on one row, the shape the API and the scheduler make.
+    let rules = std::iter::repeat_n((), 8).enumerate().map(|(i, _)| {
+        let store = store.clone();
+        let id = source.id.clone();
+        async move {
+            store
+                .sources()
+                .set_extract_rules(
+                    &id,
+                    &[ExtractRule {
+                        field: Some(ItemField::Title),
+                        kind: RuleKind::Css,
+                        value: format!("h{i}"),
+                        rules: Vec::new(),
+                    }],
+                )
+                .await
+        }
+    });
+    let updates = std::iter::repeat_n((), 8).map(|_| {
+        let store = store.clone();
+        let id = source.id.clone();
+        async move {
+            store
+                .sources()
+                .update(
+                    &id,
+                    SourceUpdate {
+                        schedules: Some(vec!["@hourly".into()]),
+                        ..Default::default()
+                    },
+                )
+                .await
+        }
+    });
+
+    // Spawned, so they really are concurrent rather than merely interleaved.
+    let mut set = tokio::task::JoinSet::new();
+    for write in rules {
+        set.spawn(write);
+    }
+    for write in updates {
+        set.spawn(write);
+    }
+
+    while let Some(joined) = set.join_next().await {
+        joined
+            .expect("no writer panicked")
+            .expect("a write that lost a race must be retried, not returned as a 500");
+    }
+}

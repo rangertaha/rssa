@@ -225,6 +225,11 @@ impl<'a> Sources<'a> {
     /// outright and leaves the unnamed ones alone, which is the documented
     /// contract.
     pub async fn update(&self, id: &SourceId, update: SourceUpdate) -> Result<Source> {
+        // Same race as `set_extract_rules`: the engine writes this row too.
+        crate::repo::retrying("updating a source", || self.update_once(id, update.clone())).await
+    }
+
+    async fn update_once(&self, id: &SourceId, update: SourceUpdate) -> Result<Source> {
         if update.is_empty() {
             return self
                 .get(id)
@@ -351,6 +356,21 @@ impl<'a> Sources<'a> {
     /// "merge two trees" has no answer a user could predict. `rssa feed rules`
     /// shows what is stored and sets what you give it.
     pub async fn set_extract_rules(
+        &self,
+        id: &SourceId,
+        rules: &[rssa_core::model::ExtractRule],
+    ) -> Result<Source> {
+        // Retried on a lost race: the scheduler writes `next_run` on this same
+        // row on every tick, so a `PATCH` that lands on the wrong millisecond
+        // came back as a 500 about the key-value store for a request that was
+        // perfectly correct. The end-to-end suite caught it as a flaky test.
+        crate::repo::retrying("setting extraction rules", || {
+            self.set_extract_rules_once(id, rules)
+        })
+        .await
+    }
+
+    async fn set_extract_rules_once(
         &self,
         id: &SourceId,
         rules: &[rssa_core::model::ExtractRule],

@@ -136,6 +136,11 @@ impl Engine {
             "engine starting"
         );
 
+        // The bookkeeper's subscription, taken before any lane exists — see
+        // `bookkeeper::run`. An engine-internal reader, so `subscribe` rather
+        // than `watch`, which counts outside observers.
+        let events_for_bookkeeper = channels.events.subscribe();
+
         let mut tasks = tokio::task::JoinSet::new();
 
         tasks.spawn(scheduler_lane(
@@ -170,12 +175,17 @@ impl Engine {
             lane::drain_budget(&cancel, lane::DRAIN_BUDGET),
         ));
 
-        // Subscribed before any lane can publish, so no run is missed.
+        // Subscribed HERE, before the lanes are spawned — not inside the task,
+        // whose first poll happens after them. A broadcast receiver sees only
+        // what is sent after it subscribes, so a startup catch-up job could
+        // otherwise publish `RunStarted` into a bus nobody was reading and its
+        // `run` row would never be written. The comment claiming this had been
+        // in place for some time; the subscription had not.
         let lanes_done = CancellationToken::new();
         let recorder = tokio::spawn(bookkeeper::run(
             store.clone(),
             config.scheduler.backoff.clone(),
-            channels.events.clone(),
+            events_for_bookkeeper,
             lanes_done.clone(),
         ));
 

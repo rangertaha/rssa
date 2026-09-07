@@ -189,8 +189,24 @@ pub async fn run(
             all_ours,
             any_not_modified,
             started,
+            expected,
             ..
         } = pending.remove(&run_id).expect("just inserted");
+
+        // Did EVERY downloader fail, or only some of them?
+        //
+        // The difference decides whether the run is the source's failure, and
+        // the empty-items path below used to ask only `!errors.is_empty()`.
+        // Consider the arrangement this lane exists for: `-d feed -d html`,
+        // where the publisher has removed `/feed.xml` but the page still works.
+        // On any poll where the page answers 304 — the steady state between
+        // publications — there are no items AND one error, so the run was
+        // recorded `Failed`, the source was charged a permanent failure, and
+        // the backoff put it out of reach for an hour. The downloader that was
+        // WORKING then stopped being polled, and its items were genuinely
+        // missed. The non-empty path forty lines down already gets this right:
+        // it carries the failure as `partial_error` and calls the run `Ok`.
+        let every_downloader_failed = errors.len() >= expected;
 
         let found: u64 = contributions
             .iter()
@@ -205,7 +221,7 @@ pub async fn run(
             let status = if !errors.is_empty() && all_cancelled {
                 // We stopped it, so it is not the source's failure.
                 RunStatus::Skipped
-            } else if !errors.is_empty() {
+            } else if every_downloader_failed && !errors.is_empty() {
                 RunStatus::Failed
             } else if any_not_modified {
                 RunStatus::Unchanged
@@ -222,7 +238,17 @@ pub async fn run(
                     ..Default::default()
                 },
                 elapsed_ms: started.elapsed().as_millis() as u64,
-                error: (!errors.is_empty()).then(|| errors.join("; ")),
+                // Reported either way: a partial failure that does not fail the
+                // run still has to reach the source's record, or `record_success`
+                // clears `last_error` and a publisher who has removed one of two
+                // endpoints looks perfectly healthy for ever.
+                error: (!errors.is_empty()).then(|| {
+                    if every_downloader_failed {
+                        errors.join("; ")
+                    } else {
+                        format!("some downloaders failed: {}", errors.join("; "))
+                    }
+                }),
                 // A downloader failing is usually the publisher's business: a
                 // 404, a refused connection, a document that is not a feed.
                 // Not when every failure was ours — a downloader that panicked
@@ -555,7 +581,9 @@ mod tests {
     ///
     /// The task is stopped by closing its input, which is also how the engine
     /// shuts it down, so the test exercises the real termination path.
-    async fn drive(results: Vec<DownloadResult>) -> (Vec<Batch>, Vec<rssa_core::bus::Event>) {
+    pub(super) async fn drive(
+        results: Vec<DownloadResult>,
+    ) -> (Vec<Batch>, Vec<rssa_core::bus::Event>) {
         let (channels, mut receivers) = rssa_core::bus::channels(Capacities::default());
         let mut events = channels.events.subscribe();
         let store = rssa_store::Store::memory().await.unwrap();
@@ -593,7 +621,7 @@ mod tests {
         (batches, seen)
     }
 
-    fn result(
+    pub(super) fn result(
         run_id: Uuid,
         downloader: &str,
         expected: usize,
@@ -986,5 +1014,100 @@ mod tests {
             vec![raw(Some("https://example.com/a"), "A")],
         )]);
         assert_eq!(items[0].provenance, vec!["feed"]);
+    }
+}
+
+#[cfg(test)]
+mod partial_failure_tests {
+    use super::tests::{drive, result};
+
+    /// One downloader failing does not fail the run when another answered.
+    ///
+    /// The arrangement this lane exists for: `-d feed -d html`, where the
+    /// publisher has removed `/feed.xml` and the page still works. On any poll
+    /// where the page answers 304 — the steady state between publications —
+    /// there are no items AND one error, and the run used to be recorded
+    /// `Failed`. The source was charged a permanent failure, the backoff put it
+    /// out of reach for about an hour, and the downloader that was WORKING
+    /// stopped being polled, so its items were genuinely missed. The feed then
+    /// flapped between `ok` and `backoff` for ever.
+    #[tokio::test]
+    async fn a_304_alongside_a_dead_downloader_is_not_a_failed_run() {
+        let run_id = uuid::Uuid::new_v4();
+        let (_batches, events) = drive(vec![
+            result(
+                run_id,
+                "feed",
+                2,
+                Err(rssa_core::bus::DownloadError {
+                    message: "404".into(),
+                    transient: false,
+                    cancelled: false,
+                    fault: Default::default(),
+                }),
+            ),
+            result(
+                run_id,
+                "html",
+                2,
+                Ok(rssa_core::plugin::Fetched::not_modified()),
+            ),
+        ])
+        .await;
+
+        let finished = events
+            .iter()
+            .find_map(|e| match e {
+                rssa_core::bus::Event::RunFinished {
+                    status,
+                    error,
+                    transient,
+                    ..
+                } => Some((*status, error.clone(), *transient)),
+                _ => None,
+            })
+            .expect("the run must be closed");
+
+        let (status, error, _transient) = finished;
+        assert_ne!(
+            status,
+            rssa_core::model::RunStatus::Failed,
+            "one dead downloader out of two, with the other answering 304, is \
+             not a failed run — recording it as one backs the source off and \
+             stops polling the downloader that works"
+        );
+        let error = error.expect("but the dead downloader must still be reported");
+        assert!(
+            error.contains("404"),
+            "or `record_success` clears `last_error` and the publisher who \
+             removed one of two endpoints looks healthy for ever: {error}"
+        );
+    }
+
+    /// Every downloader failing IS the source's failure.
+    #[tokio::test]
+    async fn a_run_where_everything_failed_is_still_failed() {
+        let run_id = uuid::Uuid::new_v4();
+        let (_batches, events) = drive(vec![result(
+            run_id,
+            "feed",
+            1,
+            Err(rssa_core::bus::DownloadError {
+                message: "404".into(),
+                transient: false,
+                cancelled: false,
+                fault: Default::default(),
+            }),
+        )])
+        .await;
+
+        let status = events
+            .iter()
+            .find_map(|e| match e {
+                rssa_core::bus::Event::RunFinished { status, .. } => Some(*status),
+                _ => None,
+            })
+            .expect("the run must be closed");
+        assert_eq!(status, rssa_core::model::RunStatus::Failed);
     }
 }

@@ -94,11 +94,16 @@ pub fn header_overrides(
 ) -> Result<reqwest::header::HeaderMap> {
     let mut out = reqwest::header::HeaderMap::new();
     for (name, value) in headers {
+        // `Error::config`, not `Error::plugin`: these come out of
+        // `[downloaders.*.headers]` in `config.toml`, so a typo here is the
+        // operator's and must not be charged to the publisher. As a plugin
+        // error it read as "their server refused us" — a space in a header name
+        // failed every fetch and walked each affected feed to the six-hour
+        // backoff cap, recorded against the publisher's URL.
         let name = reqwest::header::HeaderName::try_from(name.as_str())
-            .map_err(|_| Error::plugin("http", anyhow::anyhow!("invalid header name {name:?}")))?;
-        let value = reqwest::header::HeaderValue::from_str(value).map_err(|_| {
-            Error::plugin("http", anyhow::anyhow!("invalid value for header {name:?}"))
-        })?;
+            .map_err(|_| Error::config(format!("invalid header name {name:?}")))?;
+        let value = reqwest::header::HeaderValue::from_str(value)
+            .map_err(|_| Error::config(format!("invalid value for header {name:?}")))?;
         out.insert(name, value);
     }
     Ok(out)

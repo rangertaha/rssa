@@ -325,13 +325,19 @@ async fn move_in_pager(app: &mut App, delta: isize) {
     // direction `K` is for — skipped the real successor entirely, and marked
     // the story it landed on as read. Every other reader action was already
     // pinned; this one was not.
-    // Falls back to the cursor when the article has left the window.
+    // The article has left the window: close the reader and say so.
     //
-    // `pager` already draws "This item is no longer in the list" for that
-    // state, and returning here left `J` and `K` dead in it — no movement, no
-    // message, nothing to do but `q`. Reading item 196 of a 200-row window and
-    // having a burst of new stories push it out is an ordinary Tuesday.
-    let current = app
+    // Three behaviours were tried here and the first two were wrong. Returning
+    // early left `J` and `K` dead on the "no longer in the list" screen, with
+    // nothing to do but `q`. Falling back to `app.selected` was worse: that
+    // cursor is never resynced to the pinned article, so stepping from it
+    // landed on a story several places away from the one that had been on
+    // screen and marked THAT read — which is the defect the pinning was
+    // written to fix, reintroduced for the out-of-window case.
+    //
+    // There is no next article, because there is no current one. Leaving is the
+    // only honest answer, and it marks nothing.
+    let Some(current) = app
         .focused_item()
         .and_then(|item| item.id.clone())
         .and_then(|id| {
@@ -339,7 +345,11 @@ async fn move_in_pager(app: &mut App, delta: isize) {
                 .iter()
                 .position(|i| i.id.as_ref().is_some_and(|k| k == &id))
         })
-        .unwrap_or_else(|| app.selected.min(count - 1));
+    else {
+        app.mode = Mode::Normal;
+        app.set_status("that article is no longer in the list");
+        return;
+    };
 
     let next = current as isize + delta;
     if next < 0 || next as usize >= count {
@@ -982,18 +992,26 @@ mod tests {
         }
     }
 
-    /// The reader still moves when the article has scrolled out of the window.
+    /// When the article has left the window, the reader closes and says so.
     ///
-    /// `pager` draws "This item is no longer in the list" for that state, and
-    /// stepping from the pinned article returned without moving in it — `J` and
-    /// `K` dead, no message, nothing to do but `q`. Reading item 196 of a
-    /// 200-row window when a burst of new stories arrives is ordinary.
+    /// Stepping from the pinned article returned without moving — `J` and `K`
+    /// dead on the "no longer in the list" screen. Falling back to the cursor
+    /// instead was worse: `App::selected` is never resynced to the pinned
+    /// article, so it landed on a story several places from the one that had
+    /// been on screen and marked THAT read, which is the defect the pinning
+    /// exists to prevent.
     #[tokio::test]
-    async fn the_pager_still_moves_when_the_article_has_left_the_list() {
+    async fn the_pager_leaves_when_the_article_has_left_the_list() {
         let mut app = app();
         app.view = View::Items;
-        app.items = vec![item("i1", "First"), item("i2", "Second")];
-        app.selected = 1;
+        app.items = vec![
+            item("i1", "First"),
+            item("i2", "Second"),
+            item("i3", "Third"),
+        ];
+        // A cursor several rows from where the article was — the drift that
+        // makes falling back to it wrong.
+        app.selected = 0;
         app.mode = Mode::Reading {
             item: "gone".into(),
             scroll: 0,
@@ -1003,14 +1021,17 @@ mod tests {
             "the pinned article is not in the list, or this test proves nothing"
         );
 
-        move_in_pager(&mut app, -1).await;
-        match &app.mode {
-            Mode::Reading { item, .. } => assert_eq!(
-                item, "i1",
-                "it must fall back to the cursor rather than doing nothing"
-            ),
-            other => panic!("still reading, surely: {other:?}"),
-        }
+        move_in_pager(&mut app, 1).await;
+
+        assert_eq!(
+            app.mode,
+            Mode::Normal,
+            "there is no next article when there is no current one"
+        );
+        assert!(
+            app.items.iter().all(|i| !i.read),
+            "and nothing may be marked read on the way out"
+        );
     }
 
     /// `m` in the reader marks the article being read, not the row under it.

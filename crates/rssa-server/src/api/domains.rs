@@ -206,22 +206,31 @@ pub async fn scan(
     // whose port is None because 443 is https's default, so the key came back
     // as `example.com` and `ensure` created a SECOND record for one origin —
     // the exact defect DomainKey exists to prevent.
-    let (url, existing) = if let Some(explicit) = &request.url {
-        // Through `scan_url`, like the other branch: parsing it here directly
-        // skipped the http(s) check, so `{"url": "ftp://example.com/pub"}` was
-        // answered 200 and created a source the transport can never fetch —
-        // one that then failed on every poll and backed itself off. The same
-        // string is a 400 through every other door into the API.
-        (scan_url(explicit)?, None)
-    } else if let Some(domain) = find(&state, &id).await? {
-        // https is an assumption for a bare host, but the record is authoritative
-        // for the key, so a wrong guess about the scheme cannot split the domain.
-        let url = rssa_core::model::FetchableUrl::parse(&format!("https://{}/", domain.host))
-            .map_err(|e| ApiError::bad_request(format!("`{}`: {e}", domain.host)))?;
-        (url, Some(domain))
-    } else {
-        (scan_url(&id)?, None)
+    // The page to scan is what the caller named. The domain record, when we
+    // have one, settles only the KEY.
+    //
+    // Those are two different questions and answering both from the record was
+    // a regression: `rssa feed scan https://example.com/blog/` on a site
+    // already tracked threw the URL away and rebuilt `https://example.com/`, so
+    // it scanned the front page and reported the root as already tracked —
+    // `/blog/` never looked at. Worse for `http://127.0.0.1:8080/`, which came
+    // back as `https://…` and could not be fetched at all. The handler's own
+    // comment above says exactly this and the code stopped doing it.
+    //
+    // Rebuilding from the host is still right when the caller gave nothing but
+    // a host, and the record is still authoritative for the key: `example.com:443`
+    // rebuilt to a URL and re-derived would come back as `example.com` and
+    // `ensure` would create a second record for one origin.
+    let target = match &request.url {
+        // Through `scan_url`, like the bare-host branch: parsing it directly
+        // skipped the http(s) check, so `{"url": "ftp://…"}` was answered 200
+        // and created a source the transport can never fetch.
+        Some(explicit) => scan_url(explicit)?,
+        None => scan_url(&id)?,
     };
+
+    let existing = find(&state, &id).await?;
+    let url = target;
 
     let schedules = if request.schedules.is_empty() {
         state.engine.config.scheduler.default_schedules.clone()
@@ -351,9 +360,11 @@ pub(super) async fn find(state: &AppState, id: &str) -> ApiResult<Option<Domain>
     if let Some(domain) = state.engine.store.domains().get(&DomainId::new(id)).await? {
         return Ok(Some(domain));
     }
-    let Ok(key) = normalize_host(id) else {
-        return Ok(None);
-    };
+    // A malformed host is a bad request, not a missing site. Swallowing the
+    // error here turned `GET /api/v1/domains/ftp://example.com/pub` from a 400
+    // saying what is wrong with the string into a 404 saying there is no such
+    // site — which there could not be, because that is not a site name.
+    let key = normalize_host(id)?;
     Ok(state.engine.store.domains().by_host(&key).await?)
 }
 

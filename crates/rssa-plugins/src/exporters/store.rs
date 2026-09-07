@@ -75,8 +75,18 @@ impl Exporter for StoreExporter {
                 first: e.to_string(),
             });
 
-            // Nothing at all landed: the batch is a failure, not a partial one.
-            if report.exported == 0 {
+            // Nothing at all was accounted for: the batch is a failure, not a
+            // partial one.
+            //
+            // Duplicates count as accounted for. They are `Ok(None)` — the
+            // unique index settling a race between two runs of one source —
+            // and a batch of forty-nine of them plus one write conflict has
+            // lost nothing: every item is in the database. Failing it recorded
+            // the run `Failed` with `Fault::Ours`, which makes the bookkeeper
+            // skip BOTH `record_success` and `record_failure`, so `last_run`
+            // never advanced. The one conflict is still reported, on
+            // `report.failed`, which is what that field is for.
+            if report.exported == 0 && report.duplicates == 0 {
                 return Err(e);
             }
 
@@ -177,13 +187,21 @@ mod tests {
         assert!(!failures.first.is_empty(), "with a reason to act on");
     }
 
-    /// One duplicate must not hide a batch that otherwise failed entirely.
+    /// A duplicate does not hide a failure, even though it does not fail the
+    /// batch.
     ///
-    /// The first version returned `Ok` as soon as anything had "landed", and
-    /// counted a duplicate as landing — so a batch where the `dedupe` stage
-    /// missed one item and every other insert hit a write conflict was reported
-    /// as a clean success. `record_success` then cleared the source's failure
-    /// count, and the items were gone with nothing but a log line.
+    /// Both halves matter and they pulled against each other. Returning `Ok`
+    /// whenever anything had "landed" let one duplicate disguise forty-nine
+    /// write conflicts as a clean success, clearing the source's failure count.
+    /// Returning `Err` whenever nothing was newly EXPORTED failed a batch of
+    /// forty-nine genuine duplicates plus one conflict — items that are all in
+    /// the database — and a run recorded `Failed` with `Fault::Ours` makes the
+    /// bookkeeper skip both `record_success` and `record_failure`, so
+    /// `last_run` never advances.
+    ///
+    /// The answer is not in the `Ok`/`Err` boundary at all: the batch succeeds,
+    /// and the failure is reported on `report.failed`, which the export lane
+    /// folds into the run.
     #[tokio::test]
     async fn a_duplicate_does_not_disguise_a_batch_that_stored_nothing() {
         let store = store().await;
@@ -205,11 +223,17 @@ mod tests {
             vec![item(&source, "fp-1"), broken],
         );
 
-        let err = exporter
+        let report = exporter
             .export(&batch)
             .await
-            .expect_err("nothing new was stored, so the batch failed");
-        assert!(!err.to_string().is_empty(), "{err}");
+            .expect("the duplicate is in the database, so nothing was lost");
+        assert_eq!(report.exported, 0);
+        assert_eq!(report.duplicates, 1);
+
+        let failures = report
+            .failed
+            .expect("but the conflict must be reported, or one duplicate hides it");
+        assert_eq!(failures.count, 1);
     }
 
     /// A duplicate is not a failure and must not be reported as one.

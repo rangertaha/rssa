@@ -59,3 +59,100 @@ pub(crate) fn db_err(context: &str, e: impl std::fmt::Display) -> Error {
 pub(crate) fn is_unique_violation(message: &str) -> bool {
     message.contains("already contains")
 }
+
+/// True when the store lost a race and says so.
+///
+/// SurrealDB's message ends "This transaction can be retried", which is exactly
+/// what it means: two writers touched one row and one of them has to go again.
+fn is_write_conflict(message: &str) -> bool {
+    message.contains("Transaction conflict") || message.contains("write conflict")
+}
+
+/// Run a write that races the engine, retrying a lost race.
+///
+/// **For writes a person asked for that touch a row a lane also writes.** The
+/// engine is always writing: the scheduler persists `next_run` on every tick,
+/// the bookkeeper writes health after every fetch, the ingest lane inserts
+/// items. A `PATCH /feeds/{id}` landing at the same moment lost the race and
+/// the caller got a 500 saying "There was a problem with the key-value store" —
+/// for a request that was correct and would have succeeded a millisecond
+/// earlier. The end-to-end suite caught this as a flaky test, which is the same
+/// thing a user sees as an occasional inexplicable failure.
+///
+/// Not for the lanes themselves: they have their own retry semantics — a run
+/// that loses a race is reported and comes round again on the schedule.
+pub(crate) async fn retrying<T, F, Fut>(what: &str, mut op: F) -> rssa_core::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = rssa_core::Result<T>>,
+{
+    /// Enough for the contention that actually happens — the competing writer
+    /// is a single tick or a single fetch, not a sustained load.
+    const ATTEMPTS: u32 = 4;
+
+    let mut attempt = 0;
+    loop {
+        match op().await {
+            Err(e) if attempt < ATTEMPTS && is_write_conflict(&e.to_string()) => {
+                attempt += 1;
+                tracing::debug!(what, attempt, "retrying after a write conflict: {e}");
+                tokio::time::sleep(std::time::Duration::from_millis(10 * attempt as u64)).await;
+            }
+            other => return other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn conflict() -> Error {
+        Error::store(
+            "There was a problem with the key-value store: Transaction conflict: \
+             Transaction write conflict. This transaction can be retried",
+        )
+    }
+
+    #[tokio::test]
+    async fn a_lost_race_is_retried_and_anything_else_is_not() {
+        // Fails twice, then succeeds — the shape of losing a race with the
+        // scheduler's tick.
+        let attempts = AtomicUsize::new(0);
+        let out: rssa_core::Result<&str> = retrying("contended", || async {
+            match attempts.fetch_add(1, Ordering::SeqCst) {
+                0 | 1 => Err(conflict()),
+                _ => Ok("written"),
+            }
+        })
+        .await;
+        assert_eq!(out.expect("the retry must carry it through"), "written");
+        assert_eq!(attempts.load(Ordering::SeqCst), 3);
+
+        // A conflict that never clears gives up rather than spinning.
+        let attempts = AtomicUsize::new(0);
+        let out: rssa_core::Result<()> = retrying("hopeless", || async {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Err(conflict())
+        })
+        .await;
+        assert!(out.is_err());
+        assert!(
+            attempts.load(Ordering::SeqCst) <= 5,
+            "bounded, not a spin: {} attempts",
+            attempts.load(Ordering::SeqCst)
+        );
+
+        // Anything that is not a lost race is returned at once — retrying a
+        // real error just delays the answer.
+        let attempts = AtomicUsize::new(0);
+        let out: rssa_core::Result<()> = retrying("wrong", || async {
+            attempts.fetch_add(1, Ordering::SeqCst);
+            Err(Error::Invalid("not a race".into()))
+        })
+        .await;
+        assert!(out.is_err());
+        assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    }
+}
