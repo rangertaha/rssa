@@ -336,12 +336,16 @@ pub async fn run(
     }
     persist_next_runs(&store, &planner).await;
 
-    // Sources whose reload failed. Retried on the next tick, because nothing
-    // else ever re-plans one — see the `Upsert` error arm.
+    // Sources whose reload failed. Retried on a tick, no more often than
+    // `STALE_RETRY_SECS` — see the `Upsert` error arm.
     let mut stale: std::collections::HashSet<SourceId> = std::collections::HashSet::new();
+    let mut stale_next_attempt = Utc::now();
 
     loop {
-        let deadline = next_wake(planner.next_deadline(), !stale.is_empty(), Utc::now());
+        let deadline = next_wake(
+            planner.next_deadline(),
+            (!stale.is_empty()).then_some(stale_next_attempt),
+        );
 
         tokio::select! {
             biased;
@@ -361,7 +365,19 @@ pub async fn run(
             }
 
             _ = sleep_until(deadline) => {
-                if !stale.is_empty() {
+                // Rate-limited, and not merely woken for.
+                //
+                // `STALE_RETRY_SECS` only pulled the DEADLINE forward, while
+                // the body ran on every wake: on a busy daemon the planner
+                // fires every second or two, so two hundred ids left by a
+                // store outage meant four hundred failing reads a minute —
+                // sequentially, inside this arm, during which the scheduler
+                // services no commands and cannot see cancellation. That is
+                // the budget `read_source` declines to sleep in order to
+                // protect.
+                let now = Utc::now();
+                if !stale.is_empty() && now >= stale_next_attempt {
+                    stale_next_attempt = now + chrono::Duration::seconds(STALE_RETRY_SECS);
                     retry_stale(&store, &mut planner, &mut stale).await;
                 }
                 let now = Utc::now();
@@ -390,14 +406,13 @@ const STALE_RETRY_SECS: i64 = 30;
 /// only other thing that wakes the loop is the next command.
 fn next_wake(
     planned: Option<DateTime<Utc>>,
-    have_stale: bool,
-    now: DateTime<Utc>,
+    retry_at: Option<DateTime<Utc>>,
 ) -> Option<DateTime<Utc>> {
-    if !have_stale {
-        return planned;
+    match (planned, retry_at) {
+        (planned, None) => planned,
+        (None, Some(retry)) => Some(retry),
+        (Some(at), Some(retry)) => Some(at.min(retry)),
     }
-    let retry_at = now + chrono::Duration::seconds(STALE_RETRY_SECS);
-    Some(planned.map_or(retry_at, |at| at.min(retry_at)))
 }
 
 /// The startup source list, retried until the database answers.
@@ -1027,29 +1042,28 @@ mod recovery_tests {
     #[test]
     fn a_stale_source_is_woken_for_even_when_nothing_else_is_planned() {
         let now = at("2026-01-01T00:00:00Z");
+        let retry = now + chrono::Duration::seconds(STALE_RETRY_SECS);
 
         assert_eq!(
-            next_wake(None, false, now),
+            next_wake(None, None),
             None,
             "nothing planned and nothing stale: sleep until a command arrives"
         );
 
-        let wake = next_wake(None, true, now).expect("a stale source must be woken for");
-        assert!(
-            wake > now && wake <= now + chrono::Duration::seconds(STALE_RETRY_SECS),
-            "and soon: {wake}"
+        assert_eq!(
+            next_wake(None, Some(retry)),
+            Some(retry),
+            "a stale source must be woken for even with nothing planned — it \
+             may be the only source there is"
         );
 
         // A planned timer that comes first is not delayed by the retry.
         let soon = now + chrono::Duration::seconds(5);
-        assert_eq!(next_wake(Some(soon), true, now), Some(soon));
+        assert_eq!(next_wake(Some(soon), Some(retry)), Some(soon));
 
         // A planned timer far away is brought forward to the retry.
         let far = now + chrono::Duration::hours(1);
-        assert_eq!(
-            next_wake(Some(far), true, now),
-            Some(now + chrono::Duration::seconds(STALE_RETRY_SECS))
-        );
+        assert_eq!(next_wake(Some(far), Some(retry)), Some(retry));
     }
 
     /// Re-planning takes a source out of the stale set and into the plan.

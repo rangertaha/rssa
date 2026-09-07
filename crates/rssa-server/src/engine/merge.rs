@@ -67,6 +67,9 @@ pub async fn run(
     commands: mpsc::Sender<SchedulerCmd>,
     events: EventBus,
     store: rssa_store::Store,
+    // Whether discovery may track what it finds — see
+    // `discovery_downloader_enabled`.
+    discovery_enabled: bool,
 ) {
     let mut pending: HashMap<Uuid, Pending> = HashMap::new();
 
@@ -145,7 +148,7 @@ pub async fn run(
                 // URIs the downloader found beneath this one become child
                 // sources, which is what grows the DOMAIN -> URI -> URI chain
                 // and makes `rssa feed scan` do anything.
-                if !fetched.discovered.is_empty() {
+                if !fetched.discovered.is_empty() && discovery_enabled {
                     register_discovered(
                         &store,
                         &commands,
@@ -317,6 +320,17 @@ const MAX_DISCOVERED_PER_RUN: usize = 50;
 /// polled as often as the page it was found on. Already-tracked URLs are
 /// skipped rather than reported as errors — rediscovering the same feed on
 /// every scan is the normal case.
+/// Whether discovery may track what it finds.
+///
+/// Discovery pins every source it creates to one downloader, so an operator who
+/// switched that one off has switched discovery off. It hard-codes the name and
+/// so walked past the check the API applies, creating sources that could never
+/// be fetched — and, before the fault was corrected, marked them failing for it
+/// before anyone had asked them for anything.
+pub fn discovery_downloader_enabled(config: &rssa_core::config::Config) -> bool {
+    config.downloader_enabled(crate::DISCOVERED_DOWNLOADER)
+}
+
 async fn register_discovered(
     store: &rssa_store::Store,
     commands: &mpsc::Sender<SchedulerCmd>,
@@ -552,6 +566,7 @@ mod tests {
             channels.commands.clone(),
             channels.events.clone(),
             store,
+            true,
         ));
 
         for result in results {

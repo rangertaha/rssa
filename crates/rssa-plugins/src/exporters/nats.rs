@@ -83,13 +83,45 @@ impl Exporter for NatsExporter {
         }
 
         let client = self.client().await?;
-        for item in &batch.items {
-            let payload = serde_json::to_vec(item)
-                .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}")))?;
-            client
-                .publish(self.subject_for(item), payload.into())
-                .await
-                .map_err(|e| Error::transient(NAME, anyhow::anyhow!("publishing: {e}")))?;
+
+        // Under the same timeout as the flush below, because `publish` can
+        // block for ever.
+        //
+        // It looks like a fire-and-forget: it pushes a command onto an
+        // in-process channel. But that channel is bounded (2048 by default),
+        // and while the client is reconnecting nothing drains it — a broker
+        // that dies after a successful connection therefore lets about twenty
+        // batches queue and then blocks the twenty-first `publish` with no
+        // deadline at all. `export_batch` awaits this, so the EXPORT LANE
+        // stops: no batch reaches the primary store after that, no
+        // `RunFinished` is ever published, every `run` row stays `running`, and
+        // the pipeline backpressures behind it. The flush below was given a
+        // timeout for exactly this reason and the publish above it was left
+        // without one.
+        let publish_all = async {
+            for item in &batch.items {
+                let payload = serde_json::to_vec(item).map_err(|e| {
+                    Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}"))
+                })?;
+                client
+                    .publish(self.subject_for(item), payload.into())
+                    .await
+                    .map_err(|e| Error::transient(NAME, anyhow::anyhow!("publishing: {e}")))?;
+            }
+            Ok::<(), Error>(())
+        };
+
+        match tokio::time::timeout(FLUSH_TIMEOUT, publish_all).await {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(Error::transient(
+                    NAME,
+                    anyhow::anyhow!(
+                        "the broker did not accept this batch within {FLUSH_TIMEOUT:?} \
+                         (its queue is full and it is not draining)"
+                    ),
+                ))
+            }
         }
 
         // Flushed before the batch is reported as exported, and **under a

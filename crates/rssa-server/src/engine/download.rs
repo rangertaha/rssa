@@ -248,6 +248,21 @@ async fn fetch_one(
     run_id: uuid::Uuid,
     cancel: CancellationToken,
 ) -> rssa_core::Result<rssa_core::plugin::Fetched> {
+    // Registered first, then enabled — in that order.
+    //
+    // The other way round, a downloader this build does not have was reported
+    // as "switched off in the configuration", because the enabled set is built
+    // from the registry's names. An operator following that advice added
+    // `enabled = true` for a plugin that does not exist, and `preflight` then
+    // refused to start the daemon at all. A message that sends someone to fix
+    // the wrong thing is worse than no message.
+    if !pool.registry.has_downloader(name) {
+        return Err(Error::UnknownPlugin {
+            kind: "downloader",
+            name: name.to_string(),
+        });
+    }
+
     // A downloader the config has switched off does not run.
     //
     // It used to: `downloader_configs` holds only the ENABLED sections, and a

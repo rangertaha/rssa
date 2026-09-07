@@ -44,7 +44,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     }
 
     match &app.mode {
-        Mode::Help => help_overlay(frame, area),
+        Mode::Help { scroll } => help_overlay(frame, *scroll, area),
         Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
         Mode::Prompt(prompt) => prompt_overlay(frame, prompt, area),
         Mode::Tagging { item, cursor, .. } => tag_overlay(frame, app, item, *cursor, area),
@@ -834,30 +834,16 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-// ------------------------------------------------------------------ overlays
 
-fn centered(area: Rect, percent_x: u16, percent_y: u16) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-
-    Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1])[1]
-}
-
-fn help_overlay(frame: &mut Frame, area: Rect) {
-    let area = centered(area, 70, 80);
+/// The key list, full screen and scrollable.
+///
+/// It used to be an overlay at 70% by 80% of the terminal with no scroll and no
+/// cursor, and the text is forty lines: on 80x24 it showed the first dozen keys
+/// and silently cut everything else — the Items block, the Topics block, the
+/// reader's own keys, and the line telling you how to close it. `log_view` and
+/// the tag picker window their content for exactly this reason; help did not.
+/// Full screen buys ten more lines, and the scroll covers the rest at any size.
+fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) {
     frame.render_widget(Clear, area);
 
     let text = vec![
@@ -918,17 +904,22 @@ fn help_overlay(frame: &mut Frame, area: Rect) {
         Line::from("  t                 topics"),
         Line::from(""),
         Line::from(Span::styled(
-            "  Any key to close",
+            "  j/k or Space to scroll · any other key closes",
             Style::default().fg(Color::DarkGray),
         )),
     ];
 
-    frame.render_widget(
-        Paragraph::new(text)
-            .block(Block::default().borders(Borders::ALL).title(" Help "))
-            .wrap(Wrap { trim: false }),
-        area,
-    );
+    let paragraph = Paragraph::new(text)
+        .block(Block::default().borders(Borders::ALL).title(" Help "))
+        .wrap(Wrap { trim: false });
+
+    // Clamped by the renderer, for the reason the reader is: only here is the
+    // wrapped height at this width known. Measured at the inner width, whose
+    // two border rows cancel the two the viewport spends.
+    let total = paragraph.line_count(area.width.saturating_sub(2)) as u16;
+    let scroll = scroll.min(total.saturating_sub(area.height));
+
+    frame.render_widget(paragraph.scroll((scroll, 0)), area);
 }
 
 /// The pager: one article, full screen, scrolled.
@@ -1402,10 +1393,9 @@ mod render_tests {
     fn the_overlays_render() {
         let mut app = app();
 
-        app.mode = Mode::Help;
+        app.mode = Mode::Help { scroll: 0 };
         let help = frame_text(&mut app, 100, 30);
         assert!(help.contains("Help"), "{help}");
-        assert!(help.contains("F10"), "{help}");
 
         app.mode = Mode::Confirming(Confirm::DeleteFeed {
             id: "f1".into(),
@@ -1673,6 +1663,71 @@ mod overlay_tests {
         assert!(
             text.contains("38/40"),
             "and the overlay must say where in the list it is:\n{text}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+    use crate::tui::app::{App, Mode};
+    use ratatui::backend::TestBackend;
+    use ratatui::Terminal;
+    use rssa_client::Client;
+
+    fn app() -> App {
+        App::new(Client::new("http://127.0.0.1:1", None).unwrap())
+    }
+
+    fn frame_text(app: &mut App, width: u16, height: u16) -> String {
+        let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+        terminal.draw(|f| render(f, app)).unwrap();
+        let buffer = terminal.backend().buffer().clone();
+        (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect::<String>()
+                    .trim_end()
+                    .to_string()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// Every key the help claims to document can actually be read.
+    ///
+    /// The list is forty lines and it was drawn into an overlay sized to a
+    /// fraction of the terminal, with no scroll: on 80x24 it showed the first
+    /// dozen keys and cut the rest — the Items block, the Topics block, the
+    /// reader's own keys, and the line saying how to close it.
+    ///
+    /// The test that was supposed to cover this asserted the rendered frame
+    /// contained "F10", which the F-key FOOTER also prints, outside the
+    /// overlay. It passed for a help screen that showed none of it. This one
+    /// scrolls to the bottom and looks for text only the help has.
+    #[test]
+    fn the_whole_key_list_is_reachable_on_a_small_terminal() {
+        let mut app = app();
+
+        app.mode = Mode::Help { scroll: 0 };
+        let first_page = frame_text(&mut app, 80, 24);
+        assert!(
+            first_page.contains("Tab / Shift-Tab"),
+            "the top must be on the first page:\n{first_page}"
+        );
+
+        // Scroll past the end; the renderer clamps to the last page.
+        app.mode = Mode::Help { scroll: u16::MAX };
+        let last_page = frame_text(&mut app, 80, 24);
+        assert!(
+            last_page.contains("scroll"),
+            "the closing hint is the last line of the help and must be \
+             reachable:\n{last_page}"
+        );
+        assert!(
+            !last_page.contains("Tab / Shift-Tab"),
+            "and it must really have scrolled:\n{last_page}"
         );
     }
 }

@@ -28,8 +28,20 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
     }
 
     match app.mode.clone() {
-        Mode::Help => {
-            app.mode = Mode::Normal;
+        Mode::Help { scroll } => {
+            // Movement scrolls; anything else closes, which is what the
+            // overlay says and what every other help screen does.
+            let step = |by: i32| Mode::Help {
+                scroll: (scroll as i32 + by).max(0) as u16,
+            };
+            app.mode = match key.code {
+                KeyCode::Down | KeyCode::Char('j') => step(1),
+                KeyCode::Up | KeyCode::Char('k') => step(-1),
+                KeyCode::PageDown | KeyCode::Char(' ') => step(10),
+                KeyCode::PageUp | KeyCode::Char('-') => step(-10),
+                KeyCode::Home | KeyCode::Char('g') => Mode::Help { scroll: 0 },
+                _ => Mode::Normal,
+            };
             Ok(false)
         }
         Mode::Reading { item, scroll } => reading(app, key, item, scroll).await,
@@ -59,7 +71,7 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
             }
         }
 
-        KeyCode::F(1) | KeyCode::Char('?') => app.mode = Mode::Help,
+        KeyCode::F(1) | KeyCode::Char('?') => app.mode = Mode::Help { scroll: 0 },
 
         KeyCode::Tab => {
             app.view = app.view.next();
@@ -208,18 +220,28 @@ async fn enter(app: &mut App) {
     match app.view {
         View::Feeds => {
             if let Some(feed) = app.selected_feed() {
-                app.scoped_feed = Some(feed.id.clone());
-                app.items_showing = super::app::ItemsSource::Recent;
-                app.view = View::Items;
-                app.selected = 0;
-
+                // Fetch FIRST, switch after.
+                //
+                // The scope, the view and the cursor were committed before the
+                // request, and only the items were left alone when it failed —
+                // so a timeout drilled into the feed and showed the previous
+                // list under the new feed's title: two hundred articles
+                // belonging to other feeds, headed `example.com/feed — 200
+                // items`, until the thirty-second resync. Drilling in either
+                // happens or it does not.
                 let query = ItemQuery {
-                    feed: Some(feed.id),
+                    feed: Some(feed.id.clone()),
                     limit: 200,
                     ..Default::default()
                 };
                 match app.client.items(&query).await {
-                    Ok(items) => app.items = items,
+                    Ok(items) => {
+                        app.scoped_feed = Some(feed.id);
+                        app.items_showing = super::app::ItemsSource::Recent;
+                        app.view = View::Items;
+                        app.selected = 0;
+                        app.items = items;
+                    }
                     Err(e) => app.set_status(format!("could not load items: {e}")),
                 }
             }
@@ -288,19 +310,44 @@ async fn reading(app: &mut App, key: KeyEvent, item: String, scroll: u16) -> Res
 /// either end simply stops rather than wrapping, because wrapping in a reader
 /// means re-reading what you just finished without noticing.
 async fn move_in_pager(app: &mut App, delta: isize) {
-    let count = app.visible_items().len();
+    let items = app.visible_items();
+    let count = items.len();
     if count == 0 {
         return;
     }
-    let next = app.selected as isize + delta;
+
+    // Stepped from where the ARTICLE is, not from where the cursor is.
+    //
+    // It used to be `app.selected + delta`, and nothing re-syncs `selected` to
+    // the pinned article when the list reloads underneath it. Two new stories
+    // arriving while you read shift every row down by two, so `J` ("next")
+    // moved to an article two places NEWER than the one on screen — the
+    // direction `K` is for — skipped the real successor entirely, and marked
+    // the story it landed on as read. Every other reader action was already
+    // pinned; this one was not.
+    let Some(current) = app
+        .focused_item()
+        .and_then(|item| item.id.clone())
+        .and_then(|id| {
+            items
+                .iter()
+                .position(|i| i.id.as_ref().is_some_and(|k| k == &id))
+        })
+    else {
+        return;
+    };
+
+    let next = current as isize + delta;
     if next < 0 || next as usize >= count {
         return;
     }
-    app.selected = next as usize;
-
-    let Some(id) = app.selected_item().and_then(|i| i.id.clone()) else {
+    let Some(id) = items[next as usize].id.clone() else {
         return;
     };
+
+    // The cursor follows the reader, so leaving the pager puts the index on the
+    // article you were last looking at.
+    app.selected = next as usize;
     app.mode = Mode::Reading {
         item: id.as_str().to_string(),
         scroll: 0,
@@ -741,6 +788,28 @@ mod tests {
         }
     }
 
+    fn feed(id: &str, url: &str) -> rssa_client::Feed {
+        rssa_client::Feed {
+            id: id.into(),
+            url: url.into(),
+            domain: "d1".into(),
+            parent: None,
+            title: None,
+            downloaders: vec!["feed".into()],
+            schedules: vec!["@hourly".into()],
+            enabled: true,
+            status: rssa_core::model::SourceStatus::Ok,
+            last_run: None,
+            next_run: None,
+            last_error: None,
+            failure_count: 0,
+            backoff_until: None,
+            item_count: 0,
+            extract_rules: Vec::new(),
+            config: Default::default(),
+        }
+    }
+
     fn topic(name: &str) -> Topic {
         Topic {
             id: rssa_core::model::TopicId::new(name),
@@ -823,6 +892,90 @@ mod tests {
             },
             "Esc in the tagger must not close the article as well"
         );
+    }
+
+    /// A failed drill-in leaves the view where it was.
+    ///
+    /// The scope, the view and the cursor were committed before the request and
+    /// only `items` was left alone on failure, so a timeout showed the previous
+    /// feed's two hundred articles under the new feed's title and count until
+    /// the thirty-second resync.
+    #[tokio::test]
+    async fn drilling_into_a_feed_that_cannot_be_read_changes_nothing() {
+        let mut app = app();
+        app.view = View::Feeds;
+        app.feeds = vec![feed("f1", "https://example.com/feed")];
+        app.items = vec![item("i1", "belongs to another feed")];
+        app.selected = 0;
+
+        // The client points at a port with nothing on it, so the request fails.
+        enter(&mut app).await;
+
+        assert_eq!(
+            app.view,
+            View::Feeds,
+            "a drill-in that could not load must not switch view"
+        );
+        assert!(
+            app.scoped_feed.is_none(),
+            "and must not claim a scope it cannot show"
+        );
+        assert_eq!(
+            app.items.len(),
+            1,
+            "the old list is still the old list, not this feed's"
+        );
+    }
+
+    /// `J` moves to the article after the one on screen, not after the cursor.
+    ///
+    /// Nothing re-syncs `selected` to the pinned article when the list reloads
+    /// underneath it, so stepping from the cursor moved to an article NEWER
+    /// than the one being read — the direction `K` is for — skipped its real
+    /// successor, and marked whatever it landed on as read.
+    #[tokio::test]
+    async fn the_pager_steps_from_the_article_on_screen() {
+        let mut app = app();
+        app.view = View::Items;
+        app.items = vec![item("i1", "First"), item("i2", "Second")];
+        app.selected = 1;
+        app.mode = Mode::Reading {
+            item: "i2".into(),
+            scroll: 0,
+        };
+
+        // Two newer stories arrive; the list is newest-first, so every row
+        // shifts down by two and the cursor now points at "First".
+        app.items = vec![
+            item("i3", "Newest"),
+            item("i4", "Newer"),
+            item("i1", "First"),
+            item("i2", "Second"),
+        ];
+        assert_eq!(
+            app.selected_item().map(|i| i.title.clone()),
+            Some("Newer".into()),
+            "the cursor really has drifted off the article being read, or this \
+             test proves nothing"
+        );
+
+        // `K` is "previous", which from the last item is the one before it.
+        move_in_pager(&mut app, -1).await;
+        match &app.mode {
+            Mode::Reading { item, .. } => assert_eq!(
+                item, "i1",
+                "stepping back from `i2` must reach `i1`, not whatever is next \
+                 to the cursor"
+            ),
+            other => panic!("still reading, surely: {other:?}"),
+        }
+
+        // And forward again returns to where we were.
+        move_in_pager(&mut app, 1).await;
+        match &app.mode {
+            Mode::Reading { item, .. } => assert_eq!(item, "i2"),
+            other => panic!("still reading, surely: {other:?}"),
+        }
     }
 
     /// `m` in the reader marks the article being read, not the row under it.

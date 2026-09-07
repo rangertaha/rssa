@@ -231,13 +231,25 @@ pub async fn scan(
         })));
     }
 
+    // Scanning is the `html` downloader by definition, so an operator who
+    // switched it off has switched scanning off. Saying so is the whole fix:
+    // this path hard-codes the name and so walked straight past
+    // `check_downloader`, creating a source that could never be fetched and was
+    // marked failing before anyone had asked it for anything.
+    let scraper = rssa_plugins::downloaders::html::NAME;
+    if !state.engine.config.downloader_enabled(scraper) {
+        return Err(ApiError::bad_request(format!(
+            "scanning uses the `{scraper}` downloader, which is switched off in              the configuration. Set `enabled = true` under `[downloaders.{scraper}]`."
+        )));
+    }
+
     let source = state
         .engine
         .store
         .sources()
         .create(
             &url,
-            vec![rssa_plugins::downloaders::html::NAME.to_string()],
+            vec![scraper.to_string()],
             schedules,
             None,
             Default::default(),

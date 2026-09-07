@@ -235,8 +235,7 @@ impl HttpResponse {
     /// An unknown or absent charset falls back to UTF-8, which is right for the
     /// overwhelming majority and identical to the old behaviour.
     pub fn text(&self) -> std::borrow::Cow<'_, str> {
-        // A charset that is not byte-compatible with ASCII is believed
-        // outright.
+        // A charset that is not ASCII-compatible is believed outright.
         //
         // UTF-16 of ASCII text is all bytes below 0x80 — `"ab"` is
         // `61 00 62 00` — so it passes the valid-UTF-8 test below and would be
@@ -252,7 +251,22 @@ impl HttpResponse {
             .and_then(|label| encoding_rs::Encoding::for_label(label.as_bytes()));
 
         if let Some(encoding) = declared {
-            if !encoding.is_single_byte() && encoding != encoding_rs::UTF_8 {
+            // `is_ascii_compatible` is the predicate this wanted all along:
+            // UTF-16LE/BE and ISO-2022-JP, and nothing else. It was written as
+            // `!is_single_byte()`, which is a different question — Shift_JIS,
+            // GBK, Big5, EUC-JP and EUC-KR are multi-byte AND ASCII-compatible,
+            // so the commonest CJK misconfiguration there is (a site migrated
+            // to UTF-8 whose server still says `charset=Shift_JIS`) had its
+            // perfectly good UTF-8 decoded as Shift_JIS into mojibake —
+            // permanently, because `fingerprint` hashes it and `dedupe` then
+            // recognises the corrupted item on every later poll.
+            //
+            // `REPLACEMENT` is excluded on purpose. The spec maps a handful of
+            // labels (`ISO-2022-KR`, `hz-gb-2312`, …) to a decoder that emits
+            // ONE U+FFFD for the whole input; believing that would reduce a
+            // Korean feed to a single character. Falling through to UTF-8 is
+            // the useful answer.
+            if !encoding.is_ascii_compatible() && encoding != encoding_rs::REPLACEMENT {
                 let (text, _, _) = encoding.decode(&self.body);
                 return text;
             }
@@ -277,7 +291,10 @@ impl HttpResponse {
             return std::borrow::Cow::Borrowed(text.strip_prefix('\u{feff}').unwrap_or(text));
         }
 
-        let (text, _, _) = declared.unwrap_or(encoding_rs::UTF_8).decode(&self.body);
+        let encoding = declared
+            .filter(|e| *e != encoding_rs::REPLACEMENT)
+            .unwrap_or(encoding_rs::UTF_8);
+        let (text, _, _) = encoding.decode(&self.body);
         text
     }
 }
@@ -613,6 +630,46 @@ mod text_decoding_tests {
 
         let response = response(body, Some("application/json; charset=utf-16"));
         assert_eq!(response.text(), "{\"items\":[]}");
+    }
+
+    /// The commonest CJK misconfiguration must not corrupt a UTF-8 page.
+    ///
+    /// A site migrated to UTF-8 whose server still says `charset=Shift_JIS`.
+    /// Shift_JIS is multi-byte but ASCII-compatible, and the first version of
+    /// the "believe a non-single-byte label" rule caught it — decoding good
+    /// UTF-8 as Shift_JIS into mojibake that `fingerprint` then hashed, so
+    /// `dedupe` recognised the corrupted item for ever after.
+    #[test]
+    fn a_multibyte_label_on_a_utf8_page_does_not_corrupt_it() {
+        let text = "日本語のタイトル";
+        for label in ["Shift_JIS", "GBK", "Big5", "EUC-JP", "EUC-KR"] {
+            let response = response(
+                text.as_bytes().to_vec(),
+                Some(&format!("text/html; charset={label}")),
+            );
+            assert_eq!(
+                response.text(),
+                text,
+                "a UTF-8 body labelled {label} must be read as UTF-8"
+            );
+        }
+    }
+
+    /// A label the spec maps to the replacement decoder does not destroy the
+    /// body.
+    ///
+    /// `ISO-2022-KR` and friends decode to exactly one U+FFFD, whatever the
+    /// input. Believing that turned a Korean feed into a one-character
+    /// document: no items, no error, and the source charged for it.
+    #[test]
+    fn a_replacement_charset_falls_back_rather_than_erasing_the_document() {
+        let body = b"<rss><channel><title>hello</title></channel></rss>".to_vec();
+        let response = response(body, Some("application/rss+xml; charset=ISO-2022-KR"));
+        assert!(
+            response.text().contains("hello"),
+            "the document must survive: {:?}",
+            response.text()
+        );
     }
 
     /// A UTF-8 BOM does not survive into the text.

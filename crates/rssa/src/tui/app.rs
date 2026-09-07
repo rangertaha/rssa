@@ -100,8 +100,15 @@ pub enum Mode {
     Filtering,
     /// Typing a search query.
     Searching,
-    /// The help overlay.
-    Help,
+    /// The help overlay, scrolled.
+    ///
+    /// It carries a scroll because it does not fit: forty lines of keys into
+    /// an overlay sized to a fraction of the terminal meant that on 80x24
+    /// everything from the Items block down — `m`, `*`, `o`, `t`, the Topics
+    /// keys, `F10`, the reader's own keys, and even the "any key to close"
+    /// line — was drawn off the bottom with no scrollbar, no ellipsis and no
+    /// hint that there was more.
+    Help { scroll: u16 },
     /// Typing an answer to a question — a new topic's name, a description.
     ///
     /// The prompt carries what it is for, so one input path serves every

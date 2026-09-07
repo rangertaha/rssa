@@ -2067,3 +2067,87 @@ async fn a_disabled_downloader_cannot_be_attached_and_does_not_run() {
         .expect_err("a disabled downloader must not be attachable by update either");
     assert!(err.to_string().contains("switched off"), "{err}");
 }
+
+/// Switching a downloader off must not punish the feeds that already use it.
+///
+/// The refusal was `Error::config`, and `DownloadError::from` charged every
+/// error to the publisher — so an operator disabling `html` gave each of their
+/// existing `html` feeds a failure, an `error` status and an exponential
+/// backoff saturating at six hours, recorded against the publisher's URL. That
+/// is the exact failure disabling was added to prevent, reproduced by the fix
+/// for it. A configuration fault is ours.
+#[tokio::test]
+async fn disabling_a_downloader_does_not_back_off_the_feeds_that_use_it() {
+    let h = Harness::with_config(|config| {
+        if let Some(section) = config.downloaders.get_mut("feed") {
+            section.enabled = false;
+        }
+    })
+    .await;
+
+    // Created directly in the store: the API would refuse it now, which is the
+    // point — this is a row that predates the operator's edit.
+    let source = h
+        .store
+        .sources()
+        .create(
+            &rssa_core::model::FetchableUrl::parse(&h.origin.url("/feed.xml")).unwrap(),
+            vec!["feed".into()],
+            vec!["@hourly".into()],
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("a source");
+
+    h.client.fetch_feed(&source.id.0).await.unwrap();
+
+    // Wait for the run to be recorded, then check what it cost the source.
+    eventually("the run to be recorded", || async {
+        h.client
+            .feed_runs(&source.id.0, 5)
+            .await
+            .is_ok_and(|runs| !runs.is_empty())
+    })
+    .await;
+
+    let feed = h.client.feed(&source.id.0).await.unwrap();
+    assert_eq!(
+        feed.failure_count, 0,
+        "the publisher did nothing wrong: {:?}",
+        feed.last_error
+    );
+    assert!(
+        feed.backoff_until.is_none(),
+        "and must not be backed off for an edit to config.toml"
+    );
+}
+
+/// Scanning is refused when the downloader it uses is switched off.
+///
+/// The scan handler hard-codes `html` and so walked straight past the check the
+/// feed endpoints apply, creating a source that could never be fetched.
+#[tokio::test]
+async fn scanning_is_refused_when_its_downloader_is_off() {
+    let h = Harness::with_config(|config| {
+        if let Some(section) = config.downloaders.get_mut("html") {
+            section.enabled = false;
+        }
+    })
+    .await;
+
+    let err = h
+        .client
+        .scan(&h.origin.url("/"), &[])
+        .await
+        .expect_err("scanning must be refused when `html` is off");
+    assert!(
+        err.to_string().contains("html"),
+        "and must name the downloader: {err}"
+    );
+
+    assert!(
+        h.client.feeds().await.unwrap().is_empty(),
+        "nothing must have been created"
+    );
+}

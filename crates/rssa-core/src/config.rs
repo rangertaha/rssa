@@ -607,7 +607,18 @@ impl Config {
 /// before; such a config can name an absolute `[database].url` and usually
 /// does.
 fn paths_for(config_file: PathBuf) -> Paths {
-    let user_scoped = user_config_dir().is_some_and(|dir| config_file.starts_with(dir));
+    // Compared absolute. `Path::starts_with` is component-wise on the string it
+    // is given, so `cd ~/.config/rssa && rssa server --config config.toml`
+    // compared `config.toml` against the home directory, decided "not the
+    // user's", and opened a different database from the one `rssa server`
+    // opens on its own for that very file — which is the disagreement this
+    // function exists to end.
+    let absolute = config_file
+        .canonicalize()
+        .unwrap_or_else(|_| config_file.clone());
+    let user_scoped = user_config_dir()
+        .and_then(|dir| dir.canonicalize().ok().or(Some(dir)))
+        .is_some_and(|dir| absolute.starts_with(dir));
     Paths {
         config_file,
         data_dir: default_data_dir(user_scoped),
@@ -810,6 +821,33 @@ mod tests {
         let elsewhere = paths_for(PathBuf::from("/tmp/rssa-somewhere/config.toml"));
         assert!(!elsewhere.user_scoped);
         assert_eq!(elsewhere.data_dir, default_data_dir(false));
+
+        // And a RELATIVE path to the same file is the same file.
+        //
+        // `Path::starts_with` compares components of the string it is given, so
+        // `cd ~/.config/rssa && rssa server --config config.toml` was judged
+        // "not the user's" and opened a different database from the one the
+        // search ladder opens for that very file.
+        let dir = user_dir.join("rssa-relative-test");
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let file = dir.join(CONFIG_FILE);
+            if std::fs::write(&file, "").is_ok() {
+                let previous = std::env::current_dir().ok();
+                if std::env::set_current_dir(&dir).is_ok() {
+                    let relative = paths_for(PathBuf::from(CONFIG_FILE));
+                    assert!(
+                        relative.user_scoped,
+                        "a relative path to a config in the user's directory is \
+                         still in the user's directory"
+                    );
+                    assert_eq!(relative.data_dir, named.data_dir);
+                    if let Some(previous) = previous {
+                        let _ = std::env::set_current_dir(previous);
+                    }
+                }
+            }
+            std::fs::remove_dir_all(&dir).ok();
+        }
     }
 
     #[test]

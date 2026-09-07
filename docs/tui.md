@@ -61,7 +61,8 @@ Items
   t                tag it: Space toggles a topic, Esc goes back
 
 F3  /              search        F4   filter
-F1  ?              help          F10  q   quit
+F1  ?              help (j/k or Space scrolls it)
+F10 q              quit
 ```
 
 Sorting by status puts trouble first: `ERR`, then `WAIT`, then the healthy ones.

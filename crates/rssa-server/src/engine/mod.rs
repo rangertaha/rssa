@@ -159,6 +159,7 @@ impl Engine {
             channels.commands.clone(),
             channels.events.clone(),
             store.clone(),
+            merge::discovery_downloader_enabled(&config),
         ));
 
         tasks.spawn(pipeline::run(

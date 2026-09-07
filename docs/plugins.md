@@ -17,6 +17,12 @@ so `jsonapi`, off in the shipped defaults with its `items_path` and API key
 sitting beneath it, ran on `rssa feed create … -d jsonapi` without either, and
 the 401 that came back was charged to the publisher on every poll.
 
+Switching one off does not punish the feeds that already use it: the resulting
+failure is `Fault::Ours`, so it is reported on the run and left off the source's
+health and backoff. Scanning and discovery are refused outright when the
+downloader they pin their sources to is off, rather than creating feeds that
+could never be fetched.
+
 A downloader the config does not mention takes the shipped default; one that is
 not shipped at all — a plugin you added — is enabled, because a config naming
 only `[downloaders.jsonapi]` replaces the whole table and must not thereby
