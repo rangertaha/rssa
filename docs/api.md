@@ -182,7 +182,7 @@ curl -s -X POST "$RSSA_SERVER/api/v1/feeds" \
   -H 'content-type: application/json' \
   -d '{"url":"https://lobste.rs/rss","schedules":["@every 15m"],"fetch_now":true}'
 
-curl -s "$RSSA_SERVER/api/v1/search?q=rust&topic=tech&limit=5" | jq '.[].title'
+curl -s "$RSSA_SERVER/api/v1/search?q=rust&topic=tech&limit=5" | jq '.[].properties.title'
 
 curl -sN "$RSSA_SERVER/api/v1/events"
 ```

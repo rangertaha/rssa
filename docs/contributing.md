@@ -51,6 +51,8 @@ covers all of it, so audit a guard the way you audit the code it guards.
 | [`the_catalog_gate_is_the_only_door.rs`](../crates/rssa-store/tests/the_catalog_gate_is_the_only_door.rs) | A second way to write an object or an edge. `TypedObject`/`ValidEdge` make an invalid one unconstructable; a raw `CREATE object` or `->link->` elsewhere reopens the door and looks like ordinary SQL in review. |
 | [`plugin_methods_have_callers.rs`](../crates/rssa-core/tests/plugin_methods_have_callers.rs) | A plugin trait method nothing invokes. `Exporter::flush` was declared, documented, implemented and never called, so SIGTERM discarded the buffer. |
 | [`the_shipped_config_is_usable.rs`](../crates/rssa-core/tests/the_shipped_config_is_usable.rs) | A `config.default.toml` the daemon refuses to start on, disagrees with `Config::default()`, or whose commented examples name keys that no longer exist. It is written verbatim on first run. |
+| [`the_agent_surface_is_documented.rs`](../crates/rssa/tests/the_agent_surface_is_documented.rs) | An MCP tool or HTTP route that exists only in the source — and a documented tool that no longer exists, which an agent will call. |
+| [`prometheus_exposition.rs`](../crates/rssa-server/tests/prometheus_exposition.rs) | A malformed `/metrics` body. A scraper rejects the WHOLE scrape over one bad line, so every metric leaves the dashboard while the daemon stays healthy and silent. |
 
 > **The earlier guard set was deleted with the rest of the suite** during the
 > entity-graph refactor (`da18720`), because it was written against `Item`,
