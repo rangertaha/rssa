@@ -733,3 +733,209 @@ impl StageFactory for FieldsFactory {
         Ok(Arc::new(Fields::new(self.store.clone())))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! The private parsers behind `attr` and `jsonld`.
+    //!
+    //! Reached through `evaluate` from outside, which means an edge case here
+    //! surfaces as "the rule matched nothing" — indistinguishable from a
+    //! selector that is simply wrong about the page. These pin the parsing
+    //! itself, where the answer is unambiguous.
+
+    use super::*;
+
+    // ------------------------------------------------------------ split_attr
+
+    #[test]
+    fn an_attribute_rule_splits_on_the_last_at_sign() {
+        assert_eq!(
+            split_attr(r#"meta[property="og:title"]@content"#),
+            Some((r#"meta[property="og:title"]"#, "content"))
+        );
+    }
+
+    #[test]
+    fn a_selector_may_contain_an_at_sign_of_its_own() {
+        // Splitting on the FIRST `@` cuts the selector in half and leaves an
+        // attribute nobody asked for — and the result still parses as *a*
+        // selector, so the rule stores fine and matches nothing.
+        assert_eq!(
+            split_attr(r#"meta[content="a@b"]@content"#),
+            Some((r#"meta[content="a@b"]"#, "content"))
+        );
+    }
+
+    #[test]
+    fn either_half_missing_is_not_an_attribute_rule() {
+        for value in ["meta[name=x]", "@content", "meta@", "@", "", "   @  "] {
+            assert_eq!(split_attr(value), None, "`{value}` must be refused");
+        }
+    }
+
+    #[test]
+    fn surrounding_space_is_not_part_of_either_half() {
+        assert_eq!(split_attr("  html  @  lang  "), Some(("html", "lang")));
+    }
+
+    // ---------------------------------------------------------- split_jsonld
+
+    #[test]
+    fn a_json_ld_path_may_be_scoped_to_a_type() {
+        assert_eq!(
+            split_jsonld("NewsArticle/author.name"),
+            (Some("NewsArticle"), "author.name")
+        );
+    }
+
+    #[test]
+    fn an_unscoped_path_is_left_whole() {
+        assert_eq!(split_jsonld("author.name"), (None, "author.name"));
+    }
+
+    #[test]
+    fn a_half_written_scope_is_treated_as_no_scope() {
+        // `/headline` and `NewsArticle/` are typos. Reading either as a scope
+        // would silently filter to a type called "" or look up a path of "",
+        // and both find nothing — so they fall through to the unscoped
+        // reading, which at least does something, and `validate` refuses the
+        // empty path outright.
+        assert_eq!(split_jsonld("/headline"), (None, "/headline"));
+        assert_eq!(split_jsonld("NewsArticle/"), (None, "NewsArticle/"));
+    }
+
+    // ---------------------------------------------------------------- lookup
+
+    fn json(s: &str) -> serde_json::Value {
+        serde_json::from_str(s).expect("valid json")
+    }
+
+    #[test]
+    fn a_dotted_path_walks_nested_objects() {
+        let node = json(r#"{"author":{"name":"Jane Smith"}}"#);
+        assert_eq!(lookup(&node, "author.name"), Some("Jane Smith".into()));
+    }
+
+    #[test]
+    fn a_list_on_the_way_takes_its_first_element() {
+        // `author` is routinely a list even with one author, and "the first
+        // author's name" is what anybody writing `author.name` intends.
+        let node = json(r#"{"author":[{"name":"First"},{"name":"Second"}]}"#);
+        assert_eq!(lookup(&node, "author.name"), Some("First".into()));
+    }
+
+    #[test]
+    fn a_list_at_the_end_takes_its_first_element_too() {
+        let node = json(r#"{"keywords":["business","rates"]}"#);
+        assert_eq!(lookup(&node, "keywords"), Some("business".into()));
+    }
+
+    #[test]
+    fn numbers_and_booleans_render_as_themselves() {
+        let node = json(r#"{"wordCount":812,"isAccessibleForFree":true}"#);
+        assert_eq!(lookup(&node, "wordCount"), Some("812".into()));
+        assert_eq!(lookup(&node, "isAccessibleForFree"), Some("true".into()));
+    }
+
+    #[test]
+    fn a_path_landing_on_an_object_yields_nothing() {
+        // Rendering it would store `{"@type":"Person","name":"…"}` as an
+        // author, which is worse than an empty one because it looks extracted.
+        let node = json(r#"{"author":{"@type":"Person","name":"Jane"}}"#);
+        assert_eq!(lookup(&node, "author"), None);
+    }
+
+    #[test]
+    fn a_missing_or_null_segment_yields_nothing() {
+        let node = json(r#"{"author":{"name":null}}"#);
+        assert_eq!(lookup(&node, "author.name"), None);
+        assert_eq!(lookup(&node, "author.email"), None);
+        assert_eq!(lookup(&node, "nothing.here"), None);
+    }
+
+    #[test]
+    fn an_empty_segment_is_refused_rather_than_skipped() {
+        // `author..name` is a typo. Skipping the empty segment would quietly
+        // find the right value and teach somebody the wrong syntax.
+        let node = json(r#"{"author":{"name":"Jane"}}"#);
+        assert_eq!(lookup(&node, "author..name"), None);
+        assert_eq!(lookup(&node, ""), None);
+    }
+
+    // -------------------------------------------------------------- has_type
+
+    #[test]
+    fn a_type_matches_a_string_or_one_entry_of_a_list() {
+        // An object is often both an `Article` and a `NewsArticle`, and
+        // matching only a bare string would miss every page that says so.
+        assert!(has_type(&json(r#"{"@type":"NewsArticle"}"#), "NewsArticle"));
+        assert!(has_type(
+            &json(r#"{"@type":["Article","NewsArticle"]}"#),
+            "NewsArticle"
+        ));
+        assert!(!has_type(
+            &json(r#"{"@type":"Organization"}"#),
+            "NewsArticle"
+        ));
+        assert!(!has_type(&json(r#"{"headline":"x"}"#), "NewsArticle"));
+    }
+
+    #[test]
+    fn a_type_is_matched_without_regard_to_case() {
+        // Publishers are not consistent about it.
+        assert!(has_type(&json(r#"{"@type":"newsarticle"}"#), "NewsArticle"));
+    }
+
+    // ------------------------------------------------------- flatten_json_ld
+
+    #[test]
+    fn a_bare_object_is_one_node() {
+        let nodes = flatten_json_ld(json(r#"{"@type":"NewsArticle"}"#));
+        assert_eq!(nodes.len(), 1);
+    }
+
+    #[test]
+    fn an_array_becomes_its_elements() {
+        let nodes = flatten_json_ld(json(r#"[{"@type":"A"},{"@type":"B"}]"#));
+        assert_eq!(nodes.len(), 2);
+    }
+
+    #[test]
+    fn a_graph_becomes_what_it_holds() {
+        // The shape every WordPress site running Yoast emits. A reader that
+        // only understood a bare object would work on hand-written markup and
+        // silently find nothing on the sites that generate it.
+        let nodes = flatten_json_ld(json(
+            r#"{"@context":"https://schema.org","@graph":[{"@type":"A"},{"@type":"B"}]}"#,
+        ));
+        assert_eq!(nodes.len(), 2);
+        assert!(has_type(&nodes[0], "A"));
+    }
+
+    #[test]
+    fn a_scalar_block_holds_no_nodes() {
+        assert!(flatten_json_ld(json("42")).is_empty());
+        assert!(flatten_json_ld(json("null")).is_empty());
+    }
+
+    // ------------------------------------------------------ first_meaningful
+
+    #[test]
+    fn the_first_match_with_something_in_it_wins() {
+        // `<meta name="author" content="">` above the real byline is ordinary:
+        // a template emits the tag whether or not it has a value. Taking the
+        // first match reports the field ABSENT while the value sits below.
+        let matches = ["".to_string(), "   ".to_string(), "Jane".to_string()];
+        assert_eq!(
+            first_meaningful(matches.into_iter()),
+            Some("Jane".to_string())
+        );
+    }
+
+    #[test]
+    fn nothing_meaningful_is_nothing() {
+        let matches = ["".to_string(), "  \n ".to_string()];
+        assert_eq!(first_meaningful(matches.into_iter()), None);
+        assert_eq!(first_meaningful(std::iter::empty()), None);
+    }
+}

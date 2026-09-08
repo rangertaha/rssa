@@ -501,3 +501,219 @@ fn host_of(url: &Url) -> Option<String> {
         None => host,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).expect("a url")
+    }
+
+    #[test]
+    fn a_host_key_matches_how_the_store_derives_one() {
+        // Lowercased, with the port when there is one. A seed that filed
+        // `host:8080` under `host` would create a domain the daemon then never
+        // matches — the exact defect `DomainKey` exists to prevent, reproduced
+        // one layer up where it cannot see it.
+        assert_eq!(
+            host_of(&url("https://Example.COM/x")).as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(
+            host_of(&url("http://example.com:8080/x")).as_deref(),
+            Some("example.com:8080")
+        );
+        // The default port is not part of the key, because `Url` does not
+        // report one — and the store agrees, which is what matters.
+        assert_eq!(
+            host_of(&url("https://example.com:443/x")).as_deref(),
+            Some("example.com")
+        );
+        assert_eq!(host_of(&url("file:///tmp/x")), None);
+    }
+
+    #[test]
+    fn a_url_list_ignores_blanks_and_comments() {
+        let text = "\n# a comment\nhttps://a.example/x\n\n  https://b.example/y  \nnot a url\n";
+        let entries = from_url_list(text);
+        let urls: Vec<String> = entries.iter().map(|e| e.feed.to_string()).collect();
+        assert_eq!(urls, vec!["https://a.example/x", "https://b.example/y"]);
+    }
+
+    #[test]
+    fn a_url_list_entry_is_named_after_its_host() {
+        // A bare list carries no publication names, and a hostname is a better
+        // placeholder than nothing: `rssa feed list` shows the title column.
+        let entries = from_url_list("https://news.example.co.uk/rss");
+        assert_eq!(entries[0].name, "news.example.co.uk");
+    }
+
+    #[test]
+    fn duplicate_feed_urls_are_dropped_once() {
+        // Directories repeat themselves — a wire service appears under every
+        // country that lists it. `uri.url` is UNIQUE, so a duplicate is refused
+        // on import and counted as skipped; dropping it here means the report
+        // says what actually happened.
+        let entries = vec![
+            Entry {
+                name: "A".into(),
+                feed: url("https://a.example/f"),
+                lang: None,
+                country: None,
+            },
+            Entry {
+                name: "B".into(),
+                feed: url("https://a.example/f"),
+                lang: None,
+                country: None,
+            },
+            Entry {
+                name: "C".into(),
+                feed: url("https://c.example/f"),
+                lang: None,
+                country: None,
+            },
+        ];
+        let kept = dedupe(entries);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(
+            kept[0].name, "A",
+            "the first occurrence wins, so the richer directory's metadata survives"
+        );
+    }
+
+    #[test]
+    fn an_opml_outline_yields_its_feeds() {
+        let opml = r#"<opml><body>
+          <outline text="Folder">
+            <outline type="rss" text="Example &amp; Co" xmlUrl="https://a.example/rss"/>
+            <outline type="rss" title="Other" xmlUrl="https://b.example/rss"/>
+            <outline text="not a feed"/>
+          </outline>
+        </body></opml>"#;
+        let entries = from_opml(opml).expect("parsed");
+        assert_eq!(entries.len(), 2, "an outline with no xmlUrl is a folder");
+        assert_eq!(entries[0].name, "Example & Co", "entities are decoded");
+        assert_eq!(
+            entries[1].name, "Other",
+            "title wins over text when both exist"
+        );
+    }
+
+    #[test]
+    fn a_country_directory_carries_language_and_country_through() {
+        let json = r#"{
+          "GBR": [{"publication_name":"The Herald",
+                   "publication_website_uri":"https://herald.example/",
+                   "publication_rss_feed_uris":[{"uri":"https://herald.example/rss","language_code":"en"}]}],
+          "GLOBAL": [{"publication_name":"Wire",
+                      "publication_rss_feed_uris":[{"uri":"https://wire.example/rss"}]}]
+        }"#;
+        let mut entries = from_country_json(json).expect("parsed");
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+
+        assert_eq!(entries[0].name, "The Herald");
+        assert_eq!(entries[0].lang.as_deref(), Some("en"));
+        assert_eq!(entries[0].country.as_deref(), Some("GBR"));
+
+        assert_eq!(entries[1].name, "Wire");
+        assert_eq!(
+            entries[1].country, None,
+            "GLOBAL is the directory's bucket for wire services, not a country \
+             — carrying it as one would be a lie, and leaving it out says \
+             `unknown`, which is true"
+        );
+    }
+
+    #[test]
+    fn sites_become_domains_with_no_feed() {
+        let records = to_records(
+            &[],
+            &["a.example".into(), "b.example".into()],
+            false,
+            "@hourly",
+        );
+        let domains: Vec<&rssa_core::portable::DomainRecord> = records
+            .iter()
+            .filter_map(|r| match r {
+                Record::Domain(d) => Some(d),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(domains.len(), 2);
+        assert!(domains
+            .iter()
+            .all(|d| d.tags == vec!["no-feed".to_string()]));
+        assert!(
+            !records.iter().any(|r| matches!(r, Record::Uri(_))),
+            "an article URL is one unchanging page; polling it on a schedule \
+             fetches the same bytes for ever"
+        );
+    }
+
+    #[test]
+    fn a_feeds_own_metadata_survives_a_site_of_the_same_host() {
+        // The seed adds sites AFTER the feeds' domains, so a host in both keeps
+        // the language and country its feed gave it. Reversed, 15,935 bare
+        // hosts would overwrite the richer records with nothing.
+        let entries = vec![Entry {
+            name: "The Herald".into(),
+            feed: url("https://herald.example/rss"),
+            lang: Some("en".into()),
+            country: Some("GBR".into()),
+        }];
+        let records = to_records(&entries, &["herald.example".into()], false, "@hourly");
+        let domain = records
+            .iter()
+            .find_map(|r| match r {
+                Record::Domain(d) if d.host == "herald.example" => Some(d),
+                _ => None,
+            })
+            .expect("the domain");
+        assert_eq!(domain.lang.as_deref(), Some("en"));
+        assert!(domain.tags.contains(&"country:gbr".to_string()));
+        assert!(!domain.tags.contains(&"no-feed".to_string()));
+    }
+
+    #[test]
+    fn every_seeded_feed_is_disabled_unless_asked() {
+        let entries = vec![Entry {
+            name: "A".into(),
+            feed: url("https://a.example/f"),
+            lang: None,
+            country: None,
+        }];
+        for enabled in [false, true] {
+            let records = to_records(&entries, &[], enabled, "@daily");
+            let uri = records
+                .iter()
+                .find_map(|r| match r {
+                    Record::Uri(u) => Some(u),
+                    _ => None,
+                })
+                .expect("the uri");
+            assert_eq!(uri.enabled, enabled);
+            assert_eq!(uri.schedules, vec!["@daily".to_string()]);
+        }
+    }
+
+    #[test]
+    fn the_stream_starts_with_a_header_and_is_in_dependency_order() {
+        let entries = vec![Entry {
+            name: "A".into(),
+            feed: url("https://a.example/f"),
+            lang: None,
+            country: None,
+        }];
+        let records = to_records(&entries, &["b.example".into()], false, "@hourly");
+        assert!(matches!(records.first(), Some(Record::Header(_))));
+        let orders: Vec<u8> = records.iter().map(Record::order).collect();
+        let mut sorted = orders.clone();
+        sorted.sort_unstable();
+        assert_eq!(
+            orders, sorted,
+            "a uri before its domain is a stream that cannot be imported in one pass"
+        );
+    }
+}

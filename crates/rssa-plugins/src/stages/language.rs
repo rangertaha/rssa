@@ -277,3 +277,83 @@ impl StageFactory for LanguageFactory {
         Ok(std::sync::Arc::new(Language::new(cfg.get()?)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_two_letter_code_maps_forward() {
+        // The table is the only thing letting the config say `en` while
+        // detection says `eng`, and a gap in it filters nothing rather than
+        // everything — silent either way.
+        for (two, three) in ISO_639_1_TO_3 {
+            assert_eq!(to_iso_639_3(two), *three, "{two} -> {three}");
+        }
+    }
+
+    #[test]
+    fn a_detected_code_survives_the_round_trip() {
+        // The property filtering actually depends on: a code stored in BCP-47
+        // must normalise back to the same ISO 639-3 the detector reported, or
+        // `only = ["nb"]` would stop matching an object the detector labelled.
+        //
+        // NOT a bijection, which is what this test asserted first and what
+        // caught the difference: `nb` and `no` both mean `nob`, so the reverse
+        // lookup has to pick one. It picks `nb` — Bokmål — which is the more
+        // precise of the two and the one `whatlang` actually detects.
+        for (_, three) in ISO_639_1_TO_3 {
+            assert_eq!(
+                to_iso_639_3(&to_iso_639_1(three)),
+                *three,
+                "{three} did not survive the round trip"
+            );
+        }
+    }
+
+    #[test]
+    fn norwegian_is_the_one_ambiguous_case() {
+        // Written down because it is a fact about the data rather than about
+        // the code, and the next person to assert a bijection should find this
+        // instead of rediscovering it.
+        let mut targets: Vec<&str> = ISO_639_1_TO_3.iter().map(|(_, three)| *three).collect();
+        targets.sort_unstable();
+        let before = targets.len();
+        targets.dedup();
+        assert_eq!(
+            before - targets.len(),
+            1,
+            "the number of two-letter codes sharing a three-letter one changed"
+        );
+        assert_eq!(to_iso_639_1("nob"), "nb");
+    }
+
+    #[test]
+    fn a_code_already_in_the_wanted_spelling_is_left_alone() {
+        assert_eq!(to_iso_639_3("eng"), "eng");
+        assert_eq!(to_iso_639_1("en"), "en");
+    }
+
+    #[test]
+    fn an_unknown_code_is_passed_through_rather_than_mangled() {
+        // Some languages genuinely have no two-letter form, and inventing one
+        // is worse than a longer string. An unrecognised entry then filters
+        // nothing rather than everything.
+        assert_eq!(to_iso_639_1("xyz"), "xyz");
+        assert_eq!(to_iso_639_3("xyz"), "xyz");
+    }
+
+    #[test]
+    fn case_and_space_do_not_change_the_answer() {
+        assert_eq!(to_iso_639_3("  EN "), "eng");
+        assert_eq!(to_iso_639_1(" ENG  "), "en");
+    }
+
+    #[test]
+    fn the_shipped_default_is_the_detectors_own_bar() {
+        // `whatlang::Info::is_reliable()` is exactly `confidence > 0.9`, so
+        // anything below it is an answer the library does not stand behind.
+        // The article that was filed as Welsh scored 0.751.
+        assert_eq!(LanguageOptions::default().min_confidence, 0.9);
+    }
+}

@@ -81,6 +81,47 @@ other uncommitted work in that file with it.
 Rust cannot catch any of them: a `pub` variant, field or default-bodied trait
 method in a library crate counts as used by definition.
 
+## Backlog: an end-to-end harness
+
+**Every defect found in the last two sessions came from running rssa against
+real feeds, and none of them came from the suite.** The suite was green through
+all of them:
+
+| Found by running it | The suite said |
+|---|---|
+| `object.extra` overwritten with `{}`, discarding every podcast enclosure | green |
+| Imported URI titles and domain tags silently dropped | green |
+| The import report lost to a client timeout | green |
+| Icelandic articles filed as Welsh | green |
+| `extract` handing prose to rules that need markup | green |
+| `domain scan` writing records before checking the page | green |
+| The download lane's backlog sitting in an unmetered pile of tasks | green |
+
+That is not a criticism of the guards — several of those are shapes no unit test
+can see, and two were caught *because* a guard existed. It is a statement about
+what is missing: the runs that found them were hand-typed shell sessions,
+recorded nowhere, and nobody can repeat them.
+
+`crates/rssa/tests/` holds fixtures and no harness. What it needs:
+
+- **A fixture origin** — a local HTTP server serving the files already in
+  `crates/rssa/tests/fixtures/`, with the awkward cases the manual runs kept
+  hitting: a 404, a redirect chain, a `robots.txt` that forbids, a page whose
+  metadata is only in JSON-LD, a feed with no dates.
+- **A daemon lifecycle** — start on a free port, wait for `/healthz`, tear down,
+  and fail loudly rather than hanging when it does not come up.
+- **The whole chain, asserted on the database**: seed, enable, fetch, and check
+  the objects that land — properties, language, provenance, dedupe on a second
+  fetch, and the counters.
+- **The paths that only exist end to end**: `domain scan` creating nothing when
+  the page is refused; a WebSub delivery triggering a fetch; an export
+  round-tripping through a second daemon; the shipped seed applying on first
+  launch.
+
+It is slow by nature, so it belongs behind `--ignored` or a feature, run in CI
+and before a release rather than on every `cargo test`. The point is that the
+runs which have been finding everything become repeatable, and stay run.
+
 The first three guard **one class**, which recurred four times before it was
 cornered:
 *a value computed, or a capability declared, that nothing consumes* — so the

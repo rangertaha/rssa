@@ -224,6 +224,9 @@ pub(crate) fn links_in(document: &scraper::Html, base: &Url) -> Vec<Url> {
         }
         if let Some(href) = element.value().attr("href") {
             if let Ok(url) = base.join(href) {
+                if is_comment_feed(&url, element.value().attr("title")) {
+                    continue;
+                }
                 if seen.insert(url.clone()) {
                     out.push(url);
                 }
@@ -231,6 +234,44 @@ pub(crate) fn links_in(document: &scraper::Html, base: &Url) -> Vec<Url> {
         }
     }
     out
+}
+
+/// Whether this advertised feed carries comments rather than articles.
+///
+/// Every WordPress site advertises one beside its article feed, and a great
+/// many advertise one **per post**. They are valid feeds, they parse, and they
+/// are never news — so without this a scan tracks them, polls them for ever,
+/// and fills the object table with readers arguing.
+///
+/// It matters at scale rather than on one site: the shipped seed carries 15,428
+/// sites with no feed, and `rssa domain scan` is meant to be run across them.
+///
+/// Matched on the URL and the advertised title, both of which publishers spell
+/// consistently because the strings come from the platform rather than from an
+/// author. A feed that is genuinely about comment as a subject — a column, a
+/// section called "Comment" — is a `/comment/` path or a title like "Comment",
+/// so the patterns require the words a platform emits: `comments/feed`,
+/// `feed=comments-rss2`, "Comments Feed".
+fn is_comment_feed(url: &Url, title: Option<&str>) -> bool {
+    let path = url.path().to_ascii_lowercase();
+    let query = url.query().unwrap_or("").to_ascii_lowercase();
+
+    if path.ends_with("/comments/feed") || path.ends_with("/comments/feed/") {
+        return true;
+    }
+    if query.contains("feed=comments-") {
+        return true;
+    }
+    // `?feed=rss2&p=123` is a post's own feed of comments; the bare
+    // `?feed=rss2` on the site root is the article feed and must survive.
+    if query.contains("feed=") && (query.contains("&p=") || query.starts_with("p=")) {
+        return true;
+    }
+
+    title.is_some_and(|t| {
+        let t = t.to_ascii_lowercase();
+        t.contains("comments feed") || t.contains("comment feed")
+    })
 }
 
 /// The publisher's own `<guid>`/`<id>`, or `None` when feed-rs made one up.
@@ -348,4 +389,64 @@ pub fn parse(
         .base_uri(Some(base.as_str()))
         .build()
         .parse(body)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(s: &str) -> Url {
+        Url::parse(s).expect("a url")
+    }
+
+    #[test]
+    fn the_shapes_a_platform_emits_are_comment_feeds() {
+        for (u, title) in [
+            ("https://example.com/comments/feed/", None),
+            ("https://example.com/comments/feed", None),
+            ("https://example.com/?feed=comments-rss2", None),
+            ("https://example.com/?feed=rss2&p=4471", None),
+            (
+                "https://example.com/anything",
+                Some("Example » Comments Feed"),
+            ),
+        ] {
+            assert!(
+                is_comment_feed(&url(u), title),
+                "`{u}` / {title:?} is a comments feed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_sites_own_feed_survives() {
+        // The dangerous direction. `?feed=rss2` on the root is the ARTICLE
+        // feed and differs from a post's comments only by `&p=`.
+        for (u, title) in [
+            ("https://example.com/feed/", Some("Example » Feed")),
+            ("https://example.com/?feed=rss2", None),
+            ("https://example.com/index.atom", None),
+            ("https://example.com/news/rss.xml", None),
+        ] {
+            assert!(
+                !is_comment_feed(&url(u), title),
+                "`{u}` / {title:?} is the site's own feed"
+            );
+        }
+    }
+
+    #[test]
+    fn a_section_called_comment_is_not_a_comments_feed() {
+        // News sites run opinion sections; `/comment/` is one publisher's. A
+        // filter matching the WORD rather than what a platform emits would
+        // silently drop the feed somebody wanted.
+        assert!(!is_comment_feed(
+            &url("https://example.com/comment/rss"),
+            Some("Comment")
+        ));
+        assert!(!is_comment_feed(
+            &url("https://example.com/commentary/feed"),
+            Some("Commentary")
+        ));
+    }
 }
