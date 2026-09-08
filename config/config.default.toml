@@ -217,6 +217,23 @@ enabled = false
 # batch = true
 
 
+# The news sites a fresh install starts with.
+#
+# rssa ships knowing about several hundred news sites in over a hundred
+# countries, ingested from a published directory and verified feed by feed
+# before being checked in — a URL that 404s is worse than no URL, because it
+# looks like a tracked feed and fails on every poll for ever.
+#
+# EVERY SEEDED FEED ARRIVES DISABLED. Nine hundred feeds scheduled at first
+# launch would fire nine hundred requests before you had chosen anything.
+# Enable one with `rssa feed update <url> --enable`.
+#
+# It runs only into a database with no URIs at all, so it cannot fight a list
+# you have curated and never re-adds a feed you deleted.
+[seed]
+enabled = true
+
+
 # How long history is kept. Without this the database grows without bound: a
 # hundred feeds polled hourly is millions of rows a year.
 [retention]

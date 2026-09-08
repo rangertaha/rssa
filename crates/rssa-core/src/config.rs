@@ -59,6 +59,8 @@ pub struct Config {
     pub log: LogConfig,
     /// Push delivery. Off by default; see [`WebSubConfig`].
     pub websub: WebSubConfig,
+    /// The news sites a fresh install starts with. See [`SeedConfig`].
+    pub seed: SeedConfig,
 }
 
 impl Default for Config {
@@ -75,6 +77,7 @@ impl Default for Config {
             exporters: default_exporters(),
             log: LogConfig::default(),
             websub: WebSubConfig::default(),
+            seed: SeedConfig::default(),
         }
     }
 }
@@ -348,6 +351,43 @@ impl Default for HttpConfig {
             max_body_bytes: 16 * 1024 * 1024,
             cache: HttpCacheConfig::default(),
         }
+    }
+}
+
+/// What a brand-new database starts with.
+///
+/// # Why an empty database is a bad first experience
+///
+/// rssa is a global news service, and the first thing it can do with an empty
+/// database is nothing. Somebody has to find a feed URL before anything
+/// happens, which is a research task rather than a product.
+///
+/// So a fresh install arrives knowing about several hundred news sites in over
+/// a hundred countries — ingested from a published directory and **verified
+/// feed by feed** at build time, because a URL that 404s is worse than no URL:
+/// it looks like a tracked feed and fails on every poll for ever.
+///
+/// # Seeded disabled, and only into an empty database
+///
+/// Every seeded feed arrives switched off. Nine hundred feeds scheduled at
+/// first launch would fire nine hundred requests before the user had chosen
+/// anything, and the per-host limiter does not help when every host is
+/// different. Enabling one is the deliberate act:
+/// `rssa feed update <url> --enable`.
+///
+/// It runs only when there are **no URIs at all**, so it cannot fight an
+/// operator who has curated their own list, and it never re-adds a feed
+/// somebody deleted.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SeedConfig {
+    /// Populate an empty database with the shipped list of news sites.
+    pub enabled: bool,
+}
+
+impl Default for SeedConfig {
+    fn default() -> Self {
+        Self { enabled: true }
     }
 }
 

@@ -133,6 +133,13 @@ feeds, 80 of them — 8% — did not fetch or did not parse. Verification uses t
 feed downloader's own parser, so "verified" means "the daemon can read it"
 rather than "some other library could".
 
+The binary carries one: `seed/news-sites.jsonl`, generated this way and applied
+to an empty database on first launch. It runs **after the port is bound**, in
+the background — inline it cost 81 seconds during which `/healthz` did not
+answer, which a supervisor's startup probe would read as a hung daemon and
+restart into the same wait. And it is gated on there being **no URIs at all**,
+not on each feed being absent, so deleting a feed makes it stay deleted.
+
 **Everything is seeded disabled.** Two thousand feeds scheduled on first launch
 would fire thousands of requests before the user has chosen anything, and the
 per-host limiter does not help when every host is different. Enabling is the

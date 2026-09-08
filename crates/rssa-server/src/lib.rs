@@ -7,6 +7,7 @@
 
 pub mod api;
 pub mod engine;
+pub mod seed;
 
 pub use engine::Engine;
 
@@ -52,7 +53,7 @@ impl Server {
         let cancel = CancellationToken::new();
 
         let (engine, tasks, recorder) =
-            Engine::start(store, config.clone(), registry, cancel.clone()).await?;
+            Engine::start(store.clone(), config.clone(), registry, cancel.clone()).await?;
 
         let listener = tokio::net::TcpListener::bind(&config.server.listen)
             .await
@@ -64,6 +65,36 @@ impl Server {
             .local_addr()
             .map_err(|e| Error::Config(format!("resolving the listen address: {e}")))?;
         tracing::info!(%addr, "API listening");
+
+        // Seeding runs AFTER the port is bound, in the background.
+        //
+        // It is a convenience, not a prerequisite: it writes several hundred
+        // disabled feeds that nothing is waiting for. Doing it inline cost 81
+        // seconds on a fresh install during which `/healthz` did not answer, so
+        // a supervisor with a startup probe would have killed the daemon and
+        // restarted it into the same wait, for ever.
+        //
+        // Every seeded feed is disabled, so the scheduler's startup snapshot
+        // does not care that this lands after it.
+        let seeding = tokio::spawn({
+            let store = store.clone();
+            let config = config.clone();
+            let cancel = cancel.clone();
+            async move {
+                tokio::select! {
+                    biased;
+                    // A shutdown during the first launch abandons it. The next
+                    // start finds the database still empty and does it again,
+                    // which is exactly right: the gate is "no URIs", not a flag
+                    // somebody has to remember to clear.
+                    _ = cancel.cancelled() => {
+                        tracing::info!("shutdown during seeding; it will run again next start")
+                    }
+                    _ = seed::apply(&store, &config.seed) => {}
+                }
+            }
+        });
+        drop(seeding);
 
         Ok(Server {
             engine,
