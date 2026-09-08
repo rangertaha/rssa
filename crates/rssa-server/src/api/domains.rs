@@ -283,6 +283,39 @@ pub async fn scan(
         Schedule::parse(expr).map_err(ApiError::from)?;
     }
 
+    // Fetched BEFORE ANYTHING IS WRITTEN — above `Domains::ensure`, which is a
+    // real insert.
+    //
+    // Two failures, and the second is the one this handler's own comment
+    // already warned about:
+    //
+    // The URI. Creating it and queuing a fetch meant a page the site forbids in
+    // `robots.txt`, or one that is simply not there, became a source that fails
+    // on every poll for ever, climbing the backoff curve. Across the 15,428
+    // sites the shipped seed carries with no feed, a bulk scan would leave
+    // thousands of them — rssa politely asking servers that had said no.
+    //
+    // The DOMAIN. Checking below `ensure` leaves a domain record behind for a
+    // scan the caller was told did not happen: listed by `rssa domain list`,
+    // with no feeds under it, and nothing to tell it from a site that has gone
+    // quiet. That is why the downloader-enabled check above sits where it does,
+    // and this belongs beside it.
+    //
+    // Through the engine's own client, so this gets the same policy a
+    // downloader does: robots on every hop, no blind redirects, the body cap,
+    // the per-host limit. A second client to ask would be a second policy stack.
+    if let Err(e) = state
+        .engine
+        .http
+        .get(url.as_url(), rssa_core::plugin::HttpRequest::default())
+        .await
+    {
+        return Err(ApiError::bad_request(format!(
+            "{url} cannot be fetched, so tracking it would create a source that \
+             fails on every poll: {e}"
+        )));
+    }
+
     let domain = match existing {
         Some(domain) => domain,
         None => {

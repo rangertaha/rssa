@@ -79,6 +79,25 @@ shapes, because APIs emit all of them.
 
 ## Discovery, and the URI chain
 
+## Scanning a site looks before it writes
+
+`rssa domain scan <host>` fetches the page **before** it creates anything —
+above both the `uri` and the `domain` insert. A page a site forbids in
+`robots.txt`, or one that simply is not there, would otherwise become a source
+that fails on every poll for ever, climbing the backoff curve; and a scan the
+caller was told did not happen would still leave a domain record behind, listed
+with no feeds under it and nothing to distinguish it from a site that has gone
+quiet.
+
+That matters at scale rather than on one host. The shipped seed carries 15,428
+sites with no feed — the queue this command exists for — and a bulk scan of them
+would otherwise leave thousands of dead sources, with rssa going on politely
+asking servers that had said no.
+
+Measured on 20 of those sites, chosen at random: **every one yielded at least
+one feed**, 29 sources in total, 26 of them healthy, 329 articles. The three
+that failed were exactly the cases the check now refuses.
+
 A downloader returns discovered URIs alongside its items. The merge task turns
 them into **child URIs** of the one they were found on, inheriting its
 schedules, capped at 50 per run. That is what grows the `DOMAIN → URI → URI`

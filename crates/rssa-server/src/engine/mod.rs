@@ -36,6 +36,15 @@ pub struct Engine {
     pub config: Arc<Config>,
     pub registry: Arc<Registry>,
     pub events: EventBus,
+    /// The one HTTP stack, so an API handler can ask a question of the network
+    /// under the same policy a downloader gets — robots, redirects, the body
+    /// cap, the per-host limit.
+    ///
+    /// It is here because `POST /domains/{id}/scan` has to know whether a page
+    /// is fetchable BEFORE it creates a source for it, and building a second
+    /// client to ask would be a second policy stack: the one thing
+    /// `one_http_stack` exists to prevent.
+    pub http: HttpClientRef,
     commands: mpsc::Sender<SchedulerCmd>,
     pool: Arc<download::Pool>,
     /// The exporter instances the engine is actually running.
@@ -203,6 +212,7 @@ impl Engine {
             config: config.clone(),
             registry,
             events: channels.events.clone(),
+            http: http.clone(),
             commands: channels.commands.clone(),
             pool: pool.clone(),
             exporters: exporters.clone(),
