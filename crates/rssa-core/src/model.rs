@@ -8,6 +8,7 @@
 //! fetched by one or more downloaders, and each fetch yields [`RawItem`]s that
 //! the pipeline turns into [`Item`]s.
 
+use crate::entity::PropertyValue;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -46,6 +47,8 @@ id_type!(/// Identifier of a [`Topic`] record.
     TopicId);
 id_type!(/// Identifier of a [`Subscription`] record.
     SubscriptionId);
+id_type!(/// Identifier of an [`Object`] record.
+    ObjectId);
 
 /// A site items are collected from — the root of a `DOMAIN -> URI` tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -598,6 +601,86 @@ impl SubscriptionState {
     /// unnecessarily.
     pub fn replaces_polling(self) -> bool {
         matches!(self, Self::Active)
+    }
+}
+
+/// An extracted thing: an article, a person, a place.
+///
+/// # Why this replaces `Item`
+///
+/// `Item` was a fixed struct of six fields, which is the right shape for an RSS
+/// reader and the wrong one for a service that extracts whatever a type
+/// declares. An `Object` carries its type's properties instead, so adding a
+/// property is a write to the catalog rather than a change to this file, a
+/// migration, and an edit to every consumer.
+///
+/// # Properties are one map here and two columns in the database
+///
+/// The store splits them by the type's column bindings — bound ones land in the
+/// indexed spine, the rest in a flexible bag — and reassembles them on the way
+/// out. That split is a storage decision, and nothing above the store should
+/// know about it: a reader asks for `title` and gets it whether or not it
+/// happens to be indexed.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Object {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<ObjectId>,
+    /// The entity type's name. `kind`, not `type`, matching the column — see
+    /// the object migration for why that name was chosen.
+    pub kind: String,
+    /// Natural identity, unique across the table. For an article this is the
+    /// content fingerprint the `fingerprint` stage computes, which is what makes
+    /// deduplication work exactly as it did.
+    pub key: String,
+    pub uri: UriId,
+    pub domain: DomainId,
+    /// Every declared property, bound and unbound alike.
+    #[serde(default)]
+    pub properties: BTreeMap<String, PropertyValue>,
+    /// Which rule produced each property, as `ruleset/rule`.
+    ///
+    /// Written at extraction time because it cannot be recovered afterwards:
+    /// "the author is wrong" is only actionable if it resolves to a selector.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub property_source: BTreeMap<String, String>,
+    pub fetched_at: DateTime<Utc>,
+    /// Which downloaders contributed, after the merge.
+    #[serde(default)]
+    pub provenance: Vec<String>,
+    #[serde(default)]
+    pub read: bool,
+    #[serde(default)]
+    pub starred: bool,
+    /// Untyped plugin scratch. Distinct from `properties`, which is the
+    /// declared and validated surface.
+    #[serde(default)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+impl Object {
+    /// A property as a string, for the many callers that only want text.
+    pub fn text(&self, name: &str) -> Option<&str> {
+        match self.properties.get(name) {
+            Some(PropertyValue::Text(s)) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    /// Set a text property.
+    pub fn set_text(&mut self, name: &str, value: impl Into<String>) {
+        self.properties
+            .insert(name.to_string(), PropertyValue::Text(value.into()));
+    }
+
+    /// The title, which every kind of object has somewhere.
+    ///
+    /// Named rather than looked up ad hoc because every front end needs it and
+    /// a string literal repeated in six places is a typo waiting to be silent.
+    pub fn title(&self) -> &str {
+        self.text("title")
+            .or_else(|| self.text("full_name"))
+            .or_else(|| self.text("name"))
+            .unwrap_or("")
     }
 }
 

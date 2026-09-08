@@ -24,6 +24,19 @@ use surrealdb::Surreal;
 #[derive(Clone)]
 pub struct Store {
     db: Surreal<Any>,
+    /// The entity catalog, cached.
+    ///
+    /// Every object write needs it — to check the properties, and to know which
+    /// of them bind to indexed columns — and the extraction path writes
+    /// thousands of objects a minute. Reading three tables per object would put
+    /// the catalog on the hot path for no reason: it is tens of rows and changes
+    /// only when someone declares a type.
+    ///
+    /// Behind an `RwLock` rather than loaded once, because a type CAN be
+    /// declared at runtime. [`Store::reload_catalog`] is what a write calls
+    /// afterwards, and readers take the lock for as long as it takes to clone an
+    /// `Arc`.
+    catalog: std::sync::Arc<std::sync::RwLock<std::sync::Arc<rssa_core::entity::Catalog>>>,
 }
 
 impl std::fmt::Debug for Store {
@@ -59,7 +72,10 @@ impl Store {
                 Error::store(format!("selecting {}/{}: {e}", cfg.namespace, cfg.database))
             })?;
 
-        let store = Store { db };
+        let store = Store {
+            db,
+            catalog: Default::default(),
+        };
         store.migrate().await?;
 
         // After the schema, before anyone reads it. Seeding is a first-run
@@ -68,6 +84,7 @@ impl Store {
         if store.catalog().seed_default().await? {
             tracing::info!("seeded the default entity catalog");
         }
+        store.reload_catalog().await?;
 
         Ok(store)
     }
@@ -101,9 +118,35 @@ impl Store {
         repo::Runs::new(self)
     }
 
+    /// The cached catalog, for validating an object without touching the
+    /// database.
+    pub fn types(&self) -> std::sync::Arc<rssa_core::entity::Catalog> {
+        self.catalog
+            .read()
+            .map(|c| c.clone())
+            // A poisoned lock means a writer panicked mid-update. An empty
+            // catalog refuses every object, which is the safe direction: better
+            // to reject writes loudly than to accept them unvalidated.
+            .unwrap_or_default()
+    }
+
+    /// Re-read the catalog after a type has been written.
+    pub async fn reload_catalog(&self) -> Result<()> {
+        let fresh = self.catalog().load().await?;
+        if let Ok(mut slot) = self.catalog.write() {
+            *slot = std::sync::Arc::new(fresh);
+        }
+        Ok(())
+    }
+
     /// The entity catalog: types, relationships and their properties.
     pub fn catalog(&self) -> repo::CatalogRepo<'_> {
         repo::CatalogRepo { store: self }
+    }
+
+    /// The things a crawl extracted.
+    pub fn objects(&self) -> repo::Objects<'_> {
+        repo::Objects { store: self }
     }
 
     pub fn subscriptions(&self) -> repo::Subscriptions<'_> {

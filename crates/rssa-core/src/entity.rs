@@ -540,13 +540,18 @@ fn check(owner: &str, p: &PropertyDef, value: &PropertyValue) -> Result<(), Cata
         if !p.many {
             return Err(wrong(value));
         }
-        // A list property is a list OF its kind, so each element faces the same
-        // question — and a list of lists is not a shape any extractor produces.
+        // Each element is checked as a SCALAR. Recursing with the same
+        // `PropertyDef` was wrong: the inner call saw `many` again and refused
+        // exactly the elements it was there to validate, so no list property
+        // could ever be built.
         return items.iter().try_for_each(|item| {
             if matches!(item, PropertyValue::List(_)) {
+                // A list of lists is not a shape any extractor produces.
                 return Err(wrong(item));
             }
-            check(owner, p, item)
+            scalar_matches(p.kind, item)
+                .then_some(())
+                .ok_or_else(|| wrong(item))
         });
     }
 
@@ -554,16 +559,24 @@ fn check(owner: &str, p: &PropertyDef, value: &PropertyValue) -> Result<(), Cata
         return Err(wrong(value));
     }
 
-    let ok = match p.kind {
+    scalar_matches(p.kind, value)
+        .then_some(())
+        .ok_or_else(|| wrong(value))
+}
+
+/// Does one scalar match a declared kind?
+///
+/// Split out so a list property and a single one ask the same question, which
+/// is the bug the split exists to prevent.
+fn scalar_matches(kind: PropertyKind, value: &PropertyValue) -> bool {
+    match kind {
         PropertyKind::String | PropertyKind::Text | PropertyKind::Url | PropertyKind::Datetime => {
             matches!(value, PropertyValue::Text(_))
         }
         PropertyKind::Int => matches!(value, PropertyValue::Int(_)),
         PropertyKind::Float => matches!(value, PropertyValue::Float(_) | PropertyValue::Int(_)),
         PropertyKind::Bool => matches!(value, PropertyValue::Bool(_)),
-    };
-
-    ok.then_some(()).ok_or_else(|| wrong(value))
+    }
 }
 
 /// The catalog rssa ships with, seeded on first run.
@@ -614,6 +627,11 @@ pub fn default_catalog() -> Catalog {
                 prop("author", K::String, Some(C::Author)),
                 prop("lang", K::String, Some(C::Lang)),
                 prop("published_at", K::Datetime, Some(C::PublishedAt)),
+                // The publisher's own identifier for the entry. Unbound — it is
+                // never searched, only compared — but declared, because the
+                // fingerprint scopes on it and a property nothing declares is a
+                // property `Catalog::object` refuses.
+                prop("guid", K::String, None),
                 PropertyDef {
                     many: true,
                     ..prop("categories", K::String, Some(C::Categories))

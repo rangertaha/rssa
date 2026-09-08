@@ -3,6 +3,7 @@
 mod catalog;
 mod domains;
 mod items;
+mod objects;
 mod runs;
 mod subscriptions;
 mod topics;
@@ -11,6 +12,7 @@ mod uris;
 pub use catalog::CatalogRepo;
 pub use domains::{DomainKey, Domains};
 pub use items::{ItemFilter, Items, SearchHit};
+pub use objects::Objects;
 pub use runs::Runs;
 pub use subscriptions::Subscriptions;
 pub use topics::Topics;
