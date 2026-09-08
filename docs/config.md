@@ -86,7 +86,7 @@ stages = ["fields", "normalize", "fingerprint", "dedupe", "language"]
 # `extract` is available but not in the default chain — see docs/pipeline.md
 
 [retention]              # how long history is kept
-items    = "0s"          # 0 disables; starred items are never deleted
+objects  = "0s"          # 0 disables; starred objects are never deleted
 runs     = "30d"
 interval = "6h"
 
@@ -121,7 +121,7 @@ The config is checked at startup, not at the first fetch. Refused outright:
   network. A blank value is treated as absent everywhere, so
   `RSSA_SERVER__TOKEN=` from an unset shell variable is refused rather than
   silently accepted;
-- every exporter disabled, which would fetch items and discard them;
+- every exporter disabled, which would fetch objects and discard them;
 - a `default_schedules` entry that will not parse;
 - a config file named explicitly is not a different installation: `--config`,
   `$RSSA_CONFIG` and the search ladder all give the same data directory for the

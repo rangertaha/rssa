@@ -6,7 +6,7 @@
 //! The shape follows the diagram: a [`Domain`] owns a tree of [`Uri`]s
 //! (the `DOMAIN -> URI -> URI` chain, via [`Uri::parent`]), each URI is
 //! fetched by one or more downloaders, and each fetch yields [`RawItem`]s that
-//! the pipeline turns into [`Item`]s.
+//! the pipeline turns into [`Object`]s.
 
 use crate::entity::PropertyValue;
 use chrono::{DateTime, Utc};
@@ -41,8 +41,6 @@ id_type!(/// Identifier of a [`Domain`] record.
     DomainId);
 id_type!(/// Identifier of a [`Uri`] record.
     UriId);
-id_type!(/// Identifier of an [`Item`] record.
-    ItemId);
 id_type!(/// Identifier of a [`Topic`] record.
     TopicId);
 id_type!(/// Identifier of a [`Subscription`] record.
@@ -158,7 +156,7 @@ pub struct Uri {
     pub last_error: Option<String>,
     pub failure_count: u32,
     pub backoff_until: Option<DateTime<Utc>>,
-    pub item_count: u64,
+    pub object_count: u64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -461,12 +459,20 @@ pub struct Topic {
     /// `wip` does not.
     pub description: Option<String>,
     pub created_at: DateTime<Utc>,
+    /// How many objects carry this tag.
+    ///
+    /// Derived from the `tagged` edges on every read rather than kept as a
+    /// counter, because a counter would have to be maintained by every writer
+    /// and would be wrong the first time one of them was forgotten. It is also
+    /// the only thing that would notice an edge left behind by a delete.
+    #[serde(default)]
+    pub usage: u64,
 }
 
 /// What a downloader produces, before the pipeline has touched it.
 ///
 /// Everything is optional because feeds lie, are truncated, or omit fields; it
-/// is the `normalize` stage's job to turn this into a well-formed [`Item`].
+/// is the `normalize` stage's job to turn this into a well-formed [`Object`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RawItem {
     pub url: Option<String>,
@@ -501,37 +507,6 @@ pub enum MediaKind {
     Audio,
     Video,
     Other,
-}
-
-/// A normalized, deduplicated news item — what exporters receive and what the
-/// `item` table stores.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Item {
-    pub id: Option<ItemId>,
-    pub uri: UriId,
-    pub domain: DomainId,
-    pub url: String,
-    pub guid: Option<String>,
-    /// Stable content hash. Unique in the database; the basis of deduplication
-    /// and of merging the same story seen by two downloaders.
-    pub fingerprint: String,
-    pub title: String,
-    pub summary: Option<String>,
-    pub content: Option<String>,
-    pub author: Option<String>,
-    pub lang: Option<String>,
-    pub published_at: Option<DateTime<Utc>>,
-    pub fetched_at: DateTime<Utc>,
-    pub categories: Vec<String>,
-    pub topics: Vec<TopicId>,
-    pub media: Vec<Media>,
-    /// Which downloaders contributed to this item, after the merge. An item
-    /// seen by both `feed` and `html` carries both names.
-    pub provenance: Vec<String>,
-    pub read: bool,
-    pub starred: bool,
-    #[serde(default)]
-    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// A WebSub subscription: a hub that pushes to us instead of us polling it.
@@ -623,7 +598,7 @@ impl SubscriptionState {
 
 /// An extracted thing: an article, a person, a place.
 ///
-/// # Why this replaces `Item`
+/// # Why this replaced `Item`
 ///
 /// `Item` was a fixed struct of six fields, which is the right shape for an RSS
 /// reader and the wrong one for a service that extracts whatever a type
@@ -661,6 +636,14 @@ pub struct Object {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub property_source: BTreeMap<String, String>,
     pub fetched_at: DateTime<Utc>,
+    /// Topics this object carries.
+    ///
+    /// An **edge**, not a column: `object -tagged-> topic`. It reads back as a
+    /// list here because that is what every front end wants, but it is written
+    /// with `RELATE` and a tag is therefore a row of its own — which is what
+    /// lets a tag record who applied it and whether a rule did.
+    #[serde(default)]
+    pub topics: Vec<TopicId>,
     /// Which downloaders contributed, after the merge.
     #[serde(default)]
     pub provenance: Vec<String>,
@@ -699,6 +682,57 @@ impl Object {
             .or_else(|| self.text("name"))
             .unwrap_or("")
     }
+
+    /// Where this object came from — an article's link, a person's homepage.
+    pub fn url(&self) -> &str {
+        self.text("url")
+            .or_else(|| self.text("homepage"))
+            .unwrap_or("")
+    }
+
+    pub fn summary(&self) -> Option<&str> {
+        self.text("summary")
+    }
+
+    pub fn content(&self) -> Option<&str> {
+        self.text("content")
+    }
+
+    pub fn author(&self) -> Option<&str> {
+        self.text("author")
+    }
+
+    pub fn lang(&self) -> Option<&str> {
+        self.text("lang")
+    }
+
+    /// When the object says it was published.
+    ///
+    /// Parsed on read rather than stored as a `DateTime`, because a property is
+    /// a `PropertyValue` and the catalog's `datetime` kind is carried as its
+    /// RFC 3339 text. A property that does not parse reads as absent, which is
+    /// the same answer a front end gives an article with no date at all.
+    pub fn published_at(&self) -> Option<DateTime<Utc>> {
+        let raw = self.text("published_at")?;
+        DateTime::parse_from_rfc3339(raw)
+            .ok()
+            .map(|d| d.with_timezone(&Utc))
+    }
+
+    /// The categories a feed declared, in order.
+    pub fn categories(&self) -> Vec<&str> {
+        match self.properties.get("categories") {
+            Some(PropertyValue::List(items)) => items
+                .iter()
+                .filter_map(|i| match i {
+                    PropertyValue::Text(s) => Some(s.as_str()),
+                    _ => None,
+                })
+                .collect(),
+            Some(PropertyValue::Text(s)) => vec![s.as_str()],
+            _ => Vec::new(),
+        }
+    }
 }
 
 /// One execution of one URI, for history and for the TUI's activity view.
@@ -710,8 +744,8 @@ pub struct Run {
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub status: RunStatus,
-    pub items_found: u64,
-    pub items_new: u64,
+    pub objects_found: u64,
+    pub objects_new: u64,
     pub error: Option<String>,
 }
 

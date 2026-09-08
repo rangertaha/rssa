@@ -8,7 +8,7 @@
 //! What it maintains:
 //!
 //! * a `run` record per fetch, opened on `RunStarted` and closed on `RunFinished`
-//! * each URI's `status`, `last_run`, `last_error` and `item_count`
+//! * each URI's `status`, `last_run`, `last_error` and `object_count`
 //! * the exponential backoff that stops a broken feed being hammered
 
 use chrono::Utc;

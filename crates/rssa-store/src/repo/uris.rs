@@ -181,7 +181,7 @@ impl<'a> Uris<'a> {
                      enabled = $enabled, status = 'new',
                      etag = NONE, last_modified = NONE,
                      last_run = NONE, next_run = NONE, last_error = NONE,
-                     failure_count = 0, backoff_until = NONE, item_count = 0,
+                     failure_count = 0, backoff_until = NONE, object_count = 0,
                      created_at = $now, updated_at = $now",
             )
             .bind(("dtb", table::DOMAIN))
@@ -342,7 +342,7 @@ impl<'a> Uris<'a> {
     pub async fn record_success(
         &self,
         id: &UriId,
-        new_items: u64,
+        new_objects: u64,
         note: Option<&str>,
     ) -> Result<()> {
         self.store
@@ -351,14 +351,14 @@ impl<'a> Uris<'a> {
                 "UPDATE type::record($tb, $id) MERGE {
                      status: 'ok', failure_count: 0, backoff_until: NONE, last_error: $note,
                      last_run: $now,
-                     item_count: item_count + $new,
+                     object_count: object_count + $new,
                      updated_at: $now
                  }",
             )
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .bind(("note", note.map(str::to_string)))
-            .bind(("new", new_items as i64))
+            .bind(("new", new_objects as i64))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
             .map_err(|e| db_err("recording a successful run", e))?

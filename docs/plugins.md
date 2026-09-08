@@ -56,7 +56,7 @@ pub trait Exporter: Send + Sync {
 }
 ```
 
-A stage returning fewer items than it was given *is* filtering — there is no
+A stage returning fewer objects than it was given *is* filtering — there is no
 separate filter concept to learn.
 
 ## What a downloader is given, and what it returns
@@ -143,10 +143,10 @@ struct Echo;
 #[async_trait::async_trait]
 impl Exporter for Echo {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        for item in &batch.items {
-            println!("{}", item.title);
+        for object in &batch.objects {
+            println!("{}", object.title());
         }
-        Ok(ExportReport::exported(batch.items.len()))
+        Ok(ExportReport::exported(batch.objects.len()))
     }
 }
 
@@ -156,7 +156,7 @@ static META: PluginMeta = PluginMeta {
     name: "echo",
     kind: PluginKind::Exporter,
     version: env!("CARGO_PKG_VERSION"),
-    description: "prints item titles",
+    description: "prints object titles",
 };
 
 impl ExporterFactory for EchoFactory {
@@ -220,7 +220,7 @@ downloader  html         0.1.0    yes      Scrapes articles and discovers feeds 
 downloader  jsonapi      0.1.0    no       Reads items from a JSON HTTP endpoint
 stage       normalize    0.1.0    yes      Canonicalizes URLs, cleans text and settles timestamps
 …
-exporter    surrealdb    0.1.0    yes      Stores items in the embedded SurrealDB database
+exporter    surrealdb    0.1.0    yes      Stores objects in the embedded SurrealDB database
 ```
 
 Each row carries whether the config enables it and what the running instance

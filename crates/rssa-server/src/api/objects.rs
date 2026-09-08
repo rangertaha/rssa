@@ -1,14 +1,18 @@
-//! Item endpoints and search — what `rssa search` and the TUI's item view call.
+//! Object endpoints and search — what `rssa search` and the TUI's object view
+//! call.
 
 use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
-use rssa_core::model::{Item, ItemId};
-use rssa_store::repo::ItemFilter;
+use rssa_core::model::{Object, ObjectId};
+use rssa_store::repo::ObjectFilter;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize, Default)]
 pub struct ListQuery {
+    /// Which entity type to list. Absent means every kind, which is what a
+    /// timeline wants; `?kind=person` is what a type-scoped view wants.
+    pub kind: Option<String>,
     pub feed: Option<String>,
     pub topic: Option<String>,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
@@ -29,10 +33,18 @@ fn default_limit() -> usize {
 pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
-) -> ApiResult<Json<Vec<Item>>> {
+) -> ApiResult<Json<Vec<Object>>> {
+    // A kind that no type declares is a 404 rather than an empty list: the two
+    // look identical to a caller, and one of them is a typo.
+    if let Some(kind) = &query.kind {
+        if state.engine.store.types().get_type(kind).is_none() {
+            return Err(ApiError::not_found(format!("entity type `{kind}`")));
+        }
+    }
+
     // Resolve a feed URL or id, and a topic name or id, so the client can pass
     // whichever it has.
-    let source = match &query.feed {
+    let uri = match &query.feed {
         Some(f) => Some(super::feeds::resolve(&state, f).await?.id),
         None => None,
     };
@@ -41,8 +53,9 @@ pub async fn list(
         None => None,
     };
 
-    let filter = ItemFilter {
-        uri: source,
+    let filter = ObjectFilter {
+        kind: query.kind.clone(),
+        uri,
         topic,
         since: query.since,
         unread_only: query.unread,
@@ -51,18 +64,18 @@ pub async fn list(
         offset: query.offset,
     };
 
-    Ok(Json(state.engine.store.items().list(&filter).await?))
+    Ok(Json(state.engine.store.objects().list(&filter).await?))
 }
 
-pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Item>> {
+pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Object>> {
     state
         .engine
         .store
-        .items()
-        .get(&ItemId::new(&id))
+        .objects()
+        .get(&ObjectId::new(&id))
         .await?
         .map(Json)
-        .ok_or_else(|| ApiError::not_found(format!("item `{id}`")))
+        .ok_or_else(|| ApiError::not_found(format!("object `{id}`")))
 }
 
 #[derive(Debug, Deserialize)]
@@ -75,15 +88,15 @@ pub async fn update(
     State(state): State<AppState>,
     Path(id): Path<String>,
     Json(request): Json<UpdateRequest>,
-) -> ApiResult<Json<Item>> {
+) -> ApiResult<Json<Object>> {
     state
         .engine
         .store
-        .items()
-        .set_flags(&ItemId::new(&id), request.read, request.starred)
+        .objects()
+        .set_flags(&ObjectId::new(&id), request.read, request.starred)
         .await?
         .map(Json)
-        .ok_or_else(|| ApiError::not_found(format!("item `{id}`")))
+        .ok_or_else(|| ApiError::not_found(format!("object `{id}`")))
 }
 
 #[derive(Debug, Deserialize)]
@@ -92,6 +105,7 @@ pub struct SearchQuery {
     /// Space-separated topic names, as `rssa search --topic 'sports politics'`
     /// passes them.
     pub topic: Option<String>,
+    pub kind: Option<String>,
     #[serde(default = "default_limit")]
     pub limit: usize,
 }
@@ -99,7 +113,7 @@ pub struct SearchQuery {
 #[derive(Debug, Serialize)]
 pub struct SearchResult {
     #[serde(flatten)]
-    pub item: Item,
+    pub object: Object,
     pub score: f64,
 }
 
@@ -136,56 +150,62 @@ pub async fn search(
     let hits = state
         .engine
         .store
-        .items()
-        .search(&query.q, &topics, query.limit)
+        .objects()
+        .search(&query.q, query.kind.as_deref(), &topics, query.limit)
         .await?;
     Ok(Json(
         hits.into_iter()
             .map(|h| SearchResult {
-                item: h.item,
+                object: h.object,
                 score: h.score,
             })
             .collect(),
     ))
 }
 
-/// An item id that exists, so tagging a typo is a 404 rather than a silent
+/// An object id that exists, so tagging a typo is a 404 rather than a silent
 /// no-op on a row that is not there.
-async fn resolve_item(state: &AppState, id: &str) -> ApiResult<ItemId> {
-    let item = ItemId::new(id);
-    match state.engine.store.items().get(&item).await? {
-        Some(_) => Ok(item),
-        None => Err(ApiError::not_found(format!("item `{id}`"))),
+async fn resolve_object(state: &AppState, id: &str) -> ApiResult<ObjectId> {
+    let object = ObjectId::new(id);
+    match state.engine.store.objects().get(&object).await? {
+        Some(_) => Ok(object),
+        None => Err(ApiError::not_found(format!("object `{id}`"))),
     }
 }
 
-/// Put a topic on an item.
+/// Put a topic on an object.
 ///
-/// `POST /api/v1/items/{id}/topics/{topic}`. Idempotent, and atomic: the tag is
-/// added by one statement rather than read, modified and written back, so two
-/// people tagging the same item at once cannot lose one of the tags.
+/// `POST /api/v1/objects/{id}/topics/{topic}`. Idempotent, and atomic: the edge
+/// is created by one statement under a unique index rather than read, modified
+/// and written back, so two people tagging the same object at once cannot lose
+/// one of the tags.
 pub async fn tag(
     State(state): State<AppState>,
     Path((id, topic)): Path<(String, String)>,
 ) -> ApiResult<Json<serde_json::Value>> {
-    let item = resolve_item(&state, &id).await?;
-    let topic = resolve_topic(&state, &topic).await?;
-    state.engine.store.items().add_topic(&item, &topic).await?;
-    Ok(Json(serde_json::json!({ "tagged": true })))
-}
-
-/// Take a topic off an item. Also idempotent.
-pub async fn untag(
-    State(state): State<AppState>,
-    Path((id, topic)): Path<(String, String)>,
-) -> ApiResult<Json<serde_json::Value>> {
-    let item = resolve_item(&state, &id).await?;
+    let object = resolve_object(&state, &id).await?;
     let topic = resolve_topic(&state, &topic).await?;
     state
         .engine
         .store
-        .items()
-        .remove_topic(&item, &topic)
+        .objects()
+        .add_topic(&object, &topic, false)
+        .await?;
+    Ok(Json(serde_json::json!({ "tagged": true })))
+}
+
+/// Take a topic off an object. Also idempotent.
+pub async fn untag(
+    State(state): State<AppState>,
+    Path((id, topic)): Path<(String, String)>,
+) -> ApiResult<Json<serde_json::Value>> {
+    let object = resolve_object(&state, &id).await?;
+    let topic = resolve_topic(&state, &topic).await?;
+    state
+        .engine
+        .store
+        .objects()
+        .remove_topic(&object, &topic)
         .await?;
     Ok(Json(serde_json::json!({ "untagged": true })))
 }

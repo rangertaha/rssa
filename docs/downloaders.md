@@ -177,11 +177,11 @@ A response is decoded with the charset its `Content-Type` declares, falling
 back to UTF-8. That matters for the `html` scraper and the `extract` stage,
 which read text: a windows-1252 or Shift-JIS page decoded as UTF-8 loses a byte
 per accented character, and the damage is permanent — `fingerprint` hashes the
-mojibake, so `dedupe` recognises the corrupted item on every later poll and
+mojibake, so `dedupe` recognises the corrupted object on every later poll and
 never replaces it. The `feed` downloader is unaffected either way, because
 feed-rs detects the XML encoding from the raw bytes itself.
 
 ## Next
 
-- [Pipeline](pipeline.md) — what happens to the items
+- [Pipeline](pipeline.md) — what turns raw items into objects
 - [Plugins](plugins.md) — writing a downloader of your own

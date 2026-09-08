@@ -15,11 +15,11 @@ feed gives clean metadata and a truncated summary; the scraper gives the whole
 article body but a messier title. Storing both would be wrong. Picking one would
 throw away what the other knew.
 
-So the merge folds them. Items are grouped by the strongest identity available
-— URL, else the feed's guid, else the lowercased title — and each group becomes
-one item:
+So the merge folds them. Raw items are grouped by the strongest identity
+available — URL, else the feed's guid, else the lowercased title — and each
+group becomes one **object**, of kind `article` unless the URI says otherwise:
 
-| Field | Rule |
+| Property | Rule |
 |---|---|
 | `content`, `summary` | The longest wins — this is the point of running a scraper alongside a feed |
 | `author`, `guid` | First non-empty wins |
@@ -27,15 +27,15 @@ one item:
 | `categories`, `media` | Unioned, deduplicated |
 | `provenance` | Every contributing downloader is recorded |
 
-The result is order-independent: the same inputs produce the same item whichever
-downloader reports first.
+The result is order-independent: the same inputs produce the same object
+whichever downloader reports first.
 
 ## The stages
 
 Stages run in the order `[pipeline].stages` lists. The default order is not
 arbitrary:
 
-1. **`fields`** — apply the URI's own extraction rules, pulling each field's
+1. **`fields`** — apply the URI's own extraction rules, pulling each property's
    real value out of the HTML the feed put it in. Nothing to do for a URI
    with no rules, which is most of them.
 2. **`normalize`** — canonicalize the URL (strip `utm_*` and friends, lowercase
@@ -45,8 +45,9 @@ arbitrary:
    `extract`'s output is plain text, so leaving the body alone made one field
    markup or prose depending on where it came from, and both `extract` and
    `language` then measured the wrong thing. Fingerprints do not include the
-   body, so this changes no item's identity.
-3. **`fingerprint`** — hash the normalized identity with blake3.
+   body, so this changes no object's identity.
+3. **`fingerprint`** — hash the normalized identity with blake3 into
+   `object.key`, which is unique across the table.
 4. **`dedupe`** — drop what is already stored, in one query per batch.
 5. **`language`** — detect the language.
 
@@ -57,7 +58,7 @@ not left to this paragraph — `engine::preflight` refuses the order at startup.
 `fingerprint` must follow `normalize`, or one story reached by two spellings of
 its URL would hash to two different values and be stored twice. `dedupe` must
 follow `fingerprint`, since that is what it compares. `language`
-comes after `dedupe` so its cost is only paid on genuinely new items — which,
+comes after `dedupe` so its cost is only paid on genuinely new objects — which,
 on a feed polled hourly, is almost none of them.
 
 ## The fingerprint
@@ -90,12 +91,12 @@ scoped to its feed; one with a scheme (`https:`, and equally the `tag:` and
 `urn:uuid:` forms an Atom `<id>` takes, which RFC 4287 requires to be
 universally unique) identifies the story itself and still merges across feeds.
 
-> **Upgrading.** That scoping changed in `v0.1.2`, so items already stored
-> whose identity came from a **bare-token** guid will fingerprint differently
-> and be stored a second time on the next poll of their feed. A guid that is a
-> URI is unaffected, as is any item identified by its URL.
+> **Upgrading.** That scoping changed in `v0.1.2`, so objects already stored
+> whose identity came from a **bare-token** guid will key differently and be
+> stored a second time on the next poll of their feed. A guid that is a URI is
+> unaffected, as is anything identified by its URL.
 >
-> Which items those are is not only a `prefer_guid` question. The identity is
+> Which ones those are is not only a `prefer_guid` question. The identity is
 > the URL *or* the guid, whichever is available, so an entry with **no link at
 > all** — a podcast or mailing-list archive that carries only
 > `<guid isPermaLink="false">1234</guid>` — took the guid path on the default
@@ -105,7 +106,7 @@ universally unique) identifies the story itself and still merges across feeds.
 ## `language`: detecting, and filtering on, the language
 
 Detection needs a paragraph to work with — a five-word headline cannot separate
-Danish from Norwegian — so a short item is left with no language rather than a
+Danish from Norwegian — so a short object is left with no language rather than a
 guessed one:
 
 ```toml
@@ -119,7 +120,7 @@ only           = ["en", "de"]   # empty keeps everything
 actually reports (`"eng"`); they are normalised before being compared, so
 whichever you reach for is the one that works.
 
-An item whose language could not be determined is **kept**, not dropped.
+An object whose language could not be determined is **kept**, not dropped.
 Filtering it out would silently discard exactly the short headlines that are
 most likely to be in the language being asked for.
 
@@ -256,7 +257,7 @@ rather than a rule that silently never matches.
 
 ### Reading pages, not just feed fields
 
-What a rule sees is the item's own markup: `content` when the feed sent any,
+What a rule sees is the object's own markup: `content` when the feed sent any,
 otherwise `summary`. Put `extract` **before** `fields` and the rules run against
 the fetched article instead — `extract` puts the page it fetched into `content`
 — which is how the same three columns pull structured data out of an HTML page:
@@ -279,7 +280,7 @@ pulls the readable text out of it, so search has something to match and the
 reader pane has something to show.
 
 It is **not in the default chain**, because it turns one request per feed into
-one per new item — a decision to make deliberately rather than inherit:
+one per new object — a decision to make deliberately rather than inherit:
 
 ```toml
 [pipeline]
@@ -292,45 +293,52 @@ concurrency       = 4
 
 Its position matters: **after `dedupe`**, so it never fetches an article already
 stored. On a feed polled hourly that is the difference between a handful of
-requests a day and one per item per poll.
+requests a day and one per object per poll.
 
 It fails softly by design. A body that cannot be fetched or found leaves the
-item as it was — a poorer item, not a broken run — and a run of consecutive
+object as it was — a poorer object, not a broken run — and a run of consecutive
 failures stops the stage early rather than walking a whole feed of dead links.
 
 ## Topics are tags you apply
 
 A topic is a name and a description. Nothing derives one: no rule engine, no
-matching against an item's fields, no pass over the corpus to catch up. You
-create the vocabulary you want and you put labels on things.
+matching against an object's properties, no pass over the corpus to catch up.
+You create the vocabulary you want and you put labels on things.
 
 ```bash
 rssa topic create crypto -d 'coins, chains, exchanges'
-rssa item tag   <id> crypto
-rssa item untag <id> crypto
+rssa object tag   <id> crypto
+rssa object untag <id> crypto
 ```
 
-In the TUI, `t` on an item opens a picker over every topic, with the ones the
-item already carries marked; Space toggles each. The Topics view (Tab) adds,
-describes and deletes them.
+A tag is an **edge** — `object -tagged-> topic` — not a column, so it is a row
+of its own and can record who applied it and whether a rule did. It also means a
+read has to ask for the traversal; every one of them does, through a single
+projection constant, so a query that forgets it fails to decode rather than
+returning objects whose tags have quietly vanished.
+
+In the TUI, `t` on an object opens a picker over every topic, with the ones the
+object already carries marked; Space toggles each. The Topics view (Tab) adds,
+describes and deletes them, and its USED column counts the objects carrying
+each — the only way to tell a topic in daily use from one nobody ever applied.
 
 There was a rule engine here — substrings and regexes, matched at ingest and
-replayable over stored items with `rssa topic apply`. It is gone, along with
-`topic.rules`, the `topics` pipeline stage and `POST /items/retag`. What is left
-is what the word means.
+replayable over stored objects with `rssa topic apply`. It is gone, along with
+`topic.rules`, the `topics` pipeline stage and its retag route. What is left is
+what the word means.
 
-Search itself is unaffected — `rssa search bitcoin` finds the item either way.
-Topics only narrow it.
+Search itself is unaffected — `rssa search bitcoin` finds the object either
+way. Topics only narrow it.
 
 ## Deduplication has two layers
 
 The `dedupe` stage removes what it can see. The **unique index** on
-`item.fingerprint` is what actually guarantees it — two runs of the same source
-can race, and only the database can settle that. The store exporter therefore
+`object.key` is what actually guarantees it — two runs of the same URI can race,
+and only the database can settle that. The store exporter therefore
 treats a unique violation as a duplicate count, not an error: on an unchanged
 feed, that is the expected outcome of every poll.
 
 ## Next
 
-- [Downloaders](downloaders.md) — what produces the items in the first place
+- [Downloaders](downloaders.md) — what produces the raw items in the first place
 - [Plugins](plugins.md) — writing a stage of your own

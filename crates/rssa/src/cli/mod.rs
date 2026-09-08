@@ -8,7 +8,7 @@
 pub mod domain;
 pub mod feed;
 pub mod format;
-pub mod item;
+pub mod object;
 pub mod topic;
 
 use clap::{Parser, Subcommand};
@@ -72,9 +72,9 @@ pub enum Command {
     #[command(subcommand)]
     Domain(domain::DomainCommand),
 
-    /// Read stored items and change their read and starred flags.
+    /// Read stored objects and change their read and starred flags.
     #[command(subcommand)]
-    Item(item::ItemCommand),
+    Object(object::ObjectCommand),
 
     /// Manage topics.
     #[command(subcommand)]
@@ -87,7 +87,7 @@ pub enum Command {
     /// imported elsewhere — importing is an upsert keyed on host and URL, so a
     /// curated list merges into an installation that already has data.
     ///
-    /// This is not a database backup: it carries no items and no fetch history.
+    /// This is not a database backup: it carries no objects and no fetch history.
     Export {
         /// Write here instead of standard output.
         #[arg(long, short, value_name = "FILE")]
@@ -112,7 +112,7 @@ pub enum Command {
         file: String,
     },
 
-    /// Full-text search across stored items.
+    /// Full-text search across stored objects.
     Search {
         /// The query.
         query: String,

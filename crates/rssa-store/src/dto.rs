@@ -6,7 +6,6 @@
 
 use rssa_core::model::*;
 use rssa_core::{Error, Result};
-use std::collections::BTreeMap;
 use surrealdb::types::{
     Datetime, Decimal, Number, Object, RecordId, RecordIdKey, SurrealValue, ToSql, Value,
 };
@@ -15,7 +14,6 @@ use surrealdb::types::{
 pub mod table {
     pub const DOMAIN: &str = "domain";
     pub const URI: &str = "uri";
-    pub const ITEM: &str = "item";
     pub const TOPIC: &str = "topic";
     pub const RUN: &str = "run";
     pub const SUBSCRIPTION: &str = "subscription";
@@ -99,7 +97,7 @@ pub struct UriRow {
     pub last_error: Option<String>,
     pub failure_count: i64,
     pub backoff_until: Option<Datetime>,
-    pub item_count: i64,
+    pub object_count: i64,
     pub created_at: Datetime,
     pub updated_at: Datetime,
 }
@@ -128,7 +126,7 @@ impl TryFrom<UriRow> for Uri {
             last_error: r.last_error,
             failure_count: r.failure_count.max(0) as u32,
             backoff_until: from_opt_dt(r.backoff_until),
-            item_count: r.item_count.max(0) as u64,
+            object_count: r.object_count.max(0) as u64,
             created_at: from_dt(r.created_at),
             updated_at: from_dt(r.updated_at),
         })
@@ -155,59 +153,6 @@ fn parse_status(s: &str) -> UriStatus {
     }
 }
 
-// ----------------------------------------------------------------------- item
-
-#[derive(Debug, Clone, SurrealValue)]
-pub struct ItemRow {
-    pub id: RecordId,
-    pub uri: RecordId,
-    pub domain: RecordId,
-    pub url: String,
-    pub guid: Option<String>,
-    pub fingerprint: String,
-    pub title: String,
-    pub summary: Option<String>,
-    pub content: Option<String>,
-    pub author: Option<String>,
-    pub lang: Option<String>,
-    pub published_at: Option<Datetime>,
-    pub fetched_at: Datetime,
-    pub categories: Vec<String>,
-    pub topics: Vec<RecordId>,
-    pub media: Value,
-    pub provenance: Vec<String>,
-    pub read: bool,
-    pub starred: bool,
-    pub extra: Value,
-}
-
-impl From<ItemRow> for Item {
-    fn from(r: ItemRow) -> Self {
-        Item {
-            id: Some(ItemId::new(key_of(&r.id))),
-            uri: UriId::new(key_of(&r.uri)),
-            domain: DomainId::new(key_of(&r.domain)),
-            url: r.url,
-            guid: r.guid,
-            fingerprint: r.fingerprint,
-            title: r.title,
-            summary: r.summary,
-            content: r.content,
-            author: r.author,
-            lang: r.lang,
-            published_at: from_opt_dt(r.published_at),
-            fetched_at: from_dt(r.fetched_at),
-            categories: r.categories,
-            topics: r.topics.iter().map(|t| TopicId::new(key_of(t))).collect(),
-            media: decode_array(r.media, "item.media"),
-            provenance: r.provenance,
-            read: r.read,
-            starred: r.starred,
-            extra: decode_extra(r.extra),
-        }
-    }
-}
-
 // ---------------------------------------------------------------------- topic
 
 #[derive(Debug, Clone, SurrealValue)]
@@ -217,11 +162,15 @@ pub struct TopicRow {
     pub slug: String,
     pub description: Option<String>,
     pub created_at: Datetime,
+    /// Projected from the `tagged` edges, not a column — every read below asks
+    /// for `array::len(<-tagged) AS usage`.
+    pub usage: i64,
 }
 
 impl From<TopicRow> for Topic {
     fn from(r: TopicRow) -> Self {
         Topic {
+            usage: r.usage.max(0) as u64,
             id: TopicId::new(key_of(&r.id)),
             name: r.name,
             slug: r.slug,
@@ -241,8 +190,8 @@ pub struct RunRow {
     pub started_at: Datetime,
     pub finished_at: Option<Datetime>,
     pub status: String,
-    pub items_found: i64,
-    pub items_new: i64,
+    pub objects_found: i64,
+    pub objects_new: i64,
     pub error: Option<String>,
 }
 
@@ -255,8 +204,8 @@ impl From<RunRow> for Run {
             started_at: from_dt(r.started_at),
             finished_at: from_opt_dt(r.finished_at),
             status: parse_run_status(&r.status),
-            items_found: r.items_found.max(0) as u64,
-            items_new: r.items_new.max(0) as u64,
+            objects_found: r.objects_found.max(0) as u64,
+            objects_new: r.objects_new.max(0) as u64,
             error: r.error,
         }
     }
@@ -420,22 +369,6 @@ fn decode_array<T: serde::de::DeserializeOwned>(v: Value, column: &str) -> Vec<T
         }
     }
     out
-}
-
-/// Decode an item's `extra` bag.
-///
-/// Its values are already `serde_json::Value`, so no individual entry can fail
-/// to decode; only a column that is not an object at all can, and that is worth
-/// a line in the log rather than a silent empty map.
-fn decode_extra(v: Value) -> BTreeMap<String, serde_json::Value> {
-    match value_to_json(v) {
-        Some(serde_json::Value::Object(map)) => map.into_iter().collect(),
-        Some(serde_json::Value::Null) | None => BTreeMap::new(),
-        Some(other) => {
-            tracing::warn!("stored `item.extra` is {other} rather than an object; ignoring it");
-            BTreeMap::new()
-        }
-    }
 }
 
 /// Per-URI plugin config, stored as an object of TOML values.

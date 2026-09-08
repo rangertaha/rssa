@@ -654,6 +654,7 @@ fn to_object(raw: RawItem, uri: &UriId, domain: &DomainId, now: chrono::DateTime
         properties,
         property_source: BTreeMap::new(),
         fetched_at: now,
+        topics: Vec::new(),
         provenance: Vec::new(),
         read: false,
         starred: false,

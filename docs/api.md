@@ -28,11 +28,11 @@ GET|PATCH|DELETE /api/v1/feeds/{id}     PATCH {schedules, downloaders,
 POST   /api/v1/feeds/{id}/fetch            run now
 GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
 
-GET    /api/v1/items?feed=&topic=&since=&unread=&starred=&limit=&offset=
-GET    /api/v1/items/{id}                  one item, body included
-PATCH  /api/v1/items/{id}                  {read, starred}; null leaves a flag alone
+GET    /api/v1/objects?kind=&feed=&topic=&since=&unread=&starred=&limit=&offset=
+GET    /api/v1/objects/{id}                one object, every property
+PATCH  /api/v1/objects/{id}                {read, starred}; null leaves a flag alone
 GET    /api/v1/search?q=&topic=&limit=
-POST|DELETE /api/v1/items/{id}/topics/{topic}   tag and untag
+POST|DELETE /api/v1/objects/{id}/topics/{topic}   tag and untag
 
 GET|POST /api/v1/topics
 GET|PATCH|DELETE /api/v1/topics/{id}
@@ -110,7 +110,7 @@ A failing call returns `{"error": "…"}` with a status chosen to mean something
 |---|---|
 | 400 | Bad input — an unparseable schedule, an unknown downloader, a URL already tracked |
 | 401 | Missing or wrong bearer token |
-| 404 | No such domain, feed, item or topic |
+| 404 | No such domain, feed, object, entity type or topic |
 | 500 | Something went wrong on the server |
 
 The message is written for a person, and the CLI prints it verbatim rather than
@@ -124,8 +124,8 @@ move without polling.
 ```
 data: {"event":"run_started","run_id":"…","uri":"…","url":"…","trigger":"schedule","at":"…"}
 data: {"event":"run_finished","run_id":"…","status":"ok","stats":{"found":30,"stored":4},…}
-data: {"event":"items_stored","run_id":"…","items":["…"],…}
-data: {"event":"metrics","fetches_active":12,"queue_depth":47,"items_per_min":340.0,…}
+data: {"event":"objects_stored","run_id":"…","objects":["…"],…}
+data: {"event":"metrics","fetches_active":12,"queue_depth":47,"objects_per_min":340.0,…}
 data: {"event":"job_dropped","uri":"…","reason":"queue_full","at":"…"}
 data: {"event":"plugin_health","kind":"exporter","name":"nats","health":{"state":"degraded",…}}
 data: {"event":"uri_updated","uri":"…","at":"…"}
@@ -151,7 +151,7 @@ A keep-alive comment every 15 seconds stops proxies closing an idle stream.
 ```bash
 export RSSA_SERVER=http://127.0.0.1:8787
 
-curl -s "$RSSA_SERVER/api/v1/feeds" | jq '.[] | {url, status, item_count}'
+curl -s "$RSSA_SERVER/api/v1/feeds" | jq '.[] | {url, status, object_count}'
 
 curl -s -X POST "$RSSA_SERVER/api/v1/feeds" \
   -H 'content-type: application/json' \

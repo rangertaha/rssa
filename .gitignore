@@ -8,3 +8,10 @@
 
 # Agent worktrees
 .claude/worktrees/
+
+
+# Data
+/NEWS
+
+
+

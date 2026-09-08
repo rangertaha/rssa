@@ -293,7 +293,7 @@ pub struct Metrics {
     /// Jobs waiting in the fetch queue, against its capacity.
     pub queue_depth: u32,
     pub queue_capacity: u32,
-    pub items_per_min: f64,
+    pub objects_per_min: f64,
     pub error_rate: f64,
     pub sources_total: u64,
     pub sources_failing: u64,

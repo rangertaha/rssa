@@ -146,7 +146,7 @@ scheduler_cmds = 64
 #   fields       apply the source's extraction rules (see `rssa feed rules`)
 #   normalize    canonicalize URLs, clean text, parse dates
 #   fingerprint  compute the stable content hash used for dedup and merge
-#   dedupe       drop items already in the database
+#   dedupe       drop objects already in the database
 #   extract      fetch each article and recover the body its feed truncated
 #                (not in the default chain: it turns one request per feed into
 #                one per new item. Put it after dedupe so it never fetches an
@@ -155,7 +155,8 @@ scheduler_cmds = 64
 stages = ["fields", "normalize", "fingerprint", "dedupe", "language"]
 
 
-# Downloaders produce items from a URI. A source names the ones it wants; when
+# Downloaders produce raw items from a URI, which the pipeline turns into
+# objects. A source names the ones it wants; when
 # it names more than one, their results are merged.
 [downloaders.feed]
 # RSS 2.0, Atom, RDF and JSON Feed.
@@ -206,10 +207,10 @@ enabled = false
 # How long history is kept. Without this the database grows without bound: a
 # hundred feeds polled hourly is millions of rows a year.
 [retention]
-# Delete items older than this. "0s" disables it, which is the default —
+# Delete objects older than this. "0s" disables it, which is the default —
 # silently deleting an archive nobody asked to be pruned would be the wrong
-# surprise. Starred items are never deleted, whatever this says.
-items = "0s"
+# surprise. Starred objects are never deleted, whatever this says.
+objects = "0s"
 
 # Run history is pure bookkeeping, so it is pruned by default.
 runs = "30d"

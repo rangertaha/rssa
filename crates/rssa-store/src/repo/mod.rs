@@ -2,7 +2,6 @@
 
 mod catalog;
 mod domains;
-mod items;
 mod objects;
 mod runs;
 mod subscriptions;
@@ -11,8 +10,7 @@ mod uris;
 
 pub use catalog::CatalogRepo;
 pub use domains::{DomainKey, Domains};
-pub use items::{ItemFilter, Items, SearchHit};
-pub use objects::Objects;
+pub use objects::{ObjectFilter, Objects, SearchHit};
 pub use runs::Runs;
 pub use subscriptions::Subscriptions;
 pub use topics::Topics;
@@ -53,6 +51,47 @@ pub(crate) fn atomic(statements: &str) -> String {
 }
 
 /// Map a SurrealDB error into the framework's error type.
+/// The message a `THROW` inside a transaction actually carries.
+///
+/// `Response::check()` reports whichever error it happens to find first, and a
+/// failed transaction produces one per statement:
+///
+/// ```text
+/// 1  The query was not executed due to a failed transaction
+/// 2  The query was not executed due to a failed transaction
+/// 3  An error occurred: no such topic          <- the THROW
+/// 4  The query was not executed due to a cancelled transaction
+/// 5  Cannot COMMIT: the transaction was aborted due to a prior error
+/// ```
+///
+/// Only line 3 is a sentence somebody wrote on purpose, and `An error
+/// occurred: ` is the prefix SurrealDB puts on a `THROW`. That prefix is the
+/// marker; the surrounding wording is not, and two earlier attempts to find the
+/// throw by *excluding* the wrapper's text both failed intermittently — the
+/// wording differs between "failed" and "cancelled" depending on which
+/// statement lost the race, and the statement index is no help either, because
+/// the statements *before* the throw are reported too.
+///
+/// This matters because "no such topic" reaching the caller as "failed
+/// transaction" makes a 400 look like a 500: the user typed a name that is not
+/// there, and the message told them the database was broken.
+pub(crate) fn thrown(errors: std::collections::HashMap<usize, surrealdb::Error>) -> Option<String> {
+    /// What SurrealDB prefixes a `THROW`'s message with.
+    const THROWN: &str = "An error occurred: ";
+
+    let mut fallback = None;
+    for (_, error) in errors {
+        let message = error.to_string();
+        match message.strip_prefix(THROWN) {
+            Some(thrown) => return Some(thrown.to_string()),
+            // Something failed that was not a THROW — a constraint, a conflict.
+            // Worth reporting if no THROW turns up, but a THROW outranks it.
+            None => fallback.get_or_insert(message),
+        };
+    }
+    fallback
+}
+
 pub(crate) fn db_err(context: &str, e: impl std::fmt::Display) -> Error {
     Error::store(format!("{context}: {e}"))
 }

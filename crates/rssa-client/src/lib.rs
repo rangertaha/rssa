@@ -6,7 +6,7 @@
 
 use futures::Stream;
 use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{Domain, Item, Run, Topic};
+use rssa_core::model::{Domain, Object, Run, Topic};
 use rssa_core::plugin::{Health, PluginKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -98,7 +98,7 @@ pub struct Feed {
     /// When a failing feed will next be tried. `None` unless it is in backoff.
     #[serde(default)]
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
-    pub item_count: u64,
+    pub object_count: u64,
     /// How to pull fields out of this URI's documents. Usually empty.
     #[serde(default)]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
@@ -144,11 +144,11 @@ pub struct UpdateFeed {
     pub title: Option<Option<String>>,
 }
 
-/// A search hit: the item plus its BM25 score.
+/// A search hit: the object plus its BM25 score.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHit {
     #[serde(flatten)]
-    pub item: Item,
+    pub object: Object,
     pub score: f64,
 }
 
@@ -176,9 +176,12 @@ fn health_ok() -> Health {
     Health::Ok
 }
 
-/// Filters for listing items.
+/// Filters for listing objects.
 #[derive(Debug, Clone, Default)]
-pub struct ItemQuery {
+pub struct ObjectQuery {
+    /// Which entity type. `None` lists every kind, which is what a timeline
+    /// wants; `Some("person")` is what a type-scoped view wants.
+    pub kind: Option<String>,
     pub feed: Option<String>,
     pub topic: Option<String>,
     pub unread: bool,
@@ -353,10 +356,13 @@ impl Client {
             .await
     }
 
-    // ------------------------------------------------------------- items
+    // ----------------------------------------------------------- objects
 
-    pub async fn items(&self, query: &ItemQuery) -> Result<Vec<Item>> {
+    pub async fn objects(&self, query: &ObjectQuery) -> Result<Vec<Object>> {
         let mut params = Vec::new();
+        if let Some(k) = &query.kind {
+            params.push(("kind", k.clone()));
+        }
         if let Some(f) = &query.feed {
             params.push(("feed", f.clone()));
         }
@@ -375,27 +381,27 @@ impl Client {
         if query.offset > 0 {
             params.push(("offset", query.offset.to_string()));
         }
-        self.get("/api/v1/items", &params).await
+        self.get("/api/v1/objects", &params).await
     }
 
-    /// One item by id.
+    /// One object by id.
     ///
-    /// [`Client::items`] filters but cannot address, so anything that starts
-    /// from an id — `rssa item show`, following an id printed by a list — needs
-    /// this rather than a list call it would have to search.
-    pub async fn item(&self, id: &str) -> Result<Item> {
-        self.get(&format!("/api/v1/items/{}", encode(id)), &[])
+    /// [`Client::objects`] filters but cannot address, so anything that starts
+    /// from an id — `rssa object show`, following an id printed by a list —
+    /// needs this rather than a list call it would have to search.
+    pub async fn object(&self, id: &str) -> Result<Object> {
+        self.get(&format!("/api/v1/objects/{}", encode(id)), &[])
             .await
     }
 
-    pub async fn set_item_flags(
+    pub async fn set_object_flags(
         &self,
         id: &str,
         read: Option<bool>,
         starred: Option<bool>,
-    ) -> Result<Item> {
+    ) -> Result<Object> {
         self.patch(
-            &format!("/api/v1/items/{}", encode(id)),
+            &format!("/api/v1/objects/{}", encode(id)),
             &serde_json::json!({ "read": read, "starred": starred }),
         )
         .await
@@ -448,25 +454,29 @@ impl Client {
         .await
     }
 
-    /// Put a topic on an item.
+    /// Put a topic on an object.
     ///
-    /// Idempotent: tagging an item that already carries the topic changes
+    /// Idempotent: tagging an object that already carries the topic changes
     /// nothing and is not an error.
-    pub async fn tag_item(&self, item: &str, topic: &str) -> Result<()> {
+    pub async fn tag_object(&self, object: &str, topic: &str) -> Result<()> {
         let _: serde_json::Value = self
             .post(
-                &format!("/api/v1/items/{}/topics/{}", encode(item), encode(topic)),
+                &format!(
+                    "/api/v1/objects/{}/topics/{}",
+                    encode(object),
+                    encode(topic)
+                ),
                 &(),
             )
             .await?;
         Ok(())
     }
 
-    /// Take a topic off an item. Also idempotent.
-    pub async fn untag_item(&self, item: &str, topic: &str) -> Result<()> {
+    /// Take a topic off an object. Also idempotent.
+    pub async fn untag_object(&self, object: &str, topic: &str) -> Result<()> {
         self.delete(&format!(
-            "/api/v1/items/{}/topics/{}",
-            encode(item),
+            "/api/v1/objects/{}/topics/{}",
+            encode(object),
             encode(topic)
         ))
         .await

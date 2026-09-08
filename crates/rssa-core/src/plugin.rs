@@ -24,10 +24,10 @@
 //! #[async_trait::async_trait]
 //! impl Exporter for EchoExporter {
 //!     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-//!         for item in &batch.items {
-//!             println!("{}", item.title);
+//!         for object in &batch.objects {
+//!             println!("{}", object.title());
 //!         }
-//!         Ok(ExportReport::exported(batch.items.len()))
+//!         Ok(ExportReport::exported(batch.objects.len()))
 //!     }
 //! }
 //!
@@ -39,7 +39,7 @@
 //!             name: "echo",
 //!             kind: PluginKind::Exporter,
 //!             version: env!("CARGO_PKG_VERSION"),
-//!             description: "prints item titles to stdout",
+//!             description: "prints object titles to stdout",
 //!         }
 //!     }
 //!

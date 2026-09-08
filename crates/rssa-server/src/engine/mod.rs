@@ -276,14 +276,14 @@ impl Engine {
         // wrong, which is worse than one that is missing.
         let objects_total = self.store.objects().count().await.unwrap_or(0);
         let since = chrono::Utc::now() - chrono::Duration::minutes(5);
-        let recent = self.store.items().count_since(since).await.unwrap_or(0);
+        let recent = self.store.objects().count_since(since).await.unwrap_or(0);
 
         Metrics {
             fetches_active: self.pool.in_flight(),
             fetches_limit: self.pool.limit(),
             queue_depth: (self.jobs_capacity - self.jobs.capacity()) as u32,
             queue_capacity: self.jobs_capacity as u32,
-            items_per_min: recent as f64 / 5.0,
+            objects_per_min: recent as f64 / 5.0,
             error_rate: error_rate(&sources),
             sources_total: sources.len() as u64,
             // `status()`, not the stored column. A feed that failed and was

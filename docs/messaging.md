@@ -14,7 +14,7 @@ Defined in [`rssa-core/src/bus.rs`](../crates/rssa-core/src/bus.rs).
 |---|---|---|
 | `FetchJob` | scheduler → downloaders | The URI, which schedule fired, why |
 | `DownloadResult` | downloaders → merge | One downloader's outcome, and **how many** to expect for this run |
-| `Batch` | merge → pipeline → exporters | The items, plus counters accumulated along the way |
+| `Batch` | merge → pipeline → exporters | The objects, plus counters accumulated along the way |
 | `SchedulerCmd` | API → scheduler | Upsert, remove, fetch-now, reload |
 | `Event` | anywhere → everywhere | What just happened, for the bookkeeper and the TUI |
 

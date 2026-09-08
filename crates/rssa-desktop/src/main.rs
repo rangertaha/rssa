@@ -53,7 +53,7 @@ struct Status {
     feeds: usize,
     /// Feeds that are failing or backed off — the number worth a colour.
     unhealthy: usize,
-    items: u64,
+    objects: u64,
     /// `None` while the engine is answering; `Some` when it is not.
     error: Option<String>,
     /// True when this engine was already running and the app joined it, rather
@@ -90,7 +90,7 @@ impl Running {
                     address,
                     feeds: 0,
                     unhealthy: 0,
-                    items: 0,
+                    objects: 0,
                     error: Some(e.to_string()),
                     attached: self.shutdown.is_none(),
                 }
@@ -98,13 +98,13 @@ impl Running {
         };
 
         let unhealthy = feeds.iter().filter(|f| f.status.is_unhealthy()).count();
-        let items = feeds.iter().map(|f| f.item_count).sum();
+        let objects = feeds.iter().map(|f| f.object_count).sum();
 
         Status {
             address,
             feeds: feeds.len(),
             unhealthy,
-            items,
+            objects,
             error: None,
             attached: self.shutdown.is_none(),
         }
@@ -115,16 +115,16 @@ impl Running {
         serde_json::to_value(feeds).map_err(|e| e.to_string())
     }
 
-    async fn items(&self) -> Result<serde_json::Value, String> {
-        let items = self
+    async fn objects(&self) -> Result<serde_json::Value, String> {
+        let objects = self
             .client
-            .items(&rssa_client::ItemQuery {
+            .objects(&rssa_client::ObjectQuery {
                 limit: 50,
                 ..Default::default()
             })
             .await
             .map_err(|e| e.to_string())?;
-        serde_json::to_value(items).map_err(|e| e.to_string())
+        serde_json::to_value(objects).map_err(|e| e.to_string())
     }
 
     async fn add_feed(&self, url: &str) -> Result<(), String> {
@@ -168,8 +168,8 @@ async fn feeds(state: State<'_, Arc<Running>>) -> Result<serde_json::Value, Stri
 }
 
 #[tauri::command]
-async fn items(state: State<'_, Arc<Running>>) -> Result<serde_json::Value, String> {
-    state.items().await
+async fn objects(state: State<'_, Arc<Running>>) -> Result<serde_json::Value, String> {
+    state.objects().await
 }
 
 #[tauri::command]
@@ -236,7 +236,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             status,
             feeds,
-            items,
+            objects,
             add_feed,
             fetch_now,
             remove_feed

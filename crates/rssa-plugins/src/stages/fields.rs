@@ -152,7 +152,7 @@ fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
 /// Run a rule set against a document and return what each field settled on.
 ///
 /// Exposed so the priority chain can be tested for the thing that matters —
-/// which rule wins, and which are never run — without building an `Item`, a
+/// which rule wins, and which are never run — without building an `Object`, a
 /// `Batch` and a store around it. The stage itself goes through the same
 /// `apply_all`, so this is the real path and not a parallel one.
 pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<ItemField, String> {
@@ -165,6 +165,7 @@ pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<ItemFi
         properties: Default::default(),
         property_source: Default::default(),
         fetched_at: chrono::Utc::now(),
+        topics: Vec::new(),
         provenance: Vec::new(),
         read: false,
         starred: false,

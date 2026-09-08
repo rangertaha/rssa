@@ -29,7 +29,7 @@ pub struct FeedView {
     pub failure_count: u32,
     /// When a failing feed will next be tried. `None` unless it is in backoff.
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
-    pub item_count: u64,
+    pub object_count: u64,
     /// How to pull fields out of this URI's documents. Usually empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
@@ -71,7 +71,7 @@ impl From<Uri> for FeedView {
             last_error: s.last_error,
             failure_count: s.failure_count,
             backoff_until: s.backoff_until,
-            item_count: s.item_count,
+            object_count: s.object_count,
             extract_rules: s.extract_rules,
             config: s.config,
         }

@@ -9,7 +9,7 @@ are connected only by channels — no lane calls the next one directly.
 |---|---|---|
 | Scheduler | [`scheduler.rs`](../crates/rssa-server/src/engine/scheduler.rs) | Decide *when*, emit a `FetchJob` |
 | Downloaders | [`download.rs`](../crates/rssa-server/src/engine/download.rs) | Run every downloader a source names, concurrently |
-| Merge | [`merge.rs`](../crates/rssa-server/src/engine/merge.rs) | Wait for all of them, fold their items into one set |
+| Merge | [`merge.rs`](../crates/rssa-server/src/engine/merge.rs) | Wait for all of them, fold their raw items into one set of objects |
 | Pipeline | [`pipeline.rs`](../crates/rssa-server/src/engine/pipeline.rs) | Run the configured stages in order |
 | Exporters | [`export.rs`](../crates/rssa-server/src/engine/export.rs) | Hand the result to every enabled exporter |
 
@@ -33,7 +33,7 @@ the same run — which is exactly what the fan-in in the diagram is — so it ca
 be a stage. It keys pending results by run id and holds them until every
 downloader that job named has reported.
 
-"Has reported" counts **reports, not items**. A downloader that returns nothing
+"Has reported" counts **reports, not objects**. A downloader that returns nothing
 — a 304, or a feed with no entries — has still reported, and that is the normal
 steady state of a polled feed. Completing on the count of contributions instead
 would leave those runs open forever and grow the pending map on every poll.
@@ -95,13 +95,13 @@ that makes following it practical, because it has been got wrong more than once.
 ### Bounding the work without stopping the lane
 
 Shutdown still cannot take forever — the `extract` stage makes a network call
-per item. So the bound is on the *work*, not on the loop: `lane::drain_budget`
+per object. So the bound is on the *work*, not on the loop: `lane::drain_budget`
 hands the pipeline a token that stays live until shutdown begins and for three
 seconds after it. The stages watch that; the receive loop watches nothing.
 
 A chain that runs out of budget returns an **error**, not the half-processed
 batch it happens to be holding. Returning the batch is what an earlier version
-did, and those items had no fingerprint, so the unique index rejected them and
+did, and those objects had no key, so the unique index rejected them and
 the source was penalised with backoff for a shutdown that was ours. The run is
 recorded as `Skipped`, which the bookkeeper leaves out of the failure count.
 

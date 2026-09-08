@@ -14,6 +14,7 @@
 
 use rssa_core::entity::PropertyValue;
 use rssa_core::model::{DomainId, FetchableUrl, UriId};
+use rssa_store::repo::ObjectFilter;
 use rssa_store::Store;
 use std::collections::BTreeMap;
 use url::Url;
@@ -321,7 +322,7 @@ async fn listing_is_scoped_to_a_kind() {
     assert_eq!(
         store
             .objects()
-            .list("article", 50)
+            .list(&ObjectFilter::default().kind("article"))
             .await
             .expect("listing")
             .len(),
@@ -330,7 +331,7 @@ async fn listing_is_scoped_to_a_kind() {
     assert_eq!(
         store
             .objects()
-            .list("person", 50)
+            .list(&ObjectFilter::default().kind("person"))
             .await
             .expect("listing")
             .len(),
@@ -365,7 +366,7 @@ async fn a_bound_property_reaches_the_indexed_column() {
 
     let hits = store
         .objects()
-        .search("rates", Some("article"), 10)
+        .search("rates", Some("article"), &[], 10)
         .await
         .expect("searching");
 
@@ -377,7 +378,7 @@ async fn a_bound_property_reaches_the_indexed_column() {
          property went to the flexible bag, which round-trips correctly and is \
          entirely unsearchable."
     );
-    assert_eq!(hits[0].title(), "Fed holds rates steady");
+    assert_eq!(hits[0].object.title(), "Fed holds rates steady");
 }
 
 #[tokio::test]
@@ -397,7 +398,7 @@ async fn an_unbound_property_is_not_searchable_and_that_is_the_point() {
     assert!(
         store
             .objects()
-            .search("distinctivetoken", None, 10)
+            .search("distinctivetoken", None, &[], 10)
             .await
             .expect("searching")
             .is_empty(),

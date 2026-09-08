@@ -30,7 +30,7 @@ where
 mod domains;
 mod events;
 mod feeds;
-mod items;
+mod objects;
 mod plugins;
 mod portable;
 mod topics;
@@ -79,13 +79,13 @@ pub fn router(engine: Engine) -> Router {
         )
         .route("/feeds/{id}/fetch", post(feeds::fetch_now))
         .route("/feeds/{id}/runs", get(feeds::runs))
-        .route("/items", get(items::list))
-        .route("/items/{id}", get(items::get))
-        .route("/items/{id}", patch(items::update))
-        .route("/search", get(items::search))
+        .route("/objects", get(objects::list))
+        .route("/objects/{id}", get(objects::get))
+        .route("/objects/{id}", patch(objects::update))
+        .route("/search", get(objects::search))
         .route(
-            "/items/{id}/topics/{topic}",
-            post(items::tag).delete(items::untag),
+            "/objects/{id}/topics/{topic}",
+            post(objects::tag).delete(objects::untag),
         )
         .route("/topics", get(topics::list).post(topics::create))
         .route("/topics/{id}", get(topics::get).patch(topics::update))
@@ -114,9 +114,9 @@ pub fn router(engine: Engine) -> Router {
     // treats as safe: a non-loopback listener refuses to start without one. That
     // reasoning holds only because a remote attacker cannot reach 127.0.0.1 —
     // and permissive CORS handed the reach to every web page the user had open.
-    // `fetch('http://127.0.0.1:8787/api/v1/items')` from any site read every
+    // `fetch('http://127.0.0.1:8787/api/v1/objects')` from any site read every
     // stored article, and a preflighted `DELETE /api/v1/domains/{id}` removed a
-    // site with all its feeds and items.
+    // site with all its feeds and objects.
     //
     // If a browser client is ever wanted, add an explicit allow-list of origins
     // from the config. Do not reintroduce `permissive()`.

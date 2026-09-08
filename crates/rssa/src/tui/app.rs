@@ -4,9 +4,9 @@
 //! which view is active, what is selected, how sorting and filtering interact —
 //! can be tested without a terminal.
 
-use rssa_client::{Client, Feed, ItemQuery, PluginInfo};
+use rssa_client::{Client, Feed, ObjectQuery, PluginInfo};
 use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{Domain, Item, Topic, UriStatus};
+use rssa_core::model::{Domain, Object, Topic, UriStatus};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Feeds,
-    Items,
+    Objects,
     Domains,
     Topics,
     Plugins,
@@ -24,7 +24,7 @@ pub enum View {
 impl View {
     pub const ALL: [View; 6] = [
         View::Feeds,
-        View::Items,
+        View::Objects,
         View::Domains,
         View::Topics,
         View::Plugins,
@@ -34,7 +34,7 @@ impl View {
     pub fn title(self) -> &'static str {
         match self {
             View::Feeds => "Feeds",
-            View::Items => "Items",
+            View::Objects => "Objects",
             View::Domains => "Domains",
             View::Topics => "Topics",
             View::Plugins => "Plugins",
@@ -60,7 +60,7 @@ pub enum SortBy {
     Schedule,
     LastRun,
     NextRun,
-    Items,
+    Objects,
     Status,
 }
 
@@ -70,7 +70,7 @@ impl SortBy {
         SortBy::Schedule,
         SortBy::LastRun,
         SortBy::NextRun,
-        SortBy::Items,
+        SortBy::Objects,
         SortBy::Status,
     ];
 
@@ -80,7 +80,7 @@ impl SortBy {
             SortBy::Schedule => "sched",
             SortBy::LastRun => "last",
             SortBy::NextRun => "next",
-            SortBy::Items => "items",
+            SortBy::Objects => "objects",
             SortBy::Status => "status",
         }
     }
@@ -104,7 +104,7 @@ pub enum Mode {
     ///
     /// It carries a scroll because it does not fit: forty lines of keys into
     /// an overlay sized to a fraction of the terminal meant that on 80x24
-    /// everything from the Items block down — `m`, `*`, `o`, `t`, the Topics
+    /// everything from the Objects block down — `m`, `*`, `o`, `t`, the Topics
     /// keys, `F10`, the reader's own keys, and even the "any key to close"
     /// line — was drawn off the bottom with no scrollbar, no ellipsis and no
     /// hint that there was more.
@@ -114,22 +114,22 @@ pub enum Mode {
     /// The prompt carries what it is for, so one input path serves every
     /// question and none of them needs its own mode.
     Prompt(Prompt),
-    /// Choosing topics for one item, pinned by its id.
+    /// Choosing topics for one object, pinned by its id.
     ///
     /// The cursor moves over the topic list and Space toggles each on or off
-    /// for that item, so tagging is a state you can see rather than a command
+    /// for that object, so tagging is a state you can see rather than a command
     /// you have to remember the syntax of.
     ///
     /// **The cursor is the mode's own, not `App::selected`.** It borrowed the
-    /// index cursor at first, and `App::selected` belongs to the item list:
-    /// every background refresh and every `ItemsStored` event runs
-    /// `clamp_selection`, which clamps it to the number of *items*. With three
-    /// items on screen and twelve topics, sitting on topic 8 for thirty
+    /// index cursor at first, and `App::selected` belongs to the object list:
+    /// every background refresh and every `ObjectsStored` event runs
+    /// `clamp_selection`, which clamps it to the number of *objects*. With three
+    /// objects on screen and twelve topics, sitting on topic 8 for thirty
     /// seconds moved the highlight to topic 2 on its own, and the next Space
     /// tagged whatever it had landed on. An overlay's cursor indexes the
     /// overlay's list; nothing else may touch it.
     Tagging {
-        item: String,
+        object: String,
         cursor: usize,
         /// The pager scroll to return to, when the tagger was opened from the
         /// reader. `None` when it was opened from the index.
@@ -139,14 +139,14 @@ pub enum Mode {
         /// nothing about closing it.
         reading: Option<u16>,
     },
-    /// The pager: one item, full screen, scrolled.
+    /// The pager: one object, full screen, scrolled.
     ///
     /// Pinned by id, not by the cursor. It used to re-resolve the article from
-    /// `selected` on every frame, and the item list is reloaded underneath it —
-    /// by `ItemsStored` from the event stream, and by the 30-second refresh. Two
-    /// new items arriving while you read meant the pane silently switched to a
+    /// `selected` on every frame, and the object list is reloaded underneath it —
+    /// by `ObjectsStored` from the event stream, and by the 30-second refresh. Two
+    /// new objects arriving while you read meant the pane silently switched to a
     /// different story, and `*` and `o` then starred and opened that one.
-    Reading { item: String, scroll: u16 },
+    Reading { object: String, scroll: u16 },
     /// Awaiting y/n for a destructive action.
     Confirming(Confirm),
 }
@@ -182,10 +182,10 @@ impl PromptKind {
     }
 }
 
-/// What the Items view is currently displaying.
+/// What the Objects view is currently displaying.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ItemsSource {
-    /// The newest items, optionally scoped to one feed.
+pub enum ObjectsSource {
+    /// The newest objects, optionally scoped to one feed.
     Recent,
     /// The results of a search, which nothing else may overwrite.
     Search(String),
@@ -215,7 +215,7 @@ pub struct App {
     pub filter: String,
 
     pub feeds: Vec<Feed>,
-    pub items: Vec<Item>,
+    pub objects: Vec<Object>,
     /// The domain records feeds hang off. Held so the Domains view can group by
     /// the real `Feed.domain -> Domain.id` relation instead of guessing from URLs.
     pub domains: Vec<Domain>,
@@ -226,16 +226,16 @@ pub struct App {
 
     /// Selected row in the active view.
     pub selected: usize,
-    /// What the Items view is currently showing.
+    /// What the Objects view is currently showing.
     ///
-    /// `items` used to be a bare slot that three writers overwrote — the 30s
-    /// resync, every `ItemsStored` event, and a search — with no agreement
+    /// `objects` used to be a bare slot that three writers overwrote — the 30s
+    /// resync, every `ObjectsStored` event, and a search — with no agreement
     /// about what was in it. So search results were silently replaced by the
-    /// scoped feed's newest items a few seconds after they appeared, under a
+    /// scoped feed's newest objects a few seconds after they appeared, under a
     /// stationary cursor, with nothing on screen saying the list had changed.
     /// Naming the source lets each writer refuse to clobber the others.
-    pub items_showing: ItemsSource,
-    /// When set, the Items view is scoped to this feed.
+    pub objects_showing: ObjectsSource,
+    /// When set, the Objects view is scoped to this feed.
     pub scoped_feed: Option<String>,
     /// Show the DOMAIN -> URI -> URI tree rather than a flat list (F5).
     pub tree: bool,
@@ -262,14 +262,14 @@ impl App {
             sort_reversed: false,
             filter: String::new(),
             feeds: Vec::new(),
-            items: Vec::new(),
+            objects: Vec::new(),
             domains: Vec::new(),
             topics: Vec::new(),
             plugins: Vec::new(),
             metrics: Metrics::default(),
             log: VecDeque::with_capacity(256),
             selected: 0,
-            items_showing: ItemsSource::Recent,
+            objects_showing: ObjectsSource::Recent,
             scoped_feed: None,
             tree: false,
             running: std::collections::HashSet::new(),
@@ -298,17 +298,17 @@ impl App {
         //
         // A search is showing what the user asked for, so a periodic resync
         // must not silently swap it for something else.
-        let items = (self.items_showing == ItemsSource::Recent).then(|| ItemQuery {
+        let objects = (self.objects_showing == ObjectsSource::Recent).then(|| ObjectQuery {
             feed: self.scoped_feed.clone(),
             limit: 200,
             ..Default::default()
         });
 
-        let (feeds, items, domains, topics, plugins, metrics) = tokio::join!(
+        let (feeds, objects, domains, topics, plugins, metrics) = tokio::join!(
             self.client.feeds(),
             async {
-                match &items {
-                    Some(query) => Some(self.client.items(query).await),
+                match &objects {
+                    Some(query) => Some(self.client.objects(query).await),
                     None => None,
                 }
             },
@@ -328,8 +328,8 @@ impl App {
                 self.log(LogLevel::Error, format!("could not list feeds: {e}"));
             }
         }
-        if let Some(Ok(items)) = items {
-            self.items = items;
+        if let Some(Ok(objects)) = objects {
+            self.objects = objects;
         }
         if let Ok(domains) = domains {
             self.domains = domains;
@@ -451,16 +451,16 @@ impl App {
 
             Event::ObjectsStored { .. } => {
                 // Cheaper and simpler than splicing ids into the list, and the
-                // item view is only ever a few hundred rows. Skipped while a
+                // object view is only ever a few hundred rows. Skipped while a
                 // search is showing, for the same reason `refresh` skips it.
-                if self.items_showing == ItemsSource::Recent {
-                    let query = ItemQuery {
+                if self.objects_showing == ObjectsSource::Recent {
+                    let query = ObjectQuery {
                         feed: self.scoped_feed.clone(),
                         limit: 200,
                         ..Default::default()
                     };
-                    if let Ok(items) = self.client.items(&query).await {
-                        self.items = items;
+                    if let Ok(objects) = self.client.objects(&query).await {
+                        self.objects = objects;
                         // Every other list mutation clamps; this one did not,
                         // stranding the cursor past the end of a shorter list
                         // where k/Up appeared dead and actions silently no-op'd.
@@ -591,7 +591,7 @@ impl App {
                 SortBy::Schedule => a.schedules.join(",").cmp(&b.schedules.join(",")),
                 SortBy::LastRun => a.last_run.cmp(&b.last_run),
                 SortBy::NextRun => a.next_run.cmp(&b.next_run),
-                SortBy::Items => a.item_count.cmp(&b.item_count),
+                SortBy::Objects => a.object_count.cmp(&b.object_count),
                 SortBy::Status => status_rank(a.status).cmp(&status_rank(b.status)),
             };
             // A stable tiebreak, so rows do not swap places between frames when
@@ -657,14 +657,14 @@ impl App {
         out
     }
 
-    pub fn visible_items(&self) -> Vec<&Item> {
+    pub fn visible_objects(&self) -> Vec<&Object> {
         let needle = self.filter.to_lowercase();
-        self.items
+        self.objects
             .iter()
             .filter(|i| {
                 needle.is_empty()
-                    || i.title.to_lowercase().contains(&needle)
-                    || i.url.to_lowercase().contains(&needle)
+                    || i.title().to_lowercase().contains(&needle)
+                    || i.url().to_lowercase().contains(&needle)
             })
             .collect()
     }
@@ -694,7 +694,7 @@ impl App {
         groups.sort_by(|a, b| a.0.cmp(&b.0));
 
         // A feed whose domain record is missing would otherwise be silently
-        // dropped, and its items with it, leaving totals that do not add up and
+        // dropped, and its objects with it, leaving totals that do not add up and
         // no clue why. Collect them into one labelled row instead — the label
         // says the state is unexpected rather than pretending it is a host.
         let orphans: Vec<&Feed> = self
@@ -715,7 +715,7 @@ impl App {
             // Tree mode reorders the feed rows but never adds or drops one, so
             // either ordering gives the same count.
             View::Feeds => self.visible_feeds().len(),
-            View::Items => self.visible_items().len(),
+            View::Objects => self.visible_objects().len(),
             View::Domains => self.domain_groups().len(),
             View::Topics => self.topics.len(),
             View::Plugins => self.plugins.len(),
@@ -797,26 +797,26 @@ impl App {
         }
     }
 
-    pub fn selected_item(&self) -> Option<Item> {
-        self.visible_items()
+    pub fn selected_object(&self) -> Option<Object> {
+        self.visible_objects()
             .get(self.selected)
             .map(|i| (*i).clone())
     }
 
-    /// The item an action applies to: the one being read if the reader is open,
+    /// The object an action applies to: the one being read if the reader is open,
     /// and otherwise the one under the cursor.
     ///
-    /// Every item action goes through this rather than through
-    /// [`selected_item`](Self::selected_item), so an action taken while reading
+    /// Every object action goes through this rather than through
+    /// [`selected_object`](Self::selected_object), so an action taken while reading
     /// cannot land on a different article than the one on screen.
-    pub fn focused_item(&self) -> Option<Item> {
+    pub fn focused_object(&self) -> Option<Object> {
         match &self.mode {
-            Mode::Reading { item: id, .. } => self
-                .items
+            Mode::Reading { object: id, .. } => self
+                .objects
                 .iter()
                 .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == id))
                 .cloned(),
-            _ => self.selected_item(),
+            _ => self.selected_object(),
         }
     }
 }

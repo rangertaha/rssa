@@ -106,10 +106,6 @@ impl Store {
         repo::Uris::new(self)
     }
 
-    pub fn items(&self) -> repo::Items<'_> {
-        repo::Items::new(self)
-    }
-
     pub fn topics(&self) -> repo::Topics<'_> {
         repo::Topics::new(self)
     }

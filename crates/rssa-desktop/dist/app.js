@@ -11,7 +11,7 @@ async function refresh() {
   try {
     const s = await invoke("status");
     $("counts").textContent =
-      `${s.feeds} feed${s.feeds === 1 ? "" : "s"} · ${s.items} item${s.items === 1 ? "" : "s"}` +
+      `${s.feeds} feed${s.feeds === 1 ? "" : "s"} · ${s.objects} object${s.objects === 1 ? "" : "s"}` +
       (s.unhealthy ? ` · ${s.unhealthy} failing` : "");
     // Which engine this is matters: quitting stops one the app started, and
     // leaves a daemon it joined still fetching.
@@ -24,7 +24,7 @@ async function refresh() {
     problem(s.error);
 
     drawFeeds(await invoke("feeds"));
-    drawItems(await invoke("items"));
+    drawObjects(await invoke("objects"));
   } catch (e) {
     problem(String(e));
   }
@@ -46,9 +46,9 @@ function drawFeeds(feeds) {
     const tr = body.insertRow();
     tr.insertCell().textContent = f.title ?? f.url;
     tr.insertCell().textContent = (f.schedules ?? []).join(", ");
-    const items = tr.insertCell();
-    items.className = "num";
-    items.textContent = f.item_count;
+    const stored = tr.insertCell();
+    stored.className = "num";
+    stored.textContent = f.object_count;
 
     const state = tr.insertCell();
     state.className = "state" + (f.status === "ok" || f.status === "new" ? "" : " err");
@@ -64,10 +64,13 @@ function drawFeeds(feeds) {
   }
 }
 
-function drawItems(items) {
-  const box = $("items");
+// An object's fields live in `properties`, keyed by whatever its type declares,
+// rather than at the top level. `title` and `url` are what an `article` calls
+// them; a different kind may not have either, so both are guarded.
+function drawObjects(objects) {
+  const box = $("objects");
   box.textContent = "";
-  if (!items.length) {
+  if (!objects.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
     empty.textContent = "Nothing fetched yet.";
@@ -75,17 +78,18 @@ function drawItems(items) {
     return;
   }
 
-  for (const i of items.slice(0, 25)) {
+  for (const o of objects.slice(0, 25)) {
+    const p = o.properties ?? {};
     const row = document.createElement("div");
     row.className = "item";
     const link = document.createElement("a");
-    link.href = i.url;
+    link.href = p.url ?? "#";
     link.target = "_blank";
     link.rel = "noreferrer";
-    link.textContent = i.title;
+    link.textContent = p.title ?? p.full_name ?? p.name ?? "(untitled)";
     const when = document.createElement("div");
     when.className = "when";
-    when.textContent = new Date(i.published_at ?? i.fetched_at).toLocaleString();
+    when.textContent = new Date(p.published_at ?? o.fetched_at).toLocaleString();
     row.append(link, when);
     box.append(row);
   }

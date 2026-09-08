@@ -20,7 +20,7 @@ either at a remote machine costs a flag.
 Five lanes carry the work, joined by tokio channels, with three more watching. Every box is a plugin, selected by name in
 `config.toml`; `surrealdb` is an exporter with no special status. A URI can be
 fetched by several downloaders at once, and their results are merged into one
-item that keeps the best of each.
+**object** that keeps the best of each.
 
 ## Install
 
@@ -58,15 +58,16 @@ rssa domain list
 rssa domain scan example.com -s '@hourly'
 rssa domain remove example.com
 
-rssa item list
-rssa item list --feed http://example.com/feed
-rssa item list --topic 'sports' --unread
-rssa item list --starred --limit 10
-rssa item show   <id>
-rssa item read   <id>
-rssa item unread <id>
-rssa item star   <id>
-rssa item unstar <id>
+rssa object list
+rssa object list --kind article
+rssa object list --feed http://example.com/feed
+rssa object list --topic 'sports' --unread
+rssa object list --starred --limit 10
+rssa object show   <id>
+rssa object read   <id>
+rssa object unread <id>
+rssa object star   <id>
+rssa object unstar <id>
 
 rssa topic list
 rssa topic create 'sports'
@@ -76,8 +77,8 @@ rssa topic update 'sports' --clear   # drop the description
 rssa topic rename 'sports' 'politics'
 rssa topic remove 'sports'
 
-rssa item tag   <id> 'sports'
-rssa item untag <id> 'sports'
+rssa object tag   <id> 'sports'
+rssa object untag <id> 'sports'
 
 rssa search 'btc news'
 rssa search 'btc' --topic 'sports politics'
@@ -134,8 +135,8 @@ intervals all work.
 - **Full-text search** with BM25 ranking and topic scoping.
 - **Full-article extraction** — an optional stage that fetches each article and
   recovers the body its feed truncated.
-- **Retention** — configurable pruning of items and run history, so the database
-  does not grow without bound. Starred items are never deleted.
+- **Retention** — configurable pruning of objects and run history, so the
+  database does not grow without bound. Starred objects are never deleted.
 - **A live TUI** driven by a server-sent event stream, not by polling.
 
 ## Documentation
@@ -166,7 +167,7 @@ use rssa_core::plugin::*;
 impl Exporter for MyExporter {
     async fn export(&self, batch: &Batch) -> rssa_core::Result<ExportReport> {
         // …
-        Ok(ExportReport::exported(batch.items.len()))
+        Ok(ExportReport::exported(batch.objects.len()))
     }
 }
 

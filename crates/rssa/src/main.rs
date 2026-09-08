@@ -107,7 +107,7 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
 
         Command::Domain(command) => cli::domain::run(client, command, json).await,
 
-        Command::Item(command) => cli::item::run(client, command, json).await,
+        Command::Object(command) => cli::object::run(client, command, json).await,
 
         Command::Topic(command) => cli::topic::run(client, command, json).await,
 

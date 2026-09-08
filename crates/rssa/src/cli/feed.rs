@@ -208,7 +208,7 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
                 let feed = client.feed(&url).await?;
                 if !format::confirm(&format!(
                     "Remove {} and its {} stored item(s)?",
-                    feed.url, feed.item_count
+                    feed.url, feed.object_count
                 ))? {
                     println!("cancelled");
                     return Ok(());

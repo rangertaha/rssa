@@ -3,7 +3,7 @@
 //! The layout is htop's: meters at the top, a dense table in the middle, an
 //! F-key footer at the bottom.
 
-use super::app::{App, Confirm, ItemsSource, LogLevel, Mode, View};
+use super::app::{App, Confirm, LogLevel, Mode, ObjectsSource, View};
 use crate::cli::format::{ago, status_label, truncate, until};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -58,7 +58,7 @@ pub fn render(frame: &mut Frame, app: &mut App) {
     match &app.mode {
         Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
         Mode::Prompt(prompt) => prompt_overlay(frame, prompt, area),
-        Mode::Tagging { item, cursor, .. } => tag_overlay(frame, app, item, *cursor, area),
+        Mode::Tagging { object, cursor, .. } => tag_overlay(frame, app, object, *cursor, area),
         _ => {}
     }
 }
@@ -136,9 +136,9 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
     meter(
         frame,
         cols[0],
-        "Items/min",
-        (m.items_per_min / 100.0).min(1.0),
-        &format!("{:.0}", m.items_per_min),
+        "Objects/min",
+        (m.objects_per_min / 100.0).min(1.0),
+        &format!("{:.0}", m.objects_per_min),
         Color::Magenta,
     );
     meter(
@@ -180,7 +180,7 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
                     Color::DarkGray
                 }),
             ),
-            Span::styled("      Items ", Style::default().fg(Color::DarkGray)),
+            Span::styled("      Objects ", Style::default().fg(Color::DarkGray)),
             Span::styled(
                 thousands(m.objects_total),
                 Style::default().fg(Color::White),
@@ -243,7 +243,7 @@ fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: &str, co
 fn body(frame: &mut Frame, app: &mut App, area: Rect) {
     match app.view {
         View::Feeds => feeds_table(frame, app, area),
-        View::Items => items_table(frame, app, area),
+        View::Objects => objects_table(frame, app, area),
         View::Domains => domains_table(frame, app, area),
         View::Topics => topics_table(frame, app, area),
         View::Plugins => plugins_table(frame, app, area),
@@ -316,7 +316,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
                         Color::DarkGray
                     },
                 )),
-                Cell::from(f.item_count.to_string()),
+                Cell::from(f.object_count.to_string()),
                 // A fetch in flight outranks the stored status: an
                 // htop-shaped display is opened to see what is happening NOW,
                 // and the stored status describes the last run, not this one.
@@ -368,21 +368,21 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
 }
 
-fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
-    let items = app.visible_items();
+fn objects_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let objects = app.visible_objects();
 
-    if items.is_empty() {
+    if objects.is_empty() {
         frame.render_widget(
-            Paragraph::new(items_empty_reason(app))
+            Paragraph::new(objects_empty_reason(app))
                 .alignment(Alignment::Center)
-                .block(table_block(" Items ".into()))
+                .block(table_block(" Objects ".into()))
                 .style(Style::default().fg(Color::DarkGray)),
             area,
         );
         return;
     }
 
-    let rows: Vec<[Cell; _]> = items
+    let rows: Vec<[Cell; _]> = objects
         .iter()
         .map(|i| {
             let style = if i.read {
@@ -404,10 +404,10 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
                 } else {
                     Style::default().fg(Color::Cyan)
                 }),
-                Cell::from(ago(i.published_at.or(Some(i.fetched_at))))
+                Cell::from(ago(i.published_at().or(Some(i.fetched_at))))
                     .style(Style::default().fg(Color::DarkGray)),
-                Cell::from(i.title.clone()).style(style),
-                // The item's tags, resolved to names. Shown because a tag
+                Cell::from(i.title().to_string()).style(style),
+                // The object's tags, resolved to names. Shown because a tag
                 // you cannot see is a tag you will apply twice.
                 Cell::from(topic_names(app, i)).style(Style::default().fg(Color::Green)),
                 Cell::from(i.provenance.join(",")).style(Style::default().fg(Color::DarkGray)),
@@ -426,7 +426,7 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
         ],
         ["", "WHEN", "TITLE", "TOPICS", "VIA"],
     )
-    .block(table_block(index_title(app, items.len())))
+    .block(table_block(index_title(app, objects.len())))
     .row_highlight_style(
         Style::default()
             .bg(Color::Blue)
@@ -441,11 +441,11 @@ fn items_table(frame: &mut Frame, app: &mut App, area: Rect) {
 /// The feed you drilled into, or the search you ran, or everything — with the
 /// unread count, which is the number a reader actually looks for.
 fn index_title(app: &App, shown: usize) -> String {
-    let unread = app.visible_items().iter().filter(|i| !i.read).count();
+    let unread = app.visible_objects().iter().filter(|i| !i.read).count();
 
-    let what = match &app.items_showing {
-        ItemsSource::Search(q) => format!("search: {q}"),
-        ItemsSource::Recent => match app.scoped_feed.as_deref() {
+    let what = match &app.objects_showing {
+        ObjectsSource::Search(q) => format!("search: {q}"),
+        ObjectsSource::Recent => match app.scoped_feed.as_deref() {
             Some(id) => app
                 .feeds
                 .iter()
@@ -460,18 +460,18 @@ fn index_title(app: &App, shown: usize) -> String {
         },
     };
 
-    format!(" {what} — {shown} items, {unread} new ")
+    format!(" {what} — {shown} objects, {unread} new ")
 }
 
-/// An item's topics as names, in the order the topic list holds them.
+/// An object's topics as names, in the order the topic list holds them.
 ///
-/// The item stores ids; the names live on `app.topics`, which the same refresh
+/// The object stores ids; the names live on `app.topics`, which the same refresh
 /// loads. A tag whose topic has been deleted simply does not appear, which is
-/// the truth — the delete took it off the item too.
-fn topic_names(app: &App, item: &rssa_core::model::Item) -> String {
+/// the truth — the delete took it off the object too.
+fn topic_names(app: &App, object: &rssa_core::model::Object) -> String {
     app.topics
         .iter()
-        .filter(|t| item.topics.contains(&t.id))
+        .filter(|t| object.topics.contains(&t.id))
         .map(|t| t.name.as_str())
         .collect::<Vec<_>>()
         .join(",")
@@ -486,13 +486,13 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows: Vec<[Cell; _]> = groups
         .iter()
         .map(|(host, feeds)| {
-            let items: u64 = feeds.iter().map(|f| f.item_count).sum();
+            let objects: u64 = feeds.iter().map(|f| f.object_count).sum();
             let failing = feeds.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [
                 Cell::from(host.clone()),
                 Cell::from(feeds.len().to_string()),
-                Cell::from(items.to_string()),
+                Cell::from(objects.to_string()),
                 Cell::from(if failing > 0 {
                     failing.to_string()
                 } else {
@@ -549,6 +549,7 @@ fn topics_table(frame: &mut Frame, app: &mut App, area: Rect) {
             [
                 Cell::from(t.name.clone()),
                 Cell::from(t.slug.clone()).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(t.usage.to_string()).style(Style::default().fg(Color::Cyan)),
                 Cell::from(t.description.clone().unwrap_or_default())
                     .style(Style::default().fg(Color::Gray)),
             ]
@@ -569,9 +570,10 @@ fn topics_table(frame: &mut Frame, app: &mut App, area: Rect) {
         [
             Constraint::Length(24),
             Constraint::Length(24),
+            Constraint::Length(6),
             Constraint::Min(20),
         ],
-        ["NAME", "SLUG", "DESCRIPTION"],
+        ["NAME", "SLUG", "USED", "DESCRIPTION"],
     )
     .block(table_block(format!(" Topics ({}) ", app.topics.len())))
     .row_highlight_style(
@@ -725,24 +727,24 @@ fn header_row<const N: usize>(labels: [&str; N]) -> Row<'static> {
     )
 }
 
-/// Why the Items list is empty, which is not always "there are no items".
+/// Why the Objects list is empty, which is not always "there are no objects".
 ///
-/// It used to say "No items yet." whichever it was. A search with no hits
+/// It used to say "No objects yet." whichever it was. A search with no hits
 /// leaves the list empty and pinned — neither the 30-second resync nor
-/// `ItemsStored` reloads it while a search is showing — and the "0 results"
+/// `ObjectsStored` reloads it while a search is showing — and the "0 results"
 /// status expires after five seconds. What was left on screen told a user with
-/// thousands of stored items that the database was empty, with no hint that a
+/// thousands of stored objects that the database was empty, with no hint that a
 /// search was still in force or that Esc would clear it.
-fn items_empty_reason(app: &App) -> String {
-    match &app.items_showing {
-        ItemsSource::Search(q) => format!("No items match \"{q}\". Esc to clear the search."),
-        ItemsSource::Recent if !app.filter.is_empty() => {
+fn objects_empty_reason(app: &App) -> String {
+    match &app.objects_showing {
+        ObjectsSource::Search(q) => format!("No objects match \"{q}\". Esc to clear the search."),
+        ObjectsSource::Recent if !app.filter.is_empty() => {
             format!(
-                "No items match \"{}\". Esc to clear the filter.",
+                "No objects match \"{}\". Esc to clear the filter.",
                 app.filter
             )
         }
-        ItemsSource::Recent => "No items yet.".to_string(),
+        ObjectsSource::Recent => "No objects yet.".to_string(),
     }
 }
 
@@ -802,7 +804,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             ("F9", "Del"),
             ("F10", "Quit"),
         ],
-        View::Items => &[
+        View::Objects => &[
             ("F1", "Help"),
             ("F3", "Search"),
             ("F4", "Filter"),
@@ -849,7 +851,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
 ///
 /// It used to be an overlay at 70% by 80% of the terminal with no scroll and no
 /// cursor, and the text is forty lines: on 80x24 it showed the first dozen keys
-/// and silently cut everything else — the Items block, the Topics block, the
+/// and silently cut everything else — the Objects block, the Topics block, the
 /// reader's own keys, and the line telling you how to close it. `log_view` and
 /// the tag picker window their content for exactly this reason; help did not.
 /// Full screen buys ten more lines, and the scroll covers the rest at any size.
@@ -868,7 +870,7 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
         Line::from("  ↑ ↓ / k j         move"),
         Line::from("  PgUp PgDn         page"),
         Line::from("  Home End / g G    first / last"),
-        Line::from("  Enter             drill in (feed → its items, item → read)"),
+        Line::from("  Enter             drill in (feed → its objects, object → read)"),
         Line::from("  q / Esc           back out one level (q quits at the top)"),
         Line::from(""),
         Line::from(Span::styled(
@@ -883,13 +885,13 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
         Line::from("  F9 / d            delete (asks first)"),
         Line::from(""),
         Line::from(Span::styled(
-            "  Items view only",
+            "  Objects view only",
             Style::default().fg(Color::Green),
         )),
         Line::from("  m                 mark read / unread"),
         Line::from("  *                 star"),
         Line::from("  o                 open in $BROWSER"),
-        Line::from("  t                 choose this item's topics"),
+        Line::from("  t                 choose this object's topics"),
         Line::from(""),
         Line::from(Span::styled(
             "  Topics view only",
@@ -905,7 +907,7 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
         Line::from("  F10               quit from anywhere"),
         Line::from(""),
         Line::from(Span::styled(
-            "  Reading an item",
+            "  Reading an object",
             Style::default().fg(Color::Green),
         )),
         Line::from("  Space / -         page down / up"),
@@ -948,13 +950,13 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
 /// width, so the clamped value goes back to the caller rather than being
 /// guessed at in the key handler.
 fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
-    let Some(item) = app.focused_item() else {
-        // The item was pruned, or scrolled out of the loaded window, while it
+    let Some(object) = app.focused_object() else {
+        // The object was pruned, or scrolled out of the loaded window, while it
         // was open. Say so rather than rendering an empty box — and above all
         // rather than quietly showing whatever article now occupies this row.
         frame.render_widget(Clear, area);
         frame.render_widget(
-            Paragraph::new("This item is no longer in the list.\n\nq to go back.")
+            Paragraph::new("This object is no longer in the list.\n\nq to go back.")
                 .block(Block::default().borders(Borders::ALL).title(" Reader "))
                 .wrap(Wrap { trim: false }),
             area,
@@ -965,29 +967,29 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
 
     let mut text = vec![
         Line::from(Span::styled(
-            item.title.clone(),
+            object.title().to_string(),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            item.url.clone(),
+            object.url().to_string(),
             Style::default().fg(Color::Blue),
         )),
     ];
 
     let mut meta = Vec::new();
-    if let Some(author) = &item.author {
+    if let Some(author) = object.author() {
         meta.push(format!("by {author}"));
     }
-    if let Some(published) = item.published_at {
+    if let Some(published) = object.published_at() {
         meta.push(ago(Some(published)));
     }
-    if !item.provenance.is_empty() {
-        meta.push(format!("via {}", item.provenance.join(", ")));
+    if !object.provenance.is_empty() {
+        meta.push(format!("via {}", object.provenance.join(", ")));
     }
-    if let Some(lang) = &item.lang {
-        meta.push(lang.clone());
+    if let Some(lang) = object.lang() {
+        meta.push(lang.to_string());
     }
     if !meta.is_empty() {
         text.push(Line::from(Span::styled(
@@ -997,10 +999,9 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
     }
 
     text.push(Line::from(""));
-    let body = item
-        .content
-        .as_deref()
-        .or(item.summary.as_deref())
+    let body = object
+        .content()
+        .or_else(|| object.summary())
         .unwrap_or("(no content stored — press o to open it in a browser)");
     for line in body.lines() {
         text.push(Line::from(line.to_string()));
@@ -1008,10 +1009,10 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
 
     // Where in the feed this article is, the way mutt names the message.
     let position = app
-        .visible_items()
+        .visible_objects()
         .iter()
-        .position(|i| i.id == item.id)
-        .map(|at| format!(" {}/{} ", at + 1, app.visible_items().len()))
+        .position(|i| i.id == object.id)
+        .map(|at| format!(" {}/{} ", at + 1, app.visible_objects().len()))
         .unwrap_or_default();
 
     let paragraph = Paragraph::new(text)
@@ -1064,7 +1065,7 @@ fn prompt_overlay(frame: &mut Frame, prompt: &super::app::Prompt, area: Rect) {
     );
 }
 
-/// The topic picker: every topic, with the ones this item carries marked.
+/// The topic picker: every topic, with the ones this object carries marked.
 ///
 /// The whole list is shown rather than only what is set, because the question
 /// a person has open is "which of my tags belong on this?" — and answering it
@@ -1075,11 +1076,11 @@ fn prompt_overlay(frame: &mut Frame, prompt: &super::app::Prompt, area: Rect) {
 /// terminal drew the first N topics and nothing else: moving past N moved a
 /// highlight that had left the screen, and Space toggled a topic the user
 /// could not see. `log_view` windows for the same reason.
-fn tag_overlay(frame: &mut Frame, app: &App, item: &str, cursor: usize, area: Rect) {
+fn tag_overlay(frame: &mut Frame, app: &App, object: &str, cursor: usize, area: Rect) {
     let carried: Vec<_> = app
-        .items
+        .objects
         .iter()
-        .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == item))
+        .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == object))
         .map(|i| i.topics.clone())
         .unwrap_or_default();
 
@@ -1140,13 +1141,13 @@ fn confirm_overlay(frame: &mut Frame, confirm: &Confirm, area: Rect) {
             )),
             Line::from(""),
             Line::from(Span::styled(
-                "Items keep their other tags; this one comes off them.",
+                "Objects keep their other tags; this one comes off them.",
                 Style::default().fg(Color::Gray),
             )),
         ],
         Confirm::DeleteFeed { url, .. } => vec![
             Line::from(Span::styled(
-                "Delete this feed and every item it produced?",
+                "Delete this feed and every object it produced?",
                 Style::default().fg(Color::White),
             )),
             Line::from(""),

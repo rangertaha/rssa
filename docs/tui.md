@@ -15,7 +15,7 @@ it.
 |---|---|
 | **Fetch** | Fetches in flight against `scheduler.max_concurrent` |
 | **Queue** | Jobs waiting against `engine.fetch_jobs`. Yellow past 40%, red past 75% |
-| **Items/min** | Throughput over the last five minutes |
+| **Objects/min** | Throughput over the last five minutes |
 | **Errors** | Share of sources currently failing or in backoff |
 
 The queue meter is the one to watch. It filling up is the signal that the engine
@@ -27,14 +27,15 @@ is undersized, and it turns colour well before it starts
 `Tab` and `Shift-Tab` cycle five panes:
 
 - **Feeds** — the main table. Sortable, filterable, and where the F-keys act.
-- **Items** — what has been collected, newest first. `Enter` opens the article
+- **Objects** — what has been collected, newest first. `Enter` opens the article
   full screen and `t` tags it. Both are pinned to the article you chose, not to
   the row: the list is newest-first and reloads under you, so the row moves
   while you read. Closing the tagger returns you to the article rather than to
   the index.
-- **Domains** — feeds, items and failures aggregated per host.
+- **Domains** — feeds, objects and failures aggregated per host.
 - **Topics** — the tag vocabulary. `n` adds one, `e` edits its description,
-  `F9` deletes it. Nothing derives a topic; `t` on an item is what puts one on.
+  `F9` deletes it. Nothing derives a topic; `t` on an object is what puts one on.
+  The USED column counts the objects carrying each one.
 - **Plugins** — what this build has installed and what the config enables.
 - **Log** — recent engine events, coloured by severity.
 
@@ -53,7 +54,7 @@ Feeds
   F8  e            enable / disable
   F9  d            delete — asks first
 
-Items
+Objects
   m                mark read / unread
   *                star
   o                open in $BROWSER

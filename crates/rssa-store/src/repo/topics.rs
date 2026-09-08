@@ -26,6 +26,14 @@ pub fn slugify(name: &str) -> String {
     out
 }
 
+/// How many objects carry a topic, as a projection.
+///
+/// It has to be asked for by name — `SELECT *` alone comes back without it and
+/// `TopicRow` fails to decode. That is deliberate: it means a statement that
+/// forgets it fails loudly, rather than quietly returning topics whose counts
+/// are all zero.
+const USAGE: &str = "array::len(<-tagged) AS usage";
+
 pub struct Topics<'a> {
     store: &'a Store,
 }
@@ -39,7 +47,7 @@ impl<'a> Topics<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM topic ORDER BY name")
+            .query(format!("SELECT *, {USAGE} FROM topic ORDER BY name"))
             .await
             .map_err(|e| db_err("listing topics", e))?;
         let rows: Vec<TopicRow> = res.take(0).map_err(|e| db_err("listing topics", e))?;
@@ -50,7 +58,7 @@ impl<'a> Topics<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM type::record($tb, $id)")
+            .query(format!("SELECT *, {USAGE} FROM type::record($tb, $id)"))
             .bind(("tb", table::TOPIC))
             .bind(("id", id.0.clone()))
             .await
@@ -65,7 +73,9 @@ impl<'a> Topics<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM topic WHERE slug = $slug OR name = $name LIMIT 1")
+            .query(format!(
+                "SELECT *, {USAGE} FROM topic WHERE slug = $slug OR name = $name LIMIT 1"
+            ))
             .bind(("slug", slug))
             .bind(("name", name.to_string()))
             .await
@@ -106,10 +116,11 @@ impl<'a> Topics<'a> {
         let mut q = self
             .store
             .db()
-            .query(
+            .query(format!(
                 "CREATE topic SET name = $name, slug = $slug,
-                     description = $description, created_at = $now",
-            )
+                     description = $description, created_at = $now
+                 RETURN *, {USAGE}"
+            ))
             .bind(("name", name.to_string()))
             .bind(("slug", slug))
             .bind(("description", description.map(str::to_string)))
@@ -138,7 +149,10 @@ impl<'a> Topics<'a> {
         let mut res = self
             .store
             .db()
-            .query("UPDATE type::record($tb, $id) MERGE { description: $description }")
+            .query(format!(
+                "UPDATE type::record($tb, $id) MERGE {{ description: $description }}
+                 RETURN *, {USAGE}"
+            ))
             .bind(("tb", table::TOPIC))
             .bind(("id", id.0.clone()))
             .bind(("description", description.map(str::to_string)))
@@ -160,7 +174,10 @@ impl<'a> Topics<'a> {
         let mut q = self
             .store
             .db()
-            .query("UPDATE type::record($tb, $id) MERGE { name: $name, slug: $slug }")
+            .query(format!(
+                "UPDATE type::record($tb, $id) MERGE {{ name: $name, slug: $slug }}
+                 RETURN *, {USAGE}"
+            ))
             .bind(("tb", table::TOPIC))
             .bind(("id", id.0.clone()))
             .bind(("name", new_name.to_string()))
@@ -182,13 +199,17 @@ impl<'a> Topics<'a> {
             .ok_or_else(|| Error::NotFound(format!("topic {id}")))
     }
 
-    /// Delete a topic and detach it from every item carrying it.
+    /// Delete a topic and detach it from every object carrying it.
+    ///
+    /// The edges go in the same transaction. A relation's `in`/`out` are not
+    /// enforced against a record that has gone, so deleting only the topic
+    /// would leave `tagged` rows pointing at nothing — invisible, permanent,
+    /// and counted by nothing that could find them.
     pub async fn delete(&self, id: &TopicId) -> Result<()> {
         self.store
             .db()
             .query(atomic(
-                "UPDATE item SET topics -= type::record($tb, $id)
-                 WHERE type::record($tb, $id) IN topics;
+                "DELETE tagged WHERE out = type::record($tb, $id);
                  DELETE type::record($tb, $id);",
             ))
             .bind(("tb", table::TOPIC))

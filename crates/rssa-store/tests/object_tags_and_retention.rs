@@ -1,0 +1,377 @@
+//! Topics as edges, the list filters, and what a prune leaves behind.
+//!
+//! # Why these are worth pinning
+//!
+//! `item.topics` was an array column. It is now an `object -tagged-> topic`
+//! edge, and the two fail differently. An array is read back with the row; an
+//! edge is a separate record that has to be *asked for*, so a read that forgets
+//! the traversal returns an object whose tags have silently vanished — and
+//! tagging is the one operation whose whole purpose is to be visible later.
+//!
+//! The same change makes deletion sharper. A relation table's `in`/`out` are
+//! not enforced against a record that has gone, so pruning an object without
+//! its edges leaves rows that traverse to nothing, for ever, with nothing to
+//! find them by.
+
+use rssa_core::entity::PropertyValue;
+use rssa_core::model::{DomainId, FetchableUrl, ObjectId, TopicId, UriId};
+use rssa_store::repo::ObjectFilter;
+use rssa_store::Store;
+use std::collections::BTreeMap;
+use url::Url;
+
+fn text(s: &str) -> PropertyValue {
+    PropertyValue::Text(s.to_string())
+}
+
+async fn store_with_uri() -> (Store, UriId, DomainId) {
+    let store = Store::memory().await.expect("an in-memory store");
+    let url = Url::parse("https://example.com/feed.xml").expect("url");
+    let uri = store
+        .uris()
+        .create(
+            &FetchableUrl::of(&url).expect("fetchable"),
+            vec!["feed".into()],
+            vec![],
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("creating a uri");
+    let domain = uri.domain.clone();
+    (store, uri.id, domain)
+}
+
+/// Store one article and hand back its id.
+async fn article(
+    store: &Store,
+    uri: &UriId,
+    domain: &DomainId,
+    key: &str,
+    title: &str,
+) -> ObjectId {
+    let typed = store
+        .types()
+        .object(
+            "article",
+            BTreeMap::from([
+                ("title".to_string(), text(title)),
+                (
+                    "url".to_string(),
+                    text(&format!("https://example.com/{key}")),
+                ),
+            ]),
+        )
+        .expect("a valid article");
+    store
+        .objects()
+        .insert(&typed, uri, domain, key, &[], &BTreeMap::new())
+        .await
+        .expect("storing")
+        .expect("a new key must store")
+}
+
+async fn topic(store: &Store, name: &str) -> TopicId {
+    store
+        .topics()
+        .create(name, None)
+        .await
+        .expect("creating a topic")
+        .id
+}
+
+#[tokio::test]
+async fn a_tag_survives_being_read_back() {
+    let (store, uri, domain) = store_with_uri().await;
+    let id = article(&store, &uri, &domain, "a", "Fed holds rates").await;
+    let business = topic(&store, "business").await;
+
+    store
+        .objects()
+        .add_topic(&id, &business, false)
+        .await
+        .expect("tagging");
+
+    let got = store
+        .objects()
+        .get(&id)
+        .await
+        .expect("fetching")
+        .expect("the object");
+    assert_eq!(
+        got.topics,
+        vec![business.clone()],
+        "a topic is an edge now, so it comes back only if the read asks for the \
+         traversal — a `SELECT *` that forgets it returns an object whose tags \
+         have silently disappeared"
+    );
+
+    // And through the list path, which is a different query.
+    let listed = store
+        .objects()
+        .list(&ObjectFilter::default())
+        .await
+        .expect("listing");
+    assert_eq!(listed[0].topics, vec![business]);
+}
+
+#[tokio::test]
+async fn tagging_twice_is_one_tag_and_not_an_error() {
+    let (store, uri, domain) = store_with_uri().await;
+    let id = article(&store, &uri, &domain, "a", "A story").await;
+    let business = topic(&store, "business").await;
+
+    store
+        .objects()
+        .add_topic(&id, &business, false)
+        .await
+        .expect("tagging");
+    store
+        .objects()
+        .add_topic(&id, &business, false)
+        .await
+        .expect("tagging again must not be an error");
+
+    let got = store
+        .objects()
+        .get(&id)
+        .await
+        .expect("fetching")
+        .expect("it");
+    assert_eq!(
+        got.topics.len(),
+        1,
+        "two people tagging the same object, or one clicking twice, is the \
+         expected case — it settles to one edge rather than two"
+    );
+}
+
+#[tokio::test]
+async fn tagging_with_a_topic_that_does_not_exist_is_refused() {
+    let (store, uri, domain) = store_with_uri().await;
+    let id = article(&store, &uri, &domain, "a", "A story").await;
+
+    let err = store
+        .objects()
+        .add_topic(&id, &TopicId::new("ghost"), false)
+        .await
+        .expect_err("an edge to a topic that is not there must be refused");
+    assert!(
+        err.to_string().contains("no such topic"),
+        "the check is inside the transaction so a concurrent DELETE conflicts \
+         with it; got: {err}"
+    );
+}
+
+#[tokio::test]
+async fn untagging_something_untagged_is_not_an_error() {
+    let (store, uri, domain) = store_with_uri().await;
+    let id = article(&store, &uri, &domain, "a", "A story").await;
+    let business = topic(&store, "business").await;
+
+    store
+        .objects()
+        .remove_topic(&id, &business)
+        .await
+        .expect("the caller asked for a state and it is already in it");
+    assert!(store
+        .objects()
+        .get(&id)
+        .await
+        .expect("fetching")
+        .expect("it")
+        .topics
+        .is_empty());
+}
+
+#[tokio::test]
+async fn listing_narrows_by_topic() {
+    let (store, uri, domain) = store_with_uri().await;
+    let tagged = article(&store, &uri, &domain, "a", "Tagged").await;
+    article(&store, &uri, &domain, "b", "Untagged").await;
+    let business = topic(&store, "business").await;
+    store
+        .objects()
+        .add_topic(&tagged, &business, false)
+        .await
+        .expect("tagging");
+
+    let hits = store
+        .objects()
+        .list(&ObjectFilter {
+            topic: Some(business),
+            ..Default::default()
+        })
+        .await
+        .expect("listing");
+
+    assert_eq!(hits.len(), 1, "the topic filter traverses the edge");
+    assert_eq!(hits[0].title(), "Tagged");
+}
+
+#[tokio::test]
+async fn the_flags_are_independent() {
+    let (store, uri, domain) = store_with_uri().await;
+    let id = article(&store, &uri, &domain, "a", "A story").await;
+
+    let starred = store
+        .objects()
+        .set_flags(&id, None, Some(true))
+        .await
+        .expect("flagging")
+        .expect("the object");
+    assert!(starred.starred);
+    assert!(
+        !starred.read,
+        "starring must not quietly mark something read — `None` means leave it \
+         alone, and that is the whole reason the arguments are optional"
+    );
+
+    let read = store
+        .objects()
+        .set_flags(&id, Some(true), None)
+        .await
+        .expect("flagging")
+        .expect("the object");
+    assert!(read.read);
+    assert!(read.starred, "and setting one must not clear the other");
+}
+
+#[tokio::test]
+async fn flagging_something_that_is_not_there_is_a_miss_not_an_error() {
+    let (store, ..) = store_with_uri().await;
+    assert!(store
+        .objects()
+        .set_flags(&ObjectId::new("ghost"), Some(true), None)
+        .await
+        .expect("a missing row is not a failure")
+        .is_none());
+}
+
+#[tokio::test]
+async fn a_prune_takes_the_edges_with_the_object() {
+    let (store, uri, domain) = store_with_uri().await;
+    let id = article(&store, &uri, &domain, "a", "Old news").await;
+    let business = topic(&store, "business").await;
+    store
+        .objects()
+        .add_topic(&id, &business, false)
+        .await
+        .expect("tagging");
+
+    let removed = store
+        .objects()
+        .prune_before(chrono::Utc::now() + chrono::Duration::seconds(1))
+        .await
+        .expect("pruning");
+    assert_eq!(removed, 1);
+    assert_eq!(store.objects().count().await.expect("counting"), 0);
+
+    let orphans = store
+        .topics()
+        .get(&business)
+        .await
+        .expect("fetching the topic")
+        .expect("the topic outlives the objects tagged with it")
+        .usage;
+    assert_eq!(
+        orphans, 0,
+        "a relation's `in`/`out` are not enforced against a record that has \
+         gone, so an edge left behind by a prune traverses to nothing for ever \
+         and there is no query that finds it later"
+    );
+}
+
+#[tokio::test]
+async fn a_starred_object_survives_a_prune() {
+    let (store, uri, domain) = store_with_uri().await;
+    let id = article(&store, &uri, &domain, "a", "Kept on purpose").await;
+    store
+        .objects()
+        .set_flags(&id, None, Some(true))
+        .await
+        .expect("starring");
+
+    let removed = store
+        .objects()
+        .prune_before(chrono::Utc::now() + chrono::Duration::seconds(1))
+        .await
+        .expect("pruning");
+    assert_eq!(
+        removed, 0,
+        "the user starred it precisely so it would not go, whatever the window \
+         says"
+    );
+    assert_eq!(store.objects().count().await.expect("counting"), 1);
+}
+
+#[tokio::test]
+async fn a_prune_brings_the_uris_counter_down_with_the_rows() {
+    let (store, uri, domain) = store_with_uri().await;
+    for n in 0..3 {
+        article(&store, &uri, &domain, &format!("k{n}"), "A story").await;
+    }
+    store
+        .uris()
+        .record_success(&uri, 3, None)
+        .await
+        .expect("recording the fetch");
+
+    store
+        .objects()
+        .prune_before(chrono::Utc::now() + chrono::Duration::seconds(1))
+        .await
+        .expect("pruning");
+
+    let after = store
+        .uris()
+        .get(&uri)
+        .await
+        .expect("fetching")
+        .expect("the uri");
+    assert_eq!(
+        after.object_count, 0,
+        "the counter is only trustworthy if it moves with the rows; it used to \
+         be a separate query whose failure was merely logged, so it drifted \
+         permanently upwards and the per-domain totals with it"
+    );
+}
+
+#[tokio::test]
+async fn scanning_resumes_after_a_cursor_and_visits_everything_once() {
+    let (store, uri, domain) = store_with_uri().await;
+    for n in 0..5 {
+        article(
+            &store,
+            &uri,
+            &domain,
+            &format!("k{n}"),
+            &format!("Story {n}"),
+        )
+        .await;
+    }
+
+    let mut seen: Vec<String> = Vec::new();
+    let mut cursor: Option<ObjectId> = None;
+    loop {
+        let page = store
+            .objects()
+            .scan_after(cursor.as_ref(), 2)
+            .await
+            .expect("scanning");
+        if page.is_empty() {
+            break;
+        }
+        cursor = page.last().and_then(|o| o.id.clone());
+        seen.extend(page.into_iter().map(|o| o.key));
+    }
+
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec!["k0", "k1", "k2", "k3", "k4"],
+        "keyset paging must visit each object exactly once — an offset scan \
+         skips or repeats rows whenever the engine inserts or retention deletes \
+         while it runs, and reports having scanned everything either way"
+    );
+}

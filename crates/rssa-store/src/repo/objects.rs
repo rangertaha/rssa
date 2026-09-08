@@ -25,8 +25,8 @@ use crate::dto::{from_dt, key_of, table};
 use crate::repo::db_err;
 use crate::Store;
 use rssa_core::entity::{Catalog, Column, PropertyValue, TypedObject};
-use rssa_core::model::{DomainId, Object, ObjectId, UriId};
-use rssa_core::Result;
+use rssa_core::model::{DomainId, Object, ObjectId, TopicId, UriId};
+use rssa_core::{Error, Result};
 use std::collections::BTreeMap;
 use surrealdb::types::{Datetime, RecordId, SurrealValue, Value};
 
@@ -54,6 +54,59 @@ pub struct ObjectRow {
     pub properties: Value,
     pub property_source: Value,
     pub extra: Value,
+    /// Projected from the `tagged` edge, not a column — every read below
+    /// selects `->tagged->topic AS topics`.
+    pub topics: Vec<RecordId>,
+}
+
+/// Just the id, for statements that only need to report what they wrote.
+#[derive(Debug, SurrealValue)]
+struct IdRow {
+    id: RecordId,
+}
+
+#[derive(Debug, SurrealValue)]
+struct CountRow {
+    n: i64,
+}
+
+/// The projection every read uses.
+///
+/// `topics` is an edge traversal rather than a column, so it has to be asked
+/// for by name; `SELECT *` alone comes back without it and `ObjectRow` fails to
+/// decode. Kept as one constant so a new read cannot quietly omit it.
+const SELECT_OBJECT: &str = "SELECT *, ->tagged->topic AS topics";
+
+/// Filters for `GET /api/v1/objects` and the TUI's object view.
+#[derive(Debug, Default, Clone)]
+pub struct ObjectFilter {
+    pub kind: Option<String>,
+    pub uri: Option<UriId>,
+    pub topic: Option<TopicId>,
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+    pub unread_only: bool,
+    pub starred_only: bool,
+    pub limit: usize,
+    pub offset: usize,
+}
+
+impl ObjectFilter {
+    pub fn limit(mut self, n: usize) -> Self {
+        self.limit = n;
+        self
+    }
+
+    pub fn kind(mut self, kind: impl Into<String>) -> Self {
+        self.kind = Some(kind.into());
+        self
+    }
+}
+
+/// A search result, carrying the BM25 score so the CLI can order and explain.
+#[derive(Debug, Clone)]
+pub struct SearchHit {
+    pub object: Object,
+    pub score: f64,
 }
 
 /// What a spine column holds for one object, ready to bind.
@@ -201,6 +254,7 @@ impl Objects<'_> {
             uri: UriId::new(key_of(&row.uri)),
             domain: DomainId::new(key_of(&row.domain)),
             fetched_at: from_dt(row.fetched_at),
+            topics: row.topics.iter().map(|t| TopicId::new(key_of(t))).collect(),
             provenance: row.provenance,
             read: row.read,
             starred: row.starred,
@@ -238,7 +292,8 @@ impl Objects<'_> {
                      author = $author, url = $url, lang = $lang,
                      published_at = $published, categories = $categories,
                      properties = $properties, property_source = $property_source,
-                     extra = {}",
+                     extra = {}
+                 RETURN id",
             )
             .bind(("kind", typed.kind().to_string()))
             .bind(("key", key.to_string()))
@@ -288,7 +343,7 @@ impl Objects<'_> {
             return Err(db_err("storing an object", msg));
         }
 
-        let row: Option<ObjectRow> = res.take(0).map_err(|e| db_err("storing an object", e))?;
+        let row: Option<IdRow> = res.take(0).map_err(|e| db_err("storing an object", e))?;
         Ok(row.map(|r| ObjectId::new(key_of(&r.id))))
     }
 
@@ -297,7 +352,7 @@ impl Objects<'_> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM type::record($tb, $id)")
+            .query(format!("{SELECT_OBJECT} FROM type::record($tb, $id)"))
             .bind(("tb", table::OBJECT))
             .bind(("id", id.0.clone()))
             .await
@@ -306,21 +361,116 @@ impl Objects<'_> {
         Ok(row.map(|r| self.to_object(&catalog, r)))
     }
 
-    /// The most recent objects of a kind.
-    pub async fn list(&self, kind: &str, limit: usize) -> Result<Vec<Object>> {
+    /// One page of objects, newest first.
+    ///
+    /// **The `ORDER BY` ends in `id` on purpose.** Without a unique tiebreak the
+    /// order is not total, and ties are the normal case rather than an edge one:
+    /// `merge` stamps every object of a batch with a single `Utc::now()`, and a
+    /// feed that publishes no dates leaves `published_at` NONE on all of them,
+    /// so a 200-item feed can produce 200 rows that compare exactly equal.
+    /// SurrealDB sorts with an unstable sort and applies `START`/`LIMIT`
+    /// afterwards, so the tied block is permuted per execution: page 2 repeats
+    /// rows from page 1 and drops others, and nothing reports it.
+    ///
+    /// This is offset paging and still cannot see rows inserted or deleted
+    /// between pages — see [`Self::scan_after`], which is what a job that must
+    /// visit every object exactly once uses instead.
+    pub async fn list(&self, filter: &ObjectFilter) -> Result<Vec<Object>> {
+        let catalog = self.store.types();
+        let limit = if filter.limit == 0 {
+            50
+        } else {
+            filter.limit.min(1000)
+        };
+
+        // The WHERE names only the filters the caller gave.
+        //
+        // It is not one fixed string of `($p = NONE OR …)` guards, which reads
+        // well and cannot use an index: SurrealDB's planner only considers
+        // indexes when every conjunct is ANDed, and each of those guards is an
+        // OR. `object_uri_pub` on `(uri, published_at)` is exactly the index
+        // for the TUI's per-feed view, and a guarded WHERE never touches it.
+        let mut wheres: Vec<&str> = Vec::new();
+        if filter.kind.is_some() {
+            wheres.push("kind = $kind");
+        }
+        if filter.uri.is_some() {
+            wheres.push("uri = type::record('uri', $src)");
+        }
+        if filter.topic.is_some() {
+            wheres.push("type::record('topic', $topic) IN ->tagged->topic");
+        }
+        if filter.since.is_some() {
+            wheres.push("fetched_at >= $since");
+        }
+        if filter.unread_only {
+            wheres.push("read = false");
+        }
+        if filter.starred_only {
+            wheres.push("starred = true");
+        }
+
+        let sql = format!(
+            "{SELECT_OBJECT} FROM object{}
+             ORDER BY published_at DESC, fetched_at DESC, id DESC
+             LIMIT $limit START $offset",
+            if wheres.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "\n             WHERE {}",
+                    wheres.join("\n               AND ")
+                )
+            }
+        );
+
+        let mut res = self
+            .store
+            .db()
+            .query(sql)
+            .bind(("kind", filter.kind.clone()))
+            .bind(("src", filter.uri.as_ref().map(|s| s.0.clone())))
+            .bind(("topic", filter.topic.as_ref().map(|t| t.0.clone())))
+            .bind(("since", filter.since.map(Datetime::from)))
+            .bind(("limit", limit as i64))
+            .bind(("offset", filter.offset as i64))
+            .await
+            .map_err(|e| db_err("listing objects", e))?;
+
+        let rows: Vec<ObjectRow> = res.take(0).map_err(|e| db_err("listing objects", e))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| self.to_object(&catalog, r))
+            .collect())
+    }
+
+    /// Page through every object in a stable order, resuming after `after`.
+    ///
+    /// For maintenance jobs that must visit each object exactly once — `rssa
+    /// topic apply` walks the whole table this way.
+    ///
+    /// **Keyset, not offset.** A unique `ORDER BY` is not enough on its own:
+    /// `START 500` means "skip the first 500 rows *as they are now*", and the
+    /// engine is inserting rows the whole time a scan is running. One insert
+    /// whose id sorts before the cursor shifts every later page by one and an
+    /// object is skipped; one deletion, which retention does on a timer, shifts
+    /// it the other way and an object is visited twice. Neither leaves a trace —
+    /// the job reports having scanned everything.
+    pub async fn scan_after(&self, after: Option<&ObjectId>, limit: usize) -> Result<Vec<Object>> {
         let catalog = self.store.types();
         let mut res = self
             .store
             .db()
-            .query(
-                "SELECT * FROM object WHERE kind = $kind
-                 ORDER BY published_at DESC, id DESC LIMIT $limit",
-            )
-            .bind(("kind", kind.to_string()))
+            .query(format!(
+                "{SELECT_OBJECT} FROM object
+                 WHERE ($after = NONE OR id > type::record('object', $after))
+                 ORDER BY id LIMIT $limit"
+            ))
+            .bind(("after", after.map(|id| id.0.clone())))
             .bind(("limit", limit.clamp(1, 1000) as i64))
             .await
-            .map_err(|e| db_err("listing objects", e))?;
-        let rows: Vec<ObjectRow> = res.take(0).map_err(|e| db_err("listing objects", e))?;
+            .map_err(|e| db_err("scanning objects", e))?;
+        let rows: Vec<ObjectRow> = res.take(0).map_err(|e| db_err("scanning objects", e))?;
         Ok(rows
             .into_iter()
             .map(|r| self.to_object(&catalog, r))
@@ -347,7 +497,7 @@ impl Objects<'_> {
             .map_err(|e| db_err("checking for existing objects", e))
     }
 
-    /// Full-text search over the indexed spine.
+    /// Full-text search over the indexed spine, backing `rssa search`.
     ///
     /// This is the payoff of the column bindings, and the only thing that
     /// proves they worked: a property in the flexible bag is stored and
@@ -355,42 +505,180 @@ impl Objects<'_> {
     /// title is an object whose `title` binding actually reached the indexed
     /// column.
     ///
-    /// `kind` narrows to one type. Both conjuncts are ANDed, which matters:
-    /// SurrealDB only considers an index when every conjunct is ANDed, and one
-    /// OR would turn this into a full table scan.
+    /// `kind` narrows to one type and `topics` to objects carrying any of them,
+    /// which is what `--topic 'sports politics'` means. Every conjunct is ANDed,
+    /// and that matters: SurrealDB only considers an index when the whole WHERE
+    /// is a conjunction, so a single `($topics = [] OR …)` guard would turn this
+    /// into a full table scan with the FULLTEXT indexes serving as nothing but a
+    /// membership oracle.
+    ///
+    /// The `title @1@ $q OR summary @2@ $q` disjunction is left as it is: both
+    /// sides are index-backed, which is the case the planner's `MultiIndex` path
+    /// is for.
     pub async fn search(
         &self,
         query: &str,
         kind: Option<&str>,
+        topics: &[TopicId],
         limit: usize,
-    ) -> Result<Vec<Object>> {
+    ) -> Result<Vec<SearchHit>> {
         let catalog = self.store.types();
-        let sql = if kind.is_some() {
-            "SELECT * FROM object
-             WHERE kind = $kind AND (title @1@ $q OR summary @2@ $q)
-             ORDER BY published_at DESC LIMIT $limit"
-        } else {
-            "SELECT * FROM object
-             WHERE title @1@ $q OR summary @2@ $q
-             ORDER BY published_at DESC LIMIT $limit"
-        };
 
-        let mut request = self
+        let mut wheres = vec!["(title @1@ $q OR summary @2@ $q)"];
+        if kind.is_some() {
+            wheres.push("kind = $kind");
+        }
+        if !topics.is_empty() {
+            wheres.push("->tagged->topic ANYINSIDE $topics");
+        }
+
+        let sql = format!(
+            "{SELECT_OBJECT}, search::score(1) + search::score(2) AS score FROM object
+             WHERE {}
+             ORDER BY score DESC, id DESC
+             LIMIT $limit",
+            wheres.join(" AND ")
+        );
+
+        let mut res = self
             .store
             .db()
             .query(sql)
             .bind(("q", query.to_string()))
-            .bind(("limit", limit.clamp(1, 1000) as i64));
-        if let Some(kind) = kind {
-            request = request.bind(("kind", kind.to_string()));
-        }
+            .bind(("kind", kind.map(str::to_string)))
+            .bind((
+                "topics",
+                topics
+                    .iter()
+                    .map(|t| RecordId::new(table::TOPIC, t.0.as_str()))
+                    .collect::<Vec<_>>(),
+            ))
+            .bind(("limit", limit.clamp(1, 1000) as i64))
+            .await
+            .map_err(|e| db_err("searching objects", e))?;
 
-        let mut res = request.await.map_err(|e| db_err("searching objects", e))?;
-        let rows: Vec<ObjectRow> = res.take(0).map_err(|e| db_err("searching objects", e))?;
-        Ok(rows
-            .into_iter()
-            .map(|r| self.to_object(&catalog, r))
-            .collect())
+        // The derive has no `flatten`, so the projected `score` is split off the
+        // row by hand and the remainder is decoded as an ordinary object.
+        let rows: Vec<Value> = res.take(0).map_err(|e| db_err("searching objects", e))?;
+        let mut hits = Vec::with_capacity(rows.len());
+        for row in rows {
+            let Value::Object(obj) = row else {
+                return Err(Error::store("search returned a non-object row"));
+            };
+            let mut fields = obj.into_inner();
+            let score = fields
+                .remove("score")
+                .and_then(|v| f64::from_value(v).ok())
+                .unwrap_or(0.0);
+
+            let mut rebuilt = surrealdb::types::Object::new();
+            for (k, v) in fields {
+                rebuilt.insert(k, v);
+            }
+            let row = ObjectRow::from_value(Value::Object(rebuilt))
+                .map_err(|e| db_err("decoding a search result", e))?;
+            hits.push(SearchHit {
+                object: self.to_object(&catalog, row),
+                score,
+            });
+        }
+        Ok(hits)
+    }
+
+    /// Mark an object read or starred.
+    pub async fn set_flags(
+        &self,
+        id: &ObjectId,
+        read: Option<bool>,
+        starred: Option<bool>,
+    ) -> Result<Option<Object>> {
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) MERGE {
+                     read:    IF $read    = NONE THEN read    ELSE $read    END,
+                     starred: IF $starred = NONE THEN starred ELSE $starred END
+                 }",
+            )
+            .bind(("tb", table::OBJECT))
+            .bind(("id", id.0.clone()))
+            .bind(("read", read))
+            .bind(("starred", starred))
+            .await
+            .map_err(|e| db_err("updating an object", e))?;
+        let updated: Option<IdRow> = res.take(0).map_err(|e| db_err("updating an object", e))?;
+        match updated {
+            Some(_) => self.get(id).await,
+            None => Ok(None),
+        }
+    }
+
+    /// Tag an object with a topic.
+    ///
+    /// `RELATE`, not an array append. The unique index on `(in, out)` is what
+    /// makes two people tagging the same object at once settle to one edge
+    /// rather than losing a tag, which a read-modify-write from the handler
+    /// would; re-tagging is therefore not an error, it is a no-op.
+    ///
+    /// The topic's existence is checked **inside the same transaction**, not by
+    /// the caller beforehand. The API does resolve the topic first, but that is
+    /// a round trip earlier: a `DELETE /topics/{id}` landing in between left an
+    /// edge pointing at a topic that no longer exists. Reading the topic row
+    /// here puts it in this transaction's read set, so the two conflict and one
+    /// of them loses, which is the point.
+    ///
+    /// `automatic` records whether a rule applied the tag or a person did — the
+    /// distinction a retagging job needs in order not to undo someone's work.
+    pub async fn add_topic(&self, id: &ObjectId, topic: &TopicId, automatic: bool) -> Result<()> {
+        let mut res = self
+            .store
+            .db()
+            .query(crate::repo::atomic(
+                "LET $t = type::record($ttb, $topic);
+                 LET $o = type::record($tb, $id);
+                 IF array::len((SELECT VALUE id FROM topic WHERE id = $t)) = 0 {
+                     THROW 'no such topic';
+                 };
+                 IF array::len((SELECT VALUE id FROM tagged WHERE in = $o AND out = $t)) = 0 {
+                     RELATE $o->tagged->$t SET automatic = $automatic;
+                 };",
+            ))
+            .bind(("tb", table::OBJECT))
+            .bind(("id", id.0.clone()))
+            .bind(("ttb", table::TOPIC))
+            .bind(("topic", topic.0.clone()))
+            .bind(("automatic", automatic))
+            .await
+            .map_err(|e| db_err("tagging an object", e))?;
+
+        // Not `check()`: the THROW above is the whole point of the statement,
+        // and `check()` would report the transaction wrapper's error instead of
+        // the sentence it carries.
+        if let Some(message) = crate::repo::thrown(res.take_errors()) {
+            return Err(db_err("tagging an object", message));
+        }
+        Ok(())
+    }
+
+    /// Take one topic off an object. Removing a tag it does not carry is not an
+    /// error — the caller asked for a state, and it is already in it.
+    pub async fn remove_topic(&self, id: &ObjectId, topic: &TopicId) -> Result<()> {
+        self.store
+            .db()
+            .query(
+                "DELETE tagged WHERE in = type::record($tb, $id)
+                                 AND out = type::record($ttb, $topic)",
+            )
+            .bind(("tb", table::OBJECT))
+            .bind(("id", id.0.clone()))
+            .bind(("ttb", table::TOPIC))
+            .bind(("topic", topic.0.clone()))
+            .await
+            .map_err(|e| db_err("untagging an object", e))?
+            .check()
+            .map_err(|e| db_err("untagging an object", e))?;
+        Ok(())
     }
 
     /// The id of a stored object, by its key.
@@ -415,10 +703,149 @@ impl Objects<'_> {
         let mut res = self
             .store
             .db()
-            .query("SELECT VALUE id FROM object")
+            .query("SELECT count() AS n FROM object GROUP ALL")
             .await
             .map_err(|e| db_err("counting objects", e))?;
-        let ids: Vec<RecordId> = res.take(0).map_err(|e| db_err("counting objects", e))?;
-        Ok(ids.len() as u64)
+        let row: Option<CountRow> = res.take(0).map_err(|e| db_err("counting objects", e))?;
+        Ok(row.map(|r| r.n.max(0) as u64).unwrap_or(0))
+    }
+
+    /// Objects stored since a moment — the numerator of the TUI's per-minute
+    /// meter.
+    pub async fn count_since(&self, since: chrono::DateTime<chrono::Utc>) -> Result<u64> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT count() AS n FROM object WHERE fetched_at >= $since GROUP ALL")
+            .bind(("since", Datetime::from(since)))
+            .await
+            .map_err(|e| db_err("counting recent objects", e))?;
+        let row: Option<CountRow> = res
+            .take(0)
+            .map_err(|e| db_err("counting recent objects", e))?;
+        Ok(row.map(|r| r.n.max(0) as u64).unwrap_or(0))
+    }
+
+    /// Remove objects older than a cutoff, for retention policies.
+    ///
+    /// Deletes in bounded batches rather than one statement.
+    ///
+    /// A single `DELETE ... RETURN BEFORE` returns the full before-image of
+    /// every matched row — titles, summaries, whole article bodies from the
+    /// `extract` stage — just to count them. That is fine on a routine sweep of
+    /// a few hundred rows and fatal on the first one: someone who runs with
+    /// retention off for a year and then enables it matches millions of rows at
+    /// once, and the daemon allocates gigabytes to produce a single number. The
+    /// sweep interval does not help; it spaces sweeps out, it never bounds one.
+    ///
+    /// **Edges go with the record.** Deleting an object does not delete the
+    /// `tagged` and `link` rows pointing at it, and a relation table's `in`/`out`
+    /// are not enforced against a vanished record — so a prune that only deleted
+    /// objects would leave edges that traverse to nothing, for ever, with
+    /// nothing to find them by. They are deleted in the same transaction.
+    pub async fn prune_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<u64> {
+        /// Rows per statement. Large enough that a routine sweep is one round
+        /// trip, small enough that a huge backlog is many cheap ones.
+        const BATCH: usize = 1_000;
+
+        let mut removed = 0u64;
+
+        loop {
+            // `uri` comes back with the id so the per-URI counter can be brought
+            // down with the rows. `object_count` only ever went up:
+            // `record_success` adds to it and nothing subtracted, so on a feed
+            // with a 30-day retention window the ITEMS column in `rssa feed
+            // list` and in the TUI drifted upwards for ever, and the per-domain
+            // totals — which sum it — ended up larger than the real count the
+            // header meter shows.
+            let mut res = self
+                .store
+                .db()
+                .query(
+                    // No ORDER BY, deliberately — see the paging guard's
+                    // exemption list. This is a delete loop, not a page: the
+                    // rows it reads are the rows it deletes, so the next
+                    // iteration runs against a table that no longer contains
+                    // them and a tie can never hide a row. An `ORDER BY` here
+                    // costs the whole point of the batching: SurrealDB can only
+                    // cancel on LIMIT when the statement has no ordering it
+                    // cannot serve from an index, so every batch would scan and
+                    // sort every remaining matching row — turning a linear
+                    // sweep of two million objects into a quadratic one.
+                    "SELECT id, uri FROM object
+                     WHERE fetched_at < $cutoff AND starred = false
+                     LIMIT $limit",
+                )
+                .bind(("cutoff", Datetime::from(cutoff)))
+                .bind(("limit", BATCH as i64))
+                .await
+                .map_err(|e| db_err("finding objects to prune", e))?;
+
+            #[derive(SurrealValue)]
+            struct Doomed {
+                id: RecordId,
+                uri: RecordId,
+            }
+
+            let doomed: Vec<Doomed> = res
+                .take(0)
+                .map_err(|e| db_err("finding objects to prune", e))?;
+
+            if doomed.is_empty() {
+                break;
+            }
+
+            let found = doomed.len();
+            // Keyed by the record's string form: `RecordId` has interior
+            // mutability and is not a sound map key.
+            let mut per_uri: std::collections::HashMap<String, (RecordId, i64)> =
+                std::collections::HashMap::new();
+            let mut by_uri: std::collections::HashMap<String, Vec<RecordId>> =
+                std::collections::HashMap::new();
+            for row in doomed {
+                let key = key_of(&row.uri);
+                per_uri.entry(key.clone()).or_insert((row.uri, 0)).1 += 1;
+                by_uri.entry(key).or_default().push(row.id);
+            }
+
+            // One transaction per URI, carrying that URI's deletions AND its
+            // decrement. They used to be two independent queries with the
+            // decrement's error merely logged: the delete committed, a write
+            // conflict with the ingest lane on the same row lost the decrement,
+            // `prune_before` still returned the full count, and `object_count`
+            // stayed permanently high with nothing anywhere to recompute it. The
+            // counter is only trustworthy if it moves with the rows.
+            //
+            // Clamped at zero: the counter is a cache of a count, and a cache
+            // that has drifted must not go negative when it is corrected.
+            for (key, (uri, n)) in per_uri {
+                let ids = by_uri.remove(&key).unwrap_or_default();
+                self.store
+                    .db()
+                    .query(crate::repo::atomic(
+                        "DELETE tagged WHERE in IN $ids;
+                         DELETE link WHERE in IN $ids OR out IN $ids;
+                         DELETE object WHERE id IN $ids;
+                         UPDATE $uri SET object_count =
+                             IF object_count > $n THEN object_count - $n ELSE 0 END;",
+                    ))
+                    .bind(("ids", ids))
+                    .bind(("uri", uri))
+                    .bind(("n", n))
+                    .await
+                    .map_err(|e| db_err("pruning objects", e))?
+                    .check()
+                    .map_err(|e| db_err("pruning objects", e))?;
+            }
+
+            removed += found as u64;
+
+            // A short final batch means there was nothing more to match.
+            if found < BATCH {
+                break;
+            }
+        }
+
+        Ok(removed)
     }
 }

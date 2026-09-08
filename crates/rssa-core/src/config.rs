@@ -231,12 +231,12 @@ impl BackoffConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetentionConfig {
-    /// Delete items older than this. Zero disables item pruning.
+    /// Delete objects older than this. Zero disables object pruning.
     ///
-    /// Starred items are never deleted, whatever this says — the user marked
+    /// Starred objects are never deleted, whatever this says — the user marked
     /// them precisely so they would not go.
     #[serde(with = "humantime_serde")]
-    pub items: Duration,
+    pub objects: Duration,
     /// Delete run records older than this. Zero disables run pruning.
     #[serde(with = "humantime_serde")]
     pub runs: Duration,
@@ -250,7 +250,7 @@ impl Default for RetentionConfig {
         Self {
             // Off by default: silently deleting a user's archive because they
             // never read the config would be the wrong surprise.
-            items: Duration::ZERO,
+            objects: Duration::ZERO,
             runs: Duration::from_secs(30 * 86400),
             interval: Duration::from_secs(6 * 3600),
         }
@@ -259,7 +259,7 @@ impl Default for RetentionConfig {
 
 impl RetentionConfig {
     pub fn prunes_anything(&self) -> bool {
-        !self.items.is_zero() || !self.runs.is_zero()
+        !self.objects.is_zero() || !self.runs.is_zero()
     }
 }
 
@@ -635,7 +635,7 @@ impl Config {
         }
         if !self.enabled_exporters().any(|_| true) {
             return Err(Error::config(
-                "no exporters are enabled; items would be fetched and discarded",
+                "no exporters are enabled; objects would be fetched and discarded",
             ));
         }
         // A non-loopback listener without a usable token would expose an

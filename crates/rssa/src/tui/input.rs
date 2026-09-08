@@ -6,7 +6,7 @@
 use super::app::{App, Confirm, Mode, Prompt, PromptKind, View};
 use anyhow::Result;
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use rssa_client::{ItemQuery, UpdateFeed};
+use rssa_client::{ObjectQuery, UpdateFeed};
 
 /// Handle one terminal event. Returns `true` when the TUI should exit.
 pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
@@ -44,13 +44,13 @@ pub async fn handle(app: &mut App, event: Event) -> Result<bool> {
             };
             Ok(false)
         }
-        Mode::Reading { item, scroll } => reading(app, key, item, scroll).await,
+        Mode::Reading { object, scroll } => reading(app, key, object, scroll).await,
         Mode::Prompt(prompt) => prompting(app, key, prompt).await,
         Mode::Tagging {
-            item,
+            object,
             cursor,
             reading,
-        } => tagging(app, key, item, cursor, reading).await,
+        } => tagging(app, key, object, cursor, reading).await,
         Mode::Confirming(confirm) => confirming(app, key, confirm).await,
         Mode::Filtering => text_entry(app, key, false).await,
         Mode::Searching => text_entry(app, key, true).await,
@@ -105,7 +105,7 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
         }
 
         // The tree is a property of the FEED list, so the letter is only bound
-        // there — which leaves `t` free to mean "tag" in the Items view, where
+        // there — which leaves `t` free to mean "tag" in the Objects view, where
         // that is the obvious thing for it to mean.
         KeyCode::F(5) => {
             app.tree = !app.tree;
@@ -134,10 +134,10 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
         KeyCode::F(8) | KeyCode::Char('e') if app.view == View::Feeds => toggle_selected(app).await,
         KeyCode::F(9) | KeyCode::Char('d') if app.view == View::Feeds => confirm_delete(app),
 
-        KeyCode::Char('m') if app.view == View::Items => toggle_read(app).await,
-        KeyCode::Char('*') if app.view == View::Items => toggle_star(app).await,
-        KeyCode::Char('o') if app.view == View::Items => open_selected(app),
-        KeyCode::Char('t') if app.view == View::Items => open_tagger(app),
+        KeyCode::Char('m') if app.view == View::Objects => toggle_read(app).await,
+        KeyCode::Char('*') if app.view == View::Objects => toggle_star(app).await,
+        KeyCode::Char('o') if app.view == View::Objects => open_selected(app),
+        KeyCode::Char('t') if app.view == View::Objects => open_tagger(app),
 
         // Topics: add, describe, delete.
         KeyCode::Char('n') if app.view == View::Topics => {
@@ -178,11 +178,11 @@ async fn normal(app: &mut App, key: KeyEvent) -> Result<bool> {
     Ok(false)
 }
 
-/// Enter drills in: a feed scopes the Items view to it, an item opens to read.
+/// Enter drills in: a feed scopes the Objects view to it, an object opens to read.
 /// Step back one level. Returns false when there was nowhere to go.
 ///
 /// The levels, outermost last: a filter or a search narrowing the list, then a
-/// feed's items, then the feed list itself. `q` at the outermost level quits,
+/// feed's objects, then the feed list itself. `q` at the outermost level quits,
 /// which is what makes walking in and out of a feed feel like mutt rather than
 /// like a set of tabs that happen to be linked.
 async fn back_out(app: &mut App) -> bool {
@@ -192,13 +192,13 @@ async fn back_out(app: &mut App) -> bool {
         return true;
     }
 
-    if app.view == View::Items
-        && (app.scoped_feed.is_some() || app.items_showing != super::app::ItemsSource::Recent)
+    if app.view == View::Objects
+        && (app.scoped_feed.is_some() || app.objects_showing != super::app::ObjectsSource::Recent)
     {
-        // The scope and the search go together: both are "what the Items view
+        // The scope and the search go together: both are "what the Objects view
         // is currently narrowed to".
         app.scoped_feed = None;
-        app.items_showing = super::app::ItemsSource::Recent;
+        app.objects_showing = super::app::ObjectsSource::Recent;
         app.view = View::Feeds;
         app.select_default();
         app.refresh().await;
@@ -223,40 +223,40 @@ async fn enter(app: &mut App) {
                 // Fetch FIRST, switch after.
                 //
                 // The scope, the view and the cursor were committed before the
-                // request, and only the items were left alone when it failed —
+                // request, and only the objects were left alone when it failed —
                 // so a timeout drilled into the feed and showed the previous
                 // list under the new feed's title: two hundred articles
                 // belonging to other feeds, headed `example.com/feed — 200
-                // items`, until the thirty-second resync. Drilling in either
+                // objects`, until the thirty-second resync. Drilling in either
                 // happens or it does not.
-                let query = ItemQuery {
+                let query = ObjectQuery {
                     feed: Some(feed.id.clone()),
                     limit: 200,
                     ..Default::default()
                 };
-                match app.client.items(&query).await {
-                    Ok(items) => {
+                match app.client.objects(&query).await {
+                    Ok(objects) => {
                         app.scoped_feed = Some(feed.id);
-                        app.items_showing = super::app::ItemsSource::Recent;
-                        app.view = View::Items;
+                        app.objects_showing = super::app::ObjectsSource::Recent;
+                        app.view = View::Objects;
                         app.selected = 0;
-                        app.items = items;
+                        app.objects = objects;
                     }
-                    Err(e) => app.set_status(format!("could not load items: {e}")),
+                    Err(e) => app.set_status(format!("could not load objects: {e}")),
                 }
             }
         }
-        View::Items => {
+        View::Objects => {
             // Pin the id now, so the reader survives the list being reloaded
             // under it.
-            let Some(id) = app.selected_item().and_then(|i| i.id.clone()) else {
+            let Some(id) = app.selected_object().and_then(|i| i.id.clone()) else {
                 return;
             };
             app.mode = Mode::Reading {
-                item: id.as_str().to_string(),
+                object: id.as_str().to_string(),
                 scroll: 0,
             };
-            // Opening an item marks it read, as any reader would.
+            // Opening an object marks it read, as any reader would.
             mark_read(app, true).await;
         }
         _ => {}
@@ -269,14 +269,14 @@ async fn enter(app: &mut App) {
 /// next and previous article without leaving the pager — which is the thing
 /// that makes reading a feed feel like reading a mailbox rather than like
 /// opening and closing a series of dialogs.
-async fn reading(app: &mut App, key: KeyEvent, item: String, scroll: u16) -> Result<bool> {
+async fn reading(app: &mut App, key: KeyEvent, object: String, scroll: u16) -> Result<bool> {
     /// A page is most of the screen, not all of it: mutt keeps a couple of
     /// lines of overlap so a sentence is never split across a keypress.
     const PAGE: u16 = 20;
 
     let set_scroll = |app: &mut App, to: u16| {
         app.mode = Mode::Reading {
-            item: item.clone(),
+            object: object.clone(),
             scroll: to,
         };
     };
@@ -310,8 +310,8 @@ async fn reading(app: &mut App, key: KeyEvent, item: String, scroll: u16) -> Res
 /// either end simply stops rather than wrapping, because wrapping in a reader
 /// means re-reading what you just finished without noticing.
 async fn move_in_pager(app: &mut App, delta: isize) {
-    let items = app.visible_items();
-    let count = items.len();
+    let objects = app.visible_objects();
+    let count = objects.len();
     if count == 0 {
         return;
     }
@@ -338,10 +338,10 @@ async fn move_in_pager(app: &mut App, delta: isize) {
     // There is no next article, because there is no current one. Leaving is the
     // only honest answer, and it marks nothing.
     let Some(current) = app
-        .focused_item()
-        .and_then(|item| item.id.clone())
+        .focused_object()
+        .and_then(|object| object.id.clone())
         .and_then(|id| {
-            items
+            objects
                 .iter()
                 .position(|i| i.id.as_ref().is_some_and(|k| k == &id))
         })
@@ -355,7 +355,7 @@ async fn move_in_pager(app: &mut App, delta: isize) {
     if next < 0 || next as usize >= count {
         return;
     }
-    let Some(id) = items[next as usize].id.clone() else {
+    let Some(id) = objects[next as usize].id.clone() else {
         return;
     };
 
@@ -363,16 +363,16 @@ async fn move_in_pager(app: &mut App, delta: isize) {
     // article you were last looking at.
     app.selected = next as usize;
     app.mode = Mode::Reading {
-        item: id.as_str().to_string(),
+        object: id.as_str().to_string(),
         scroll: 0,
     };
     mark_read(app, true).await;
 }
 
-/// Open the topic picker for the item under the cursor.
+/// Open the topic picker for the object under the cursor.
 ///
 /// The cursor is reused for the topic list while it is open, so it starts at
-/// the top rather than wherever the item list happened to be.
+/// the top rather than wherever the object list happened to be.
 /// Open the tag picker for the article in hand.
 ///
 /// "In hand" is the pinned one when the pager is open and the selected row
@@ -385,9 +385,9 @@ fn open_tagger(app: &mut App) {
         _ => None,
     };
     let focused = if reading.is_some() {
-        app.focused_item()
+        app.focused_object()
     } else {
-        app.selected_item()
+        app.selected_object()
     };
     let Some(id) = focused.and_then(|i| i.id.clone()) else {
         return;
@@ -397,7 +397,7 @@ fn open_tagger(app: &mut App) {
         return;
     }
     app.mode = Mode::Tagging {
-        item: id.as_str().to_string(),
+        object: id.as_str().to_string(),
         cursor: 0,
         reading,
     };
@@ -425,7 +425,7 @@ async fn confirming(app: &mut App, key: KeyEvent, confirm: Confirm) -> Result<bo
             Ok(()) => {
                 app.topics.retain(|t| t.name != name);
                 app.clamp_selection();
-                // The tag comes off every item, so anything showing them is
+                // The tag comes off every object, so anything showing them is
                 // now stale.
                 app.refresh().await;
                 app.set_status(format!("removed topic `{name}`"));
@@ -492,15 +492,15 @@ async fn prompting(app: &mut App, key: KeyEvent, mut prompt: Prompt) -> Result<b
     Ok(false)
 }
 
-/// Choosing this item's topics.
+/// Choosing this object's topics.
 ///
 /// The cursor moves over the whole topic list and Space toggles each on or off
-/// for the pinned item, so what an item carries is visible while you change it
+/// for the pinned object, so what an object carries is visible while you change it
 /// rather than something you have to remember having typed.
 async fn tagging(
     app: &mut App,
     key: KeyEvent,
-    item: String,
+    object: String,
     cursor: usize,
     reading: Option<u16>,
 ) -> Result<bool> {
@@ -508,7 +508,7 @@ async fn tagging(
     // lives in the mode — see `Mode::Tagging`.
     let stay = |app: &mut App, cursor: usize| {
         app.mode = Mode::Tagging {
-            item: item.clone(),
+            object: object.clone(),
             cursor,
             reading,
         };
@@ -519,7 +519,7 @@ async fn tagging(
             // Back to the article when the tagger was opened from it.
             app.mode = match reading {
                 Some(scroll) => Mode::Reading {
-                    item: item.clone(),
+                    object: object.clone(),
                     scroll,
                 },
                 None => Mode::Normal,
@@ -539,27 +539,27 @@ async fn tagging(
                 return Ok(false);
             };
             let carried = app
-                .items
+                .objects
                 .iter()
-                .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == item))
+                .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == object))
                 .is_some_and(|i| i.topics.contains(&topic.id));
 
             let result = if carried {
-                app.client.untag_item(&item, &topic.name).await
+                app.client.untag_object(&object, &topic.name).await
             } else {
-                app.client.tag_item(&item, &topic.name).await
+                app.client.tag_object(&object, &topic.name).await
             };
 
             match result {
-                // Re-read the item so the overlay shows what is actually stored
+                // Re-read the object so the overlay shows what is actually stored
                 // rather than what we assume we just wrote.
-                Ok(()) => match app.client.item(&item).await {
+                Ok(()) => match app.client.object(&object).await {
                     Ok(fresh) => {
-                        if let Some(slot) = app.items.iter_mut().find(|i| i.id == fresh.id) {
+                        if let Some(slot) = app.objects.iter_mut().find(|i| i.id == fresh.id) {
                             *slot = fresh;
                         }
                     }
-                    Err(e) => app.set_status(format!("could not re-read the item: {e}")),
+                    Err(e) => app.set_status(format!("could not re-read the object: {e}")),
                 },
                 Err(e) => app.set_status(format!("could not change `{}`: {e}", topic.name)),
             }
@@ -613,14 +613,14 @@ async fn run_search(app: &mut App) {
 
     match app.client.search(&query, None, 200).await {
         Ok(hits) => {
-            app.items = hits.into_iter().map(|h| h.item).collect();
-            app.items_showing = super::app::ItemsSource::Search(query.clone());
-            app.view = View::Items;
+            app.objects = hits.into_iter().map(|h| h.object).collect();
+            app.objects_showing = super::app::ObjectsSource::Search(query.clone());
+            app.view = View::Objects;
             app.selected = 0;
             // The results are the server's answer, so the local filter would
             // only narrow them a second time and confuse the count.
             app.filter.clear();
-            app.set_status(format!("{} result(s) for `{query}`", app.items.len()));
+            app.set_status(format!("{} result(s) for `{query}`", app.objects.len()));
         }
         Err(e) => app.set_status(format!("search failed: {e}")),
     }
@@ -692,62 +692,62 @@ async fn toggle_read(app: &mut App) {
 /// What `m` would set the read flag to, or `None` when there is nothing to act
 /// on.
 ///
-/// Split out so it can be tested, and taken from `focused_item` — the same
+/// Split out so it can be tested, and taken from `focused_object` — the same
 /// article `mark_read` writes to. Reading the current flag from the cursor
 /// while writing through the pinned article made half of one action pinned and
 /// half of it not: with the reader open on a story the cursor had drifted off,
 /// `m` read another story's flag and applied it to the one on screen, which is
 /// a no-op when they happen to agree and backwards when they do not.
 fn toggle_read_to(app: &App) -> Option<bool> {
-    app.focused_item().map(|item| !item.read)
+    app.focused_object().map(|object| !object.read)
 }
 
 async fn mark_read(app: &mut App, read: bool) {
-    let Some(item) = app.focused_item() else {
+    let Some(object) = app.focused_object() else {
         return;
     };
-    let Some(id) = item.id.as_ref() else { return };
+    let Some(id) = object.id.as_ref() else { return };
 
     if let Ok(updated) = app
         .client
-        .set_item_flags(id.as_str(), Some(read), None)
+        .set_object_flags(id.as_str(), Some(read), None)
         .await
     {
-        if let Some(existing) = app.items.iter_mut().find(|i| i.id == updated.id) {
+        if let Some(existing) = app.objects.iter_mut().find(|i| i.id == updated.id) {
             *existing = updated;
         }
     }
 }
 
 async fn toggle_star(app: &mut App) {
-    let Some(item) = app.focused_item() else {
+    let Some(object) = app.focused_object() else {
         return;
     };
-    let Some(id) = item.id.as_ref() else { return };
+    let Some(id) = object.id.as_ref() else { return };
 
     match app
         .client
-        .set_item_flags(id.as_str(), None, Some(!item.starred))
+        .set_object_flags(id.as_str(), None, Some(!object.starred))
         .await
     {
         Ok(updated) => {
             let starred = updated.starred;
-            if let Some(existing) = app.items.iter_mut().find(|i| i.id == updated.id) {
+            if let Some(existing) = app.objects.iter_mut().find(|i| i.id == updated.id) {
                 *existing = updated;
             }
             app.set_status(if starred { "starred" } else { "unstarred" });
         }
-        Err(e) => app.set_status(format!("could not update the item: {e}")),
+        Err(e) => app.set_status(format!("could not update the object: {e}")),
     }
 }
 
-/// Open the selected item in the user's browser.
+/// Open the selected object in the user's browser.
 fn open_selected(app: &mut App) {
-    let Some(item) = app.focused_item() else {
+    let Some(object) = app.focused_object() else {
         return;
     };
-    if item.url.is_empty() {
-        app.set_status("this item has no URL");
+    if object.url().is_empty() {
+        app.set_status("this object has no URL");
         return;
     }
 
@@ -756,7 +756,7 @@ fn open_selected(app: &mut App) {
     // Detached, with its output silenced: a browser writing to stdout would
     // corrupt the alternate screen.
     match std::process::Command::new(&browser)
-        .arg(&item.url)
+        .arg(object.url())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()

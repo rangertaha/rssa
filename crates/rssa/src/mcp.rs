@@ -40,7 +40,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
-use rssa_client::{Client, ClientError, CreateFeed, ItemQuery, UpdateFeed};
+use rssa_client::{Client, ClientError, CreateFeed, ObjectQuery, UpdateFeed};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -230,14 +230,17 @@ pub struct SetDomainEnabledArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListItems {
-    /// Only items from this feed (URL or id).
+pub struct ListObjects {
+    /// Only objects of this entity type, e.g. `article` or `person`. Omit for
+    /// every kind. `list_types` reports what is declared.
+    pub kind: Option<String>,
+    /// Only objects from this feed (URL or id).
     pub feed: Option<String>,
-    /// Only items tagged with this topic (name, slug or id).
+    /// Only objects tagged with this topic (name, slug or id).
     pub topic: Option<String>,
-    /// Only unread items.
+    /// Only unread objects.
     pub unread: Option<bool>,
-    /// Only starred items.
+    /// Only starred objects.
     pub starred: Option<bool>,
     /// How many to return. Defaults to the server's page size.
     pub limit: Option<usize>,
@@ -246,15 +249,15 @@ pub struct ListItems {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ItemRef {
-    /// The item's id, as `list_items` and `search` report it.
-    pub item: String,
+pub struct ObjectRef {
+    /// The object's id, as `list_objects` and `search` report it.
+    pub object: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct SetItemFlags {
-    /// The item's id.
-    pub item: String,
+pub struct SetObjectFlags {
+    /// The object's id.
+    pub object: String,
     /// Mark read or unread. Omit to leave it alone.
     pub read: Option<bool>,
     /// Star or unstar. Omit to leave it alone.
@@ -289,14 +292,14 @@ pub struct CreateTopicArgs {
 pub struct RenameTopicArgs {
     /// The topic to rename, by name, slug or id.
     pub from: String,
-    /// Its new display name. Items keep their tag.
+    /// Its new display name. Objects keep their tag.
     pub to: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct TagArgs {
-    /// The item's id.
-    pub item: String,
+    /// The object's id.
+    pub object: String,
     /// The topic's name, slug or id. It must already exist.
     pub topic: String,
 }
@@ -352,15 +355,17 @@ impl Rssa {
         ok(self.client.domains().await.map_err(failed)?)
     }
 
-    /// List stored items, newest first, narrowed by feed, topic or flag.
-    #[tool(annotations(read_only_hint = true, title = "List items"))]
-    async fn list_items(
+    /// List stored objects, newest first, narrowed by type, feed, topic or
+    /// flag.
+    #[tool(annotations(read_only_hint = true, title = "List objects"))]
+    async fn list_objects(
         &self,
-        Parameters(args): Parameters<ListItems>,
+        Parameters(args): Parameters<ListObjects>,
     ) -> Result<CallToolResult, ErrorData> {
-        let items = self
+        let objects = self
             .client
-            .items(&ItemQuery {
+            .objects(&ObjectQuery {
+                kind: args.kind,
                 feed: args.feed,
                 topic: args.topic,
                 unread: args.unread.unwrap_or(false),
@@ -370,20 +375,21 @@ impl Rssa {
             })
             .await
             .map_err(failed)?;
-        ok(items)
+        ok(objects)
     }
 
-    /// One item in full, with its body, topics and provenance.
-    #[tool(annotations(read_only_hint = true, title = "Get an item"))]
-    async fn get_item(
+    /// One object in full, with its properties, topics and provenance.
+    #[tool(annotations(read_only_hint = true, title = "Get an object"))]
+    async fn get_object(
         &self,
-        Parameters(args): Parameters<ItemRef>,
+        Parameters(args): Parameters<ObjectRef>,
     ) -> Result<CallToolResult, ErrorData> {
-        ok(self.client.item(&args.item).await.map_err(failed)?)
+        ok(self.client.object(&args.object).await.map_err(failed)?)
     }
 
-    /// Full-text search across stored items, ranked, optionally within a topic.
-    #[tool(annotations(read_only_hint = true, title = "Search items"))]
+    /// Full-text search across stored objects, ranked, optionally within a
+    /// topic.
+    #[tool(annotations(read_only_hint = true, title = "Search objects"))]
     async fn search(
         &self,
         Parameters(args): Parameters<SearchArgs>,
@@ -525,7 +531,7 @@ impl Rssa {
         ok(self.client.fetch_feed(&args.feed).await.map_err(failed)?)
     }
 
-    /// Stop tracking a feed. Its stored items are deleted with it.
+    /// Stop tracking a feed. Its stored objects are deleted with it.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -576,7 +582,7 @@ impl Rssa {
         ok(domain)
     }
 
-    /// Remove a site, every feed beneath it and all of their items.
+    /// Remove a site, every feed beneath it and all of their objects.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -593,59 +599,59 @@ impl Rssa {
         ok(serde_json::json!({ "removed": args.domain }))
     }
 
-    /// Mark an item read or unread, starred or not. The two are independent.
+    /// Mark an object read or unread, starred or not. The two are independent.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = false,
         idempotent_hint = true,
-        title = "Flag an item"
+        title = "Flag an object"
     ))]
-    async fn set_item_flags(
+    async fn set_object_flags(
         &self,
-        Parameters(args): Parameters<SetItemFlags>,
+        Parameters(args): Parameters<SetObjectFlags>,
     ) -> Result<CallToolResult, ErrorData> {
-        let item = self
+        let object = self
             .client
-            .set_item_flags(&args.item, args.read, args.starred)
+            .set_object_flags(&args.object, args.read, args.starred)
             .await
             .map_err(failed)?;
-        ok(item)
+        ok(object)
     }
 
-    /// Put a topic on an item.
+    /// Put a topic on an object.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = false,
         idempotent_hint = true,
-        title = "Tag an item"
+        title = "Tag an object"
     ))]
-    async fn tag_item(
+    async fn tag_object(
         &self,
         Parameters(args): Parameters<TagArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.client
-            .tag_item(&args.item, &args.topic)
+            .tag_object(&args.object, &args.topic)
             .await
             .map_err(failed)?;
-        ok(serde_json::json!({ "item": args.item, "topic": args.topic, "tagged": true }))
+        ok(serde_json::json!({ "object": args.object, "topic": args.topic, "tagged": true }))
     }
 
-    /// Take a topic off an item.
+    /// Take a topic off an object.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = false,
         idempotent_hint = true,
-        title = "Untag an item"
+        title = "Untag an object"
     ))]
-    async fn untag_item(
+    async fn untag_object(
         &self,
         Parameters(args): Parameters<TagArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         self.client
-            .untag_item(&args.item, &args.topic)
+            .untag_object(&args.object, &args.topic)
             .await
             .map_err(failed)?;
-        ok(serde_json::json!({ "item": args.item, "topic": args.topic, "tagged": false }))
+        ok(serde_json::json!({ "object": args.object, "topic": args.topic, "tagged": false }))
     }
 
     /// Add a topic to the vocabulary. Nothing derives topics; they are applied
@@ -686,7 +692,7 @@ impl Rssa {
         ok(topic)
     }
 
-    /// Rename a topic. The items tagged with it keep their tag.
+    /// Rename a topic. The objects tagged with it keep their tag.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = false,
@@ -704,7 +710,7 @@ impl Rssa {
         ok(topic)
     }
 
-    /// Delete a topic and take it off every item carrying it.
+    /// Delete a topic and take it off every object carrying it.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -729,12 +735,13 @@ impl ServerHandler for Rssa {
             .with_server_info(Implementation::new("rssa", env!("CARGO_PKG_VERSION")))
             .with_instructions(
                 "rssa is a global news service. Feeds are fetched on a schedule and \
-                 their items stored; `search` and `list_items` are how you read \
-                 them, `list_feeds` and `create_feed` how you manage what is \
-                 tracked. Topics are tags applied by hand — nothing derives \
-                 them, so `create_topic` and `tag_item` are how an item gets \
-                 one. Items and feeds are addressable by id, and feeds by URL \
-                 as well.",
+                 what they yield is stored as typed OBJECTS — an `article` by \
+                 default, and whatever else the entity catalog declares. \
+                 `search` and `list_objects` are how you read them, `list_feeds` \
+                 and `create_feed` how you manage what is tracked. Topics are \
+                 tags applied by hand — nothing derives them, so `create_topic` \
+                 and `tag_object` are how an object gets one. Objects and feeds \
+                 are addressable by id, and feeds by URL as well.",
             )
     }
 }

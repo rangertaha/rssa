@@ -63,12 +63,12 @@ Reading, all available under `--read-only`:
 
 | Tool | What it does |
 |---|---|
-| `list_feeds` | The tracked feeds, with schedules, health and item counts. Narrow by `domain`, `status`, `filter` |
+| `list_feeds` | The tracked feeds, with schedules, health and object counts. Narrow by `domain`, `status`, `filter` |
 | `get_feed` | One feed in full, including its extraction rules and last error |
 | `feed_runs` | Recent fetches of a feed: when, how long, what came back, what failed |
 | `list_domains` | The sites feeds have been found on |
-| `list_items` | Stored items, newest first, by `feed`, `topic`, `unread`, `starred`, with `limit`/`offset` |
-| `get_item` | One item in full, with its body, topics and provenance |
+| `list_objects` | Stored objects, newest first, by `kind`, `feed`, `topic`, `unread`, `starred`, with `limit`/`offset` |
+| `get_object` | One object in full, with every property, its topics and its provenance |
 | `search` | Ranked full-text search, optionally within a topic |
 | `list_topics` | The topic vocabulary: names, slugs, descriptions |
 | `list_plugins` | The downloader, stage and exporter plugins this build has |
@@ -84,18 +84,18 @@ Writing:
 | `fetch_feed` | Fetch now, ignoring the schedule and any backoff |
 | `scan_domain` | Discover the feeds a site advertises and track them |
 | `set_domain_enabled` | Switch a whole site, and every feed beneath it |
-| `set_item_flags` | Mark an item read/unread and starred/unstarred; the two are independent |
-| `tag_item`, `untag_item` | Put a topic on an item, or take it off |
-| `create_topic`, `describe_topic`, `rename_topic` | Manage the vocabulary. A rename keeps every item's tag |
+| `set_object_flags` | Mark an object read/unread and starred/unstarred; the two are independent |
+| `tag_object`, `untag_object` | Put a topic on an object, or take it off |
+| `create_topic`, `describe_topic`, `rename_topic` | Manage the vocabulary. A rename keeps every object's tag |
 
 Destructive — these delete data, and are annotated `destructiveHint` so a client
 can ask before running them:
 
 | Tool | What it does |
 |---|---|
-| `remove_feed` | Stop tracking a feed **and delete its stored items** |
-| `remove_domain` | Remove a site, every feed beneath it and all their items |
-| `remove_topic` | Delete a topic and take it off every item carrying it |
+| `remove_feed` | Stop tracking a feed **and delete its stored objects** |
+| `remove_domain` | Remove a site, every feed beneath it and all their objects |
+| `remove_topic` | Delete a topic and take it off every object carrying it |
 
 ## Errors
 

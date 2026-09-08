@@ -6,7 +6,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rssa_client::{Feed, PluginInfo, SearchHit};
-use rssa_core::model::{display_status, Domain, ExtractRule, Item, Run, Topic, UriStatus};
+use rssa_core::model::{display_status, Domain, ExtractRule, Object, Run, Topic, UriStatus};
 use std::io::Write;
 
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
@@ -155,7 +155,7 @@ pub fn print_feeds_filtered(feeds: &[Feed], filtered: bool) {
                 join(&f.schedules),
                 ago(f.last_run),
                 until(f.next_run),
-                f.item_count.to_string(),
+                f.object_count.to_string(),
                 status_label(display_status(f.enabled, f.status)).to_string(),
             ]
         })
@@ -221,12 +221,16 @@ pub fn print_topics(topics: &[Topic]) {
             [
                 t.name.clone(),
                 t.slug.clone(),
+                t.usage.to_string(),
                 t.description.clone().unwrap_or_default(),
             ]
         })
         .collect();
 
-    table(&["NAME", "SLUG", "DESCRIPTION"], &rows);
+    // USED is what makes the vocabulary reviewable: a topic nobody has applied
+    // is a topic to rename or delete, and there is no other way to tell one
+    // from a topic in daily use.
+    table(&["NAME", "SLUG", "USED", "DESCRIPTION"], &rows);
 }
 
 /// A feed's extraction rules, as the three columns they are written in.
@@ -283,9 +287,9 @@ pub fn print_search(hits: &[SearchHit]) {
         .map(|h| {
             [
                 format!("{:.2}", h.score),
-                ago(h.item.published_at.or(Some(h.item.fetched_at))),
-                truncate(&h.item.title, 70),
-                h.item.url.clone(),
+                ago(h.object.published_at().or(Some(h.object.fetched_at))),
+                truncate(h.object.title(), 70),
+                h.object.url().to_string(),
             ]
         })
         .collect();
@@ -293,7 +297,7 @@ pub fn print_search(hits: &[SearchHit]) {
     table(&["SCORE", "WHEN", "TITLE", "URL"], &rows);
 }
 
-/// Items as a table: when, headline, link.
+/// Objects as a table: when, headline, link.
 ///
 /// The date column is the published time and falls back to the fetched one,
 /// because a feed that omits `pubDate` would otherwise leave a column of dashes
@@ -308,7 +312,7 @@ pub fn print_search(hits: &[SearchHit]) {
 ///
 /// It lives here, taking the flag rather than reading it off the data, because
 /// this is the second printer to get it wrong: `feed list` was fixed and
-/// `item list` still said "No items. Track a feed…" for
+/// `object list` still said "No objects. Track a feed…" for
 /// `--feed … --unread`. Every list printer routes its empty case through this.
 pub fn print_empty(filtered: bool, nothing_at_all: &str) {
     println!("{}", empty_message(filtered, nothing_at_all));
@@ -324,22 +328,22 @@ pub fn empty_message(filtered: bool, nothing_at_all: &str) -> &str {
 }
 
 /// `filtered` is whether the caller narrowed the list — see [`print_empty`].
-pub fn print_items(items: &[Item], filtered: bool) {
-    if items.is_empty() {
+pub fn print_objects(objects: &[Object], filtered: bool) {
+    if objects.is_empty() {
         print_empty(
             filtered,
-            "No items. Track a feed with `rssa feed create <url>`.",
+            "No objects. Track a feed with `rssa feed create <url>`.",
         );
         return;
     }
 
-    let rows: Vec<[String; _]> = items
+    let rows: Vec<[String; _]> = objects
         .iter()
-        .map(|i| {
+        .map(|o| {
             [
-                ago(i.published_at.or(Some(i.fetched_at))),
-                truncate(&i.title, 70),
-                i.url.clone(),
+                ago(o.published_at().or(Some(o.fetched_at))),
+                truncate(o.title(), 70),
+                o.url().to_string(),
             ]
         })
         .collect();
@@ -347,30 +351,59 @@ pub fn print_items(items: &[Item], filtered: bool) {
     table(&["WHEN", "TITLE", "URL"], &rows);
 }
 
-/// One item in full.
+/// One object in full.
 ///
 /// Not a table: this is the verb a reader reaches for to actually *read* the
 /// piece, so the body gets the whole width and the metadata sits above it in
 /// the order it is usually wanted.
-pub fn print_item(item: &Item) {
-    println!("{}", item.title);
-    println!("{}", item.url);
+///
+/// The named properties come first because they are what a reader of an article
+/// expects; **every other declared property is then printed too**, because a
+/// type is declared at runtime and a printer that only knows the article's
+/// eight would show a `person` as a name and nothing else.
+pub fn print_object(object: &Object) {
+    println!("{}", object.title());
+    if !object.url().is_empty() {
+        println!("{}", object.url());
+    }
     println!();
 
-    let mut facts: Vec<(&str, String)> = Vec::new();
-    if let Some(author) = &item.author {
-        facts.push(("author", author.clone()));
+    let mut facts: Vec<(String, String)> = Vec::new();
+    facts.push(("kind".into(), object.kind.clone()));
+    if let Some(author) = object.author() {
+        facts.push(("author".into(), author.to_string()));
     }
     facts.push((
-        "published",
-        match item.published_at {
+        "published".into(),
+        match object.published_at() {
             Some(at) => format!("{at} ({} ago)", ago(Some(at))),
-            None => format!("unknown, fetched {} ago", ago(Some(item.fetched_at))),
+            None => format!("unknown, fetched {} ago", ago(Some(object.fetched_at))),
         },
     ));
-    facts.push(("provenance", join(&item.provenance)));
-    if let Some(lang) = &item.lang {
-        facts.push(("lang", lang.clone()));
+    facts.push(("provenance".into(), join(&object.provenance)));
+    if let Some(lang) = object.lang() {
+        facts.push(("lang".into(), lang.to_string()));
+    }
+
+    // Whatever else the type declared. `title`, `summary` and `content` are
+    // shown elsewhere on this screen and would only repeat themselves here.
+    const SHOWN: &[&str] = &[
+        "title",
+        "full_name",
+        "name",
+        "url",
+        "homepage",
+        "author",
+        "published_at",
+        "lang",
+        "summary",
+        "content",
+    ];
+    for (name, value) in &object.properties {
+        if SHOWN.contains(&name.as_str()) {
+            continue;
+        }
+        facts.push((name.clone(), property(value)));
     }
 
     let width = facts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
@@ -380,9 +413,21 @@ pub fn print_item(item: &Item) {
 
     // The extract stage fills `content`; without it a feed's own summary is all
     // there is. Showing whichever exists beats an empty screen.
-    if let Some(body) = item.content.as_deref().or(item.summary.as_deref()) {
+    if let Some(body) = object.content().or_else(|| object.summary()) {
         println!();
         println!("{body}");
+    }
+}
+
+/// A property value on one line.
+fn property(value: &rssa_core::entity::PropertyValue) -> String {
+    use rssa_core::entity::PropertyValue as V;
+    match value {
+        V::Text(s) => s.clone(),
+        V::Int(n) => n.to_string(),
+        V::Float(f) => f.to_string(),
+        V::Bool(b) => b.to_string(),
+        V::List(items) => items.iter().map(property).collect::<Vec<_>>().join(", "),
     }
 }
 
@@ -397,7 +442,7 @@ fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<[String; 4]> {
         .iter()
         .map(|d| {
             let owned: Vec<&Feed> = feeds.iter().filter(|f| f.domain == d.id.as_str()).collect();
-            let items: u64 = owned.iter().map(|f| f.item_count).sum();
+            let items: u64 = owned.iter().map(|f| f.object_count).sum();
             let failing = owned.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [
@@ -439,8 +484,8 @@ pub fn print_runs(runs: &[Run]) {
                 ago(Some(r.started_at)),
                 format!("{:?}", r.status).to_lowercase(),
                 format!("{:?}", r.trigger).to_lowercase(),
-                r.items_found.to_string(),
-                r.items_new.to_string(),
+                r.objects_found.to_string(),
+                r.objects_new.to_string(),
                 r.error.clone().unwrap_or_default(),
             ]
         })

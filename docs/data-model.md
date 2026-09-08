@@ -15,8 +15,10 @@ distinction in the whole model:
 | **Infrastructure** | `domain`, `uri`, `run`, `topic` | What rssa crawls, and how it went |
 | **The graph** | `entity_type`, `property`, `relation_type`, `object`, `link`, `tagged`, `located_in` | What it found |
 
-Only the second half is typed by the catalog. `item` is still present and is
-being replaced by `object`; see [Next](#next).
+Only the second half is typed by the catalog, and it is the only half that
+holds what a crawl found. There is no `item` table: an article is an `object` of
+kind `article`, its properties are whatever the catalog says an article has, and
+its topics are `tagged` edges.
 
 > **A trap this schema has fallen into three times.** A `SCHEMAFULL` table
 > *silently discards* a field it was never told about, so a Rust struct can gain
@@ -61,9 +63,10 @@ became a feed that failed on every run for ever. The interesting fields:
   value, with nested `rules[]` asked of what the parent matched. Applied by the
   [`fields` stage](pipeline.md); edited with `rssa feed rules`.
 
-**`item`** — a story. `fingerprint` is unique; see below.
-
-**`topic`** — a tag: a name, a slug and a description. Nothing derives one; items carry topics because someone put them there.
+**`topic`** — a tag: a name, a slug and a description. Nothing derives one;
+objects carry topics because someone put them there. The count of objects
+carrying a topic is computed from the `tagged` edges on every read rather than
+kept as a column, so it cannot drift and no writer has to remember it.
 
 **`run`** — one fetch, with its outcome and counts. What `rssa feed runs` shows.
 `run_started` on `started_at` is what retention's sweep uses; without it every
@@ -121,13 +124,13 @@ capital and covers a continent.
 
 ## Filters are written, not guarded
 
-A query names only the conditions the caller gave. `Items::list` and
-`Items::search` used to be one fixed statement with `($param = NONE OR …)`
+A query names only the conditions the caller gave. `Objects::list` and
+`Objects::search` used to be one fixed statement with `($param = NONE OR …)`
 guards, which reads beautifully and cannot use an index: SurrealDB considers
 indexes only when every conjunct is ANDed, and each of those guards is an OR.
-So `?feed=<id>&limit=50` — the TUI's item view, on a timer — read every row in
-`item`, bodies and all, sorted the lot in memory and returned fifty, with
-`item_source_pub` sitting unused; and `rssa search` never let the FULLTEXT
+So `?feed=<id>&limit=50` — the TUI's object view, on a timer — read every row in
+the table, bodies and all, sorted the lot in memory and returned fifty, with
+`object_uri_pub` sitting unused; and `rssa search` never let the FULLTEXT
 indexes drive the scan, using them only to test each row it had already read.
 
 If you add a filter, add its clause to the `WHERE` the same way, and check that
@@ -136,15 +139,15 @@ the index you expect to serve it exists below.
 ## The two indexes that carry the weight
 
 ```sql
-DEFINE INDEX source_url    ON source FIELDS url         UNIQUE;
-DEFINE INDEX item_fingerprint ON item FIELDS fingerprint UNIQUE;
+DEFINE INDEX uri_url    ON uri    FIELDS url UNIQUE;
+DEFINE INDEX object_key ON object FIELDS key UNIQUE;
 ```
 
-`source_url` is why every `rssa feed` verb can address a feed by its URL rather
+`uri_url` is why every `rssa feed` verb can address a feed by its URL rather
 than by an id nobody wants to type, and why tracking the same feed twice is
 refused rather than silently duplicated.
 
-`item_fingerprint` makes deduplication a **database guarantee** rather than a hope. The
+`object_key` makes deduplication a **database guarantee** rather than a hope. The
 `dedupe` stage is an optimisation on top of it: it avoids doing work that would
 be thrown away, but correctness does not depend on it. Two concurrent runs of
 one URI race, and only the database can settle that.
@@ -153,12 +156,19 @@ one URI race, and only the database can settle that.
 
 ```sql
 DEFINE ANALYZER rssa_en TOKENIZERS class FILTERS lowercase, snowball(english);
-DEFINE INDEX item_search_title   ON item FIELDS title   FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
-DEFINE INDEX item_search_summary ON item FIELDS summary FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
+DEFINE INDEX object_search_title   ON object FIELDS title   FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
+DEFINE INDEX object_search_summary ON object FIELDS summary FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
 ```
 
 A full-text index covers exactly one column in SurrealDB 3, so title and summary
 get one each and `rssa search` sums their BM25 scores.
+
+They are on the **spine**, which is what makes the column bindings pay: a
+property in the flexible bag is stored and readable but invisible to search, so
+an object found by a word in its title is an object whose binding really did
+reach the indexed column. That is the one thing a round-trip test cannot show,
+and it is what
+[`objects.rs`](../crates/rssa-store/tests/objects.rs) asserts.
 
 Article bodies are deliberately **not** indexed. Whole-body indexing multiplies
 the index size for a modest gain in recall, and title plus summary answers the
@@ -166,7 +176,7 @@ query people actually type.
 
 ## Loosely typed columns
 
-`source.config`, `item.media` and `item.extra` are
+`uri.config`, `object.properties` and `object.extra` are
 `FLEXIBLE` objects. Their shape belongs to a plugin, not to the schema, which is
 what lets a third-party downloader store whatever it needs without a migration.
 
@@ -177,16 +187,16 @@ not deserialize into it, and doing it through JSON would be lossy anyway.
 Two rules keep a flexible column from costing more than the value that broke it:
 
 - **Whole integers wider than `i64` are stored as decimals, never floats.**
-  `item.media[].length` is a `u64` and comes from `<enclosure length="…">`
+  a media enclosure's `length` is a `u64` and comes from `<enclosure length="…">`
   verbatim, so a feed can hand over anything up to `u64::MAX`. A float would
   round it *and* stop it decoding back into the `u64` the model declares.
 - **A row that will not decode costs only itself.** Arrays are decoded element
   by element, and an unreadable element is dropped with a warning rather than
-  emptying the column — one odd enclosure must not take an item's other
+  emptying the column — one odd enclosure must not take an object's other
   enclosures with it. This is the same forward-compatibility bargain an unknown
   `status` string gets: degrade the field, keep the record, say so in the log.
 
 ## Next
 
-- [Pipeline](pipeline.md) — where fingerprints come from
+- [Pipeline](pipeline.md) — where object keys come from
 - [API](api.md) — how these tables are exposed
