@@ -386,10 +386,7 @@ fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<[String; 4]> {
         .map(|d| {
             let owned: Vec<&Feed> = feeds.iter().filter(|f| f.domain == d.id.as_str()).collect();
             let items: u64 = owned.iter().map(|f| f.item_count).sum();
-            let failing = owned
-                .iter()
-                .filter(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
-                .count();
+            let failing = owned.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [
                 d.host.clone(),

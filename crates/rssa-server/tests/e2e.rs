@@ -152,7 +152,7 @@ async fn a_failing_feed_is_marked_and_backed_off() {
         h.client
             .feed(&feed.id)
             .await
-            .is_ok_and(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
+            .is_ok_and(|f| f.status.is_unhealthy())
     })
     .await;
 

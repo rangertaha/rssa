@@ -73,6 +73,22 @@ pub enum SourceStatus {
     Disabled,
 }
 
+impl SourceStatus {
+    /// Whether this source is failing.
+    ///
+    /// "Unhealthy" means `Error` or `Backoff` — not `Disabled`, which is a
+    /// choice the user made and not a fault, and not `New`, which has not been
+    /// tried yet. Both exclusions are easy to get wrong from memory, and the
+    /// definition was written out at five call sites — the engine's health
+    /// count, the CLI summary, the TUI header, the desktop window and a test —
+    /// before it lived here. Count failing sources through this method rather
+    /// than matching the variants again, so the four displays cannot disagree
+    /// about how many feeds are broken.
+    pub fn is_unhealthy(self) -> bool {
+        matches!(self, Self::Error | Self::Backoff)
+    }
+}
+
 /// A URI that is fetched on a schedule — the `URI` nodes in the diagram.
 ///
 /// A source names *several* downloaders. The engine runs each of them against
@@ -490,5 +506,29 @@ mod fetchable_url_tests {
                 "and the refusal must say something"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod source_status_tests {
+    use super::SourceStatus;
+
+    /// The two exclusions are the whole point of the method: a disabled feed is
+    /// not broken, and one that has never run has not failed. Both were spelled
+    /// out by hand at five call sites, where either could have been dropped
+    /// without anything noticing.
+    #[test]
+    fn only_failing_sources_are_unhealthy() {
+        assert!(SourceStatus::Error.is_unhealthy());
+        assert!(SourceStatus::Backoff.is_unhealthy());
+        assert!(
+            !SourceStatus::Disabled.is_unhealthy(),
+            "disabled is a choice, not a fault"
+        );
+        assert!(
+            !SourceStatus::New.is_unhealthy(),
+            "never fetched is not the same as failed"
+        );
+        assert!(!SourceStatus::Ok.is_unhealthy());
     }
 }

@@ -484,10 +484,7 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
         .iter()
         .map(|(host, feeds)| {
             let items: u64 = feeds.iter().map(|f| f.item_count).sum();
-            let failing = feeds
-                .iter()
-                .filter(|f| matches!(f.status, SourceStatus::Error | SourceStatus::Backoff))
-                .count();
+            let failing = feeds.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [
                 Cell::from(host.clone()),

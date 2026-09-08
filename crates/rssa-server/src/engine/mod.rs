@@ -303,14 +303,10 @@ impl Engine {
 }
 
 fn error_rate(sources: &[rssa_core::model::Source]) -> f64 {
-    use rssa_core::model::SourceStatus;
     if sources.is_empty() {
         return 0.0;
     }
-    let bad = sources
-        .iter()
-        .filter(|s| matches!(s.status(), SourceStatus::Error | SourceStatus::Backoff))
-        .count();
+    let bad = sources.iter().filter(|s| s.status().is_unhealthy()).count();
     bad as f64 / sources.len() as f64
 }
 
