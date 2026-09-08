@@ -124,7 +124,7 @@ jobs:
             if [ -z "${{ matrix.linker }}" ]; then strip "dist/$name/rssa" || true; fi
           fi
 
-          cp README.md LICENSE-MIT LICENSE-APACHE "dist/$name/"
+          cp README.md LICENSE "dist/$name/"
           cp config/config.default.toml "dist/$name/"
 
           cd dist

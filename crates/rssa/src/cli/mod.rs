@@ -210,8 +210,21 @@ mod tests {
         )
         .expect("README.md should be readable");
 
+        // Only inside a fenced block. A README is prose as well as commands,
+        // and "rssa is free software: you can redistribute it…" is a sentence,
+        // not an invocation — reading every line that begins with the binary's
+        // name made the licence paragraph a parse failure.
         let mut out = Vec::new();
+        let mut in_fence = false;
         for line in readme.lines() {
+            if line.trim_start().starts_with("```") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if !in_fence {
+                continue;
+            }
+
             let line = line.trim();
             if !line.starts_with("rssa ") && line != "rssa" {
                 continue;

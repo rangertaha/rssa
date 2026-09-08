@@ -234,4 +234,25 @@ config/          the commented default config.toml
 
 ## License
 
-MIT OR Apache-2.0
+GNU General Public License, version 3 — see [LICENSE](LICENSE).
+
+rssa is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation,
+version 3.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY;
+without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR
+PURPOSE. See the GNU General Public License for more details.
+
+### A note on the embedded database
+
+rssa's default store is [SurrealDB](https://surrealdb.com), which is published
+under the **Business Source License 1.1** — not an open-source licence, with a
+change date of 2030-01-01 after which it becomes Apache-2.0. Its additional use
+grant permits any use except offering it as a database service.
+
+rssa's own source is GPL-3.0 and unaffected. A **binary** built from this
+repository links SurrealDB in, so anything you redistribute that way carries the
+BSL terms too, and BSL's use restriction is a condition GPL-3.0 §7 does not
+allow to be added to a GPL work. If you intend to redistribute binaries, that is
+worth taking advice on; building from source for your own use is not affected.
