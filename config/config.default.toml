@@ -237,13 +237,14 @@ enabled = false
 
 # The news sites a fresh install starts with.
 #
-# rssa ships knowing about several hundred news sites in over a hundred
-# countries, ingested from a published directory and verified feed by feed
-# before being checked in — a URL that 404s is worse than no URL, because it
-# looks like a tracked feed and fails on every poll for ever.
+# rssa ships knowing about 16,486 news sites in 134 countries, 1,661 of them
+# with a working feed. Every feed URL was fetched and parsed before it was
+# checked in — a URL that 404s is worse than no URL, because it looks like a
+# tracked feed and fails on every poll for ever. The rest are sites with no feed
+# yet, tagged `no-feed`: the queue `rssa domain scan` works through.
 #
-# EVERY SEEDED FEED ARRIVES DISABLED. Nine hundred feeds scheduled at first
-# launch would fire nine hundred requests before you had chosen anything.
+# EVERY SEEDED FEED ARRIVES DISABLED. Thousands scheduled at first launch would
+# fire thousands of requests before you had chosen anything.
 # Enable one with `rssa feed update <url> --enable`.
 #
 # It runs only into a database with no URIs at all, so it cannot fight a list

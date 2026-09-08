@@ -14,11 +14,23 @@
 //! importer to keep in step, and no code path that only runs on somebody's very
 //! first launch and is therefore never exercised.
 //!
-//! **Every URL in it was fetched and parsed before it was checked in.** A
+//! **Every feed URL in it was fetched and parsed before it was checked in.** A
 //! generated feed URL that 404s is worse than no URL: it looks like a tracked
 //! feed and fails on every poll for ever, charging the publisher's backoff curve
-//! for a mistake of ours. Of the 987 feeds in the source directory, 80 were dead
+//! for a mistake of ours. Of the 2,422 in the source directories, 761 were dead
 //! and are not here.
+//!
+//! # Two kinds of thing
+//!
+//! **1,661 feeds** across the sites that publish one, and **16,486 sites** in
+//! total — the rest arrive as domains with no feed, tagged `no-feed`. Those come
+//! from a list of nine hundred thousand article URLs, which describes sixteen
+//! thousand publishers: it is the publishers that are worth knowing, since an
+//! article URL is one unchanging page and polling it on a schedule fetches the
+//! same bytes for ever.
+//!
+//! A domain with no feed is not dead weight; it is the queue `rssa domain scan`
+//! works through, and `rssa domain list --tag no-feed` is how you see it.
 //!
 //! # Disabled, and only into an empty database
 //!
@@ -74,6 +86,17 @@ pub async fn apply(store: &Store, config: &SeedConfig) {
     };
 
     tracing::info!(records = records.len(), "seeding the shipped news sites");
+    apply_records(store, records).await;
+}
+
+/// Apply records to the store and report what happened.
+///
+/// Split from [`apply`] so a test can exercise this path with a SLICE of the
+/// shipped list. The whole list is eighteen thousand records, and a test that
+/// imported all of them would take minutes — so the obvious shape is for the
+/// test to build its own records instead, and then the thing under test is the
+/// test's fixture rather than the file that ships.
+pub async fn apply_records(store: &Store, records: Vec<Record>) {
     match store.import(records).await {
         Ok(report) => {
             tracing::info!(

@@ -140,27 +140,69 @@ fn every_feed_names_a_domain_the_seed_also_carries() {
     );
 }
 
+/// A coherent slice of the shipped list: the header, and enough of it to
+/// exercise the import.
+///
+/// The whole file is eighteen thousand records and importing it takes minutes,
+/// so a test that applied all of it would be one nobody runs. A slice keeps
+/// this exercising the SHIPPED data rather than a fixture the test invented,
+/// which is the property worth having — a fixture proves the importer works and
+/// says nothing about the file that ships.
+fn a_slice_of_the_shipped_list(uris: usize) -> Vec<Record> {
+    let all = seed::parse(seed::shipped()).expect("the shipped seed parses");
+    let mut out = Vec::new();
+    let mut taken = 0;
+    for record in all {
+        match &record {
+            Record::Uri(_) if taken >= uris => continue,
+            Record::Uri(_) => taken += 1,
+            _ => {}
+        }
+        out.push(record);
+    }
+    out
+}
+
 #[tokio::test]
-async fn it_applies_to_an_empty_store_and_then_leaves_it_alone() {
+async fn it_applies_to_an_empty_store() {
     let store = rssa_store::Store::memory().await.expect("a store");
-    let config = rssa_core::config::SeedConfig::default();
+    // Domains and feeds both, so the ordering contract is exercised: a URI
+    // whose domain has not been written yet is skipped.
+    let slice = a_slice_of_the_shipped_list(25);
 
-    seed::apply(&store, &config).await;
-    let after = store.uris().list().await.expect("listing").len();
+    seed::apply_records(&store, slice).await;
+
+    let uris = store.uris().list().await.expect("listing");
+    assert_eq!(uris.len(), 25);
     assert!(
-        after > 100,
-        "the seed applied {after} feeds, which is not the shipped list"
+        uris.iter().all(|u| !u.enabled),
+        "every seeded feed must arrive disabled — thousands scheduled at first \
+         launch would fire thousands of requests before the user had chosen \
+         anything"
     );
+    assert!(
+        uris.iter().all(|u| u.title.is_some()),
+        "and named: a list of hostnames is not a list of publications"
+    );
+}
 
-    // The second call must be a no-op. An "is it missing?" check per feed would
-    // re-add anything the user deleted, on every restart, for ever.
-    seed::apply(&store, &config).await;
+#[tokio::test]
+async fn it_runs_only_into_an_empty_database() {
+    // The gate is "no URIs at all", not "this feed is missing". An
+    // "is it missing?" check would re-add anything the user deleted, on every
+    // restart, for ever.
+    let store = rssa_store::Store::memory().await.expect("a store");
+    seed::apply_records(&store, a_slice_of_the_shipped_list(5)).await;
+    assert_eq!(store.uris().list().await.expect("listing").len(), 5);
+
+    // Now `apply` — the gated entry point — must decline, because the database
+    // is no longer empty. If it did not, it would apply all eighteen thousand
+    // records here, which is also how this test would notice.
+    seed::apply(&store, &rssa_core::config::SeedConfig::default()).await;
     assert_eq!(
         store.uris().list().await.expect("listing").len(),
-        after,
-        "seeding ran twice. It is gated on the database being EMPTY, not on \
-         each feed being absent, precisely so that deleting a feed makes it stay \
-         deleted."
+        5,
+        "seeding ran into a database somebody had already curated"
     );
 }
 

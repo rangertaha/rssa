@@ -24,22 +24,28 @@ fetched by several downloaders at once, and their results are merged into one
 
 ## It arrives knowing where the news is
 
-A fresh install already has **907 verified feeds across 659 sites in 133
-countries and 55 languages**, ingested from a published directory and fetched
-one by one before being checked in — a URL that 404s is worse than no URL,
-because it looks like a tracked feed and fails on every poll for ever.
+A fresh install already knows about **16,486 news sites in 134 countries**,
+**1,661 of them with a working feed** in 54 languages. Every feed URL was
+fetched and parsed before it was checked in — of the 2,422 in the source
+directories, 761 were dead and are not here. A URL that 404s is worse than no
+URL: it looks like a tracked feed and fails on every poll for ever.
 
-They arrive **disabled**. Nine hundred feeds scheduled at first launch would
-fire nine hundred requests before you had chosen anything.
+The other 15,428 arrive as sites with no feed yet, tagged `no-feed` — the queue
+`rssa domain scan` works through.
+
+Everything arrives **disabled**. Thousands of feeds scheduled at first launch
+would fire thousands of requests before you had chosen anything.
 
 ```bash
-rssa domain list                                    # what it knows about
-rssa feed list --domain bbc.co.uk
-rssa feed update <url> --enable                     # opt in, one at a time
+rssa domain list --tag no-feed        # sites with no feed yet
+rssa domain list -q guardian          # find one by name
+rssa domain scan guardian.co.uk       # turn a site into feeds
+rssa feed update <url> --enable       # opt in, one at a time
 ```
 
-Turn it off with `[seed] enabled = false`, or bring your own list with
-`rssa seed --from <opml|json|urls> --verify`.
+It lands in the background a few minutes after the daemon starts, so the port
+answers immediately. Turn it off with `[seed] enabled = false`, or bring your
+own list with `rssa seed --from <opml|json|urls> --sites <urls> --verify`.
 
 ## Install
 

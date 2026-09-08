@@ -142,13 +142,17 @@ rssa domain scan guardian.co.uk         # turn it into feeds
 
 **`--verify` fetches each feed once and drops the ones that do not parse.** It
 is slow and it is the point: a directory is a snapshot of somebody else's
-research, and a proportion of any such list is dead. On a real directory of 987
-feeds, 80 of them — 8% — did not fetch or did not parse. Verification uses the
+research, and a proportion of any such list is dead. Across the two directories
+rssa ships from, 761 of 2,422 feeds — **31%** — did not fetch or did not parse.
+The rate is not uniform: a curated, recently generated list was 8% dead and an
+older hand-maintained one 31%, which is the argument for verifying every list
+rather than trusting the tidy-looking ones. Verification uses the
 feed downloader's own parser, so "verified" means "the daemon can read it"
 rather than "some other library could".
 
-The binary carries one: `seed/news-sites.jsonl`, generated this way and applied
-to an empty database on first launch. It runs **after the port is bound**, in
+The binary carries one: `seed/news-sites.jsonl` — **1,661 verified feeds and
+16,486 sites in 134 countries** — generated this way and applied to an empty
+database on first launch. It takes about two and a half minutes. It runs **after the port is bound**, in
 the background — inline it cost 81 seconds during which `/healthz` did not
 answer, which a supervisor's startup probe would read as a hung daemon and
 restart into the same wait. And it is gated on there being **no URIs at all**,
