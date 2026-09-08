@@ -245,24 +245,28 @@ pub fn print_extract_rules(rules: &[ExtractRule]) {
 
     let mut rows = Vec::new();
     flatten_rules(rules, 0, &mut rows);
-    table(&["WEIGHT", "FIELD", "TYPE", "VALUE"], &rows);
+    table(&["PRIO", "FIELD", "TYPE", "VALUE", "VALIDATION"], &rows);
 }
 
-fn flatten_rules(rules: &[ExtractRule], depth: usize, rows: &mut Vec<[String; 4]>) {
+fn flatten_rules(rules: &[ExtractRule], depth: usize, rows: &mut Vec<[String; 5]>) {
     for rule in rules {
         let indent = "  ".repeat(depth);
         rows.push([
-            // A narrowing rule assigns nothing, so it has no weight to show —
-            // the validator refuses one there. Printing a number on those rows
-            // would suggest a ranking that is not happening.
+            // A narrowing rule assigns nothing, so it orders nothing — the
+            // validator refuses a priority there. Printing a number on those
+            // rows would suggest an ordering that is not happening.
             if rule.rules.is_empty() {
-                format!("{}", rule.weight)
+                format!("{}", rule.priority)
             } else {
                 "·".into()
             },
             format!("{indent}{}", rule.field.map(|f| f.as_str()).unwrap_or("·")),
             rule.kind.as_str().to_string(),
-            truncate(&rule.value, 60),
+            truncate(&rule.value, 50),
+            rule.validation
+                .as_deref()
+                .map(|v| truncate(v, 24))
+                .unwrap_or_default(),
         ]);
         flatten_rules(&rule.rules, depth + 1, rows);
     }

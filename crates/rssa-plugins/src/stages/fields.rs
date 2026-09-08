@@ -34,7 +34,7 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
-use rssa_core::model::{ExtractRule, Item, ItemField, RuleKind, DEFAULT_WEIGHT};
+use rssa_core::model::{ExtractRule, Item, ItemField, RuleKind, DEFAULT_PRIORITY};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
 };
@@ -98,67 +98,181 @@ impl Stage for Fields {
     }
 }
 
-/// Run every rule against `document` and assign what wins.
+/// Run the rules against `document` and assign what each field's chain yields.
 ///
-/// Two passes rather than one, because a rule cannot be assigned the moment it
-/// matches any more: a later rule may match the same field with a lower weight,
-/// and the winner is not known until every rule has been tried. Collect first,
-/// assign after.
+/// # How a field is decided
+///
+/// Rules that assign a field are collected, sorted by priority (highest first,
+/// ties in declaration order), and then run **in turn until one produces
+/// meaningful data**. The first that does wins and the rest are never
+/// evaluated.
+///
+/// The short-circuit is the design, not an optimisation. It is how "try the
+/// precise selector, fall back to the general one" is expressed, and it means a
+/// page whose byline is where you expect never pays for the four fallbacks
+/// behind it. Under a crawl, where every rule is a document parse repeated
+/// across fifty pages, that is most of the work.
 fn apply_all(rules: &[ExtractRule], document: &str, item: &mut Item) {
-    let mut winners: HashMap<ItemField, Candidate> = HashMap::new();
-    collect(rules, document, &mut winners);
-    for (field, candidate) in winners {
-        assign(item, field, candidate.value);
+    // Narrowing rules are evaluated first and once. A parent exists to give its
+    // children a smaller document, and that document is shared by all of them,
+    // so there is nothing to short-circuit at this level — and evaluating a
+    // parent per child would parse the same markup repeatedly.
+    let mut documents: Vec<String> = vec![document.to_string()];
+    let mut leaves: Vec<Leaf> = Vec::new();
+    flatten(rules, 0, &mut documents, &mut leaves);
+
+    // Group by field, so each field's chain is ordered and short-circuited on
+    // its own. Priorities are per property: `title`'s ordering says nothing
+    // about `author`'s.
+    let mut by_field: HashMap<ItemField, Vec<Leaf>> = HashMap::new();
+    for leaf in leaves {
+        by_field.entry(leaf.field).or_default().push(leaf);
+    }
+
+    for (field, mut chain) in by_field {
+        // Highest priority first; equal priorities keep declaration order, so a
+        // rule set that sets none behaves as a plain ordered list.
+        chain.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
+
+        for leaf in chain {
+            let rule = leaf.rule;
+            let Some(matched) = evaluate(rule, &documents[leaf.document]) else {
+                continue;
+            };
+            if let Some(value) = meaningful(rule, matched) {
+                assign(item, field, value);
+                // Won. Everything below it in the chain is a fallback that is
+                // now not needed, and is never run.
+                break;
+            }
+        }
     }
 }
 
-/// The best value found for a field so far.
-struct Candidate {
-    weight: f32,
-    value: String,
+/// Run a rule set against a document and return what each field settled on.
+///
+/// Exposed so the priority chain can be tested for the thing that matters —
+/// which rule wins, and which are never run — without building an `Item`, a
+/// `Batch` and a store around it. The stage itself goes through the same
+/// `apply_all`, so this is the real path and not a parallel one.
+pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<ItemField, String> {
+    let mut item = Item {
+        id: None,
+        source: rssa_core::model::SourceId::new("test"),
+        domain: rssa_core::model::DomainId::new("test"),
+        url: String::new(),
+        guid: None,
+        fingerprint: String::new(),
+        title: String::new(),
+        summary: None,
+        content: None,
+        author: None,
+        lang: None,
+        published_at: None,
+        fetched_at: chrono::Utc::now(),
+        categories: Vec::new(),
+        topics: Vec::new(),
+        media: Vec::new(),
+        provenance: Vec::new(),
+        read: false,
+        starred: false,
+        extra: Default::default(),
+    };
+    apply_all(rules, document, &mut item);
+
+    let mut out = HashMap::new();
+    if !item.title.is_empty() {
+        out.insert(ItemField::Title, item.title);
+    }
+    for (field, value) in [
+        (ItemField::Summary, item.summary),
+        (ItemField::Content, item.content),
+        (ItemField::Author, item.author),
+        (ItemField::Lang, item.lang),
+    ] {
+        if let Some(value) = value {
+            out.insert(field, value);
+        }
+    }
+    if !item.url.is_empty() {
+        out.insert(ItemField::Url, item.url);
+    }
+    out
 }
 
-/// Walk the rules, keeping the best candidate for each field.
-fn collect(rules: &[ExtractRule], document: &str, winners: &mut HashMap<ItemField, Candidate>) {
-    for rule in rules {
-        let Some(matched) = evaluate(rule, document) else {
-            // A rule that matches nothing leaves the field as the feed sent it.
-            // That is deliberate: a selector written for a layout the publisher
-            // has since changed should degrade to the feed's own value, not
-            // blank the field.
-            continue;
-        };
+/// One rule that assigns a field, with the document it applies to.
+struct Leaf<'a> {
+    field: ItemField,
+    priority: i32,
+    /// Declaration order, so equal priorities stay stable.
+    seq: usize,
+    rule: &'a ExtractRule,
+    /// Index into the document arena. An index rather than a reference because
+    /// a narrowed document is created during the walk and has to outlive it.
+    document: usize,
+}
 
+/// Walk the tree, evaluating narrowing rules and collecting the leaves.
+fn flatten<'a>(
+    rules: &'a [ExtractRule],
+    document: usize,
+    documents: &mut Vec<String>,
+    out: &mut Vec<Leaf<'a>>,
+) {
+    for rule in rules {
         if !rule.rules.is_empty() {
-            // A rule with children narrows; the children do the assigning.
-            collect(&rule.rules, &matched, winners);
+            // A rule with children narrows and assigns nothing itself.
+            let Some(narrowed) = evaluate(rule, &documents[document]) else {
+                // The parent matched nothing, so its children have nothing to
+                // look at. Their fields fall to whatever else targets them.
+                continue;
+            };
+            documents.push(narrowed);
+            let idx = documents.len() - 1;
+            flatten(&rule.rules, idx, documents, out);
             continue;
         }
 
         let Some(field) = rule.field else { continue };
+        let seq = out.len();
+        out.push(Leaf {
+            field,
+            priority: rule.priority,
+            seq,
+            rule,
+            document,
+        });
+    }
+}
 
-        // Empty is not a value. `assign` refuses one anyway, but a blank match
-        // must not take the field from a lower-weighted rule that found text.
-        if matched.trim().is_empty() {
-            continue;
-        }
+/// Is this match worth taking, or should the next rule in the chain be tried?
+///
+/// Two ways to be worthless. Empty is obvious: a selector that matched an empty
+/// element found the place and not the value. Failing the rule's own validation
+/// regex is the interesting one — a selector can be right about *where* a value
+/// lives and wrong about *what* it found, and a `.byline` on a page with no
+/// byline happily returns a share prompt.
+///
+/// Both are treated as "no match", so the chain continues. That is what makes a
+/// fallback chain trustworthy rather than merely ordered.
+fn meaningful(rule: &ExtractRule, matched: String) -> Option<String> {
+    let trimmed = matched.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
 
-        // `>=`, not `>`: on equal weights the later rule wins, which is the
-        // order-dependent behaviour rules had before weights existed. Every
-        // rule set written without weights keeps working unchanged.
-        match winners.get(&field) {
-            Some(best) if rule.weight < best.weight => {}
-            _ => {
-                winners.insert(
-                    field,
-                    Candidate {
-                        weight: rule.weight,
-                        value: matched,
-                    },
-                );
-            }
+    if let Some(pattern) = &rule.validation {
+        // Through the shared cache, so a validation pattern is compiled once
+        // per process rather than once per item — and through the same builder
+        // a `regex` rule uses, so a pattern that the validator accepted cannot
+        // fail to build here.
+        let re = compile(pattern)?;
+        if !re.is_match(trimmed) {
+            return None;
         }
     }
+
+    Some(matched)
 }
 
 /// What one rule matches in `document`, as a string.
@@ -320,30 +434,40 @@ pub fn validate(rules: &[ExtractRule]) -> std::result::Result<(), String> {
             ));
         }
 
-        if !rule.weight.is_finite() || rule.weight < 0.0 {
-            // NaN loses every comparison it is in, so a NaN-weighted rule would
-            // never win a field and never say why. A negative weight sorts
-            // below the default and reads like it disables the rule, which it
-            // does not.
+        if rule.priority != DEFAULT_PRIORITY && !rule.rules.is_empty() {
+            // A rule with children assigns nothing, so its priority orders
+            // nothing. Written on the parent it looks like it should cover the
+            // children, and silently does not — the same trap as naming a field
+            // there, which is refused just above.
             return Err(format!(
-                "the rule `{}` has a weight of {}. A weight ranks rules that assign \
-                 the same field, so it must be a number and it cannot be negative — \
-                 the default is {DEFAULT_WEIGHT}",
-                rule.value, rule.weight
+                "the rule `{}` has a priority and rules beneath it. Priority orders \
+                 the rules that assign one field, and a rule with children assigns \
+                 nothing — put the priority on the child that names the field",
+                rule.value
             ));
         }
 
-        if rule.weight != DEFAULT_WEIGHT && !rule.rules.is_empty() {
-            // A rule with children assigns nothing, so its weight ranks nothing.
-            // Written on the parent it looks like it should cover the children,
-            // and silently does not — the same trap as naming a field there,
-            // which is refused just above.
-            return Err(format!(
-                "the rule `{}` has a weight and rules beneath it. A weight ranks the \
-                 rules that assign a field, and a rule with children assigns nothing \
-                 — put the weight on the child that names the field",
-                rule.value
-            ));
+        if let Some(pattern) = &rule.validation {
+            // Compiled here so a pattern that cannot build is a 400 at
+            // authoring time. Left unchecked it would fail on every fetch, where
+            // a failure to compile is indistinguishable from a value that simply
+            // did not match — and the rule would silently never win its field.
+            build_regex(pattern).map_err(|e| {
+                format!(
+                    "the rule `{}` has an invalid validation regex `{pattern}`: {e}",
+                    rule.value
+                )
+            })?;
+
+            if !rule.rules.is_empty() {
+                return Err(format!(
+                    "the rule `{}` has a validation regex and rules beneath it. \
+                     Validation checks the value a rule assigns, and a rule with \
+                     children assigns nothing — put it on the child that names the \
+                     field",
+                    rule.value
+                ));
+            }
         }
 
         if rule.kind == RuleKind::XPath && !rule.rules.is_empty() {

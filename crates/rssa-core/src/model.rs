@@ -227,41 +227,77 @@ pub struct ExtractRule {
     pub kind: RuleKind,
     /// The selector, the XPath expression, or the pattern.
     pub value: String,
-    /// Which rule wins when several assign the same field.
+    /// The order rules for one field are tried in. Higher goes first.
     ///
-    /// Highest weight wins; equal weights go to the later rule, which is what
-    /// rules did before weights existed — so a rule set that leaves every
-    /// weight alone behaves exactly as it did. Meaningless on a rule with
-    /// children, which assigns nothing, and `validate` rejects one there rather
-    /// than ignoring it: a weight on the parent looks like it should apply to
-    /// the children, and silently does not.
+    /// Rules targeting a field are sorted by priority and run **in order until
+    /// one yields meaningful data** — non-empty after trimming, and (once
+    /// properties carry a declared kind) coercible to it. The first that does
+    /// wins, and the rest are never evaluated.
     ///
-    /// The point is to let a precise selector beat a general one without
-    /// depending on where each sits in the file. A `.byline .author` at 2.0 and
-    /// a `meta[name=author]` fallback at 0.5 can be written in either order.
-    #[serde(default = "default_weight")]
-    pub weight: f32,
+    /// That short-circuit is the point, not an optimisation detail. It is how
+    /// "try the precise selector, fall back to the general one" is expressed:
+    /// `.byline .author` at 10 and a `meta[name=author]` fallback at 0 do the
+    /// right thing whichever order they are written in, and on a page where the
+    /// byline exists the fallback is never run at all. Under a crawl that is
+    /// the difference between parsing a document once per property and once per
+    /// rule.
+    ///
+    /// Equal priorities are tried in declaration order, so a rule set that sets
+    /// no priorities behaves exactly as a plain ordered list.
+    ///
+    /// Meaningless on a rule with children, which assigns nothing and so orders
+    /// nothing; `validate` rejects one there rather than ignoring it, because a
+    /// priority on the parent looks like it should apply to the children and
+    /// silently does not.
+    ///
+    /// Distinct from a `weight` on a domain or a URI, which is a score rather
+    /// than an ordering. This is deliberately not called weight: a weight
+    /// invites comparison, and nothing here is compared — the rules are simply
+    /// tried in turn.
+    #[serde(default, alias = "weight")]
+    pub priority: i32,
+    /// A regex the extracted value must match to count as meaningful.
+    ///
+    /// This is what makes a priority chain more than a list of guesses. A
+    /// selector can be right about *where* a value is and wrong about *what* it
+    /// found — `.byline` on a page that has no byline may return a share
+    /// prompt, a date, or the site's name, and without a check that becomes the
+    /// article's author.
+    ///
+    /// A value that fails validation is treated exactly as no match at all, so
+    /// the next rule by priority is tried. That is the whole mechanism:
+    ///
+    /// ```text
+    /// priority 10  .article-byline .name   validation "^[A-Z][a-z]"
+    /// priority  0  meta[name=author]@content
+    /// ```
+    ///
+    /// The precise selector is tried first and, when it returns something that
+    /// is not a name, the page falls back to the metadata rather than storing
+    /// nonsense confidently.
+    ///
+    /// Compiled through the same path a `regex` rule's pattern is, so "will it
+    /// compile?" and "will it fire?" stay one question asked by one piece of
+    /// code — the distinction that a `regex` rule already had to learn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation: Option<String>,
     /// Rules applied to what this one matched, rather than to the whole
     /// document.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<ExtractRule>,
 }
 
-/// The weight anything unweighted has: zero.
+/// The priority a rule has when its author does not say: zero.
 ///
-/// Zero is the floor as well as the default, so weighting is always a matter of
-/// raising something above the unweighted crowd rather than pushing others
-/// below it. Every rule starting equal is what keeps an existing rule set
-/// behaving exactly as it did before weights existed.
+/// Zero is the floor as well as the default, so ordering is always a matter of
+/// promoting a rule above the unranked crowd rather than demoting others below
+/// it. Every rule starting equal is what makes an unprioritised rule set behave
+/// as a plain ordered list.
 ///
 /// Public because the validator has to recognise "the author did not set a
-/// weight", and a second literal over there would be a copy of this decision
+/// priority", and a second literal over there would be a copy of this decision
 /// rather than a reference to it.
-pub const DEFAULT_WEIGHT: f32 = 0.0;
-
-fn default_weight() -> f32 {
-    DEFAULT_WEIGHT
-}
+pub const DEFAULT_PRIORITY: i32 = 0;
 
 /// The item fields a rule may assign.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

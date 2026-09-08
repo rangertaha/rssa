@@ -166,43 +166,66 @@ written for a layout the publisher has since changed degrades to the feed's own
 value rather than blanking the field, and an invalid expression is skipped
 rather than failing the batch.
 
-### Weight — which rule wins
+### Priority — which rule wins
 
-Several rules may assign the same field. `weight` says which one the item keeps:
-**the heaviest match wins**, and equal weights go to the rule written later.
-The default is `1`.
+Several rules may assign the same field, and they are a **chain**, not a
+contest. Rules for one field are sorted by `priority` (highest first, ties in
+the order written) and run **in turn until one yields meaningful data**. The
+first that does wins; the rest are never evaluated.
 
-Without weights the answer was purely positional — the last matching rule took
-the field — so a precise selector and a general fallback had to be kept in the
-right order, and adding a rule at the end could quietly take a field away from
-a better one. A weight lets you say which rule is better than the other and stop
-depending on where each one sits:
+The short-circuit is the design rather than an optimisation. It is how "try the
+precise selector, fall back to the general one" is said out loud, and it means a
+page whose byline is where you expect never pays for the four fallbacks behind
+it. Under a crawl, where each rule is a document parse repeated across every
+page fetched, that is most of the work.
+
+Priorities are **per property**: `title`'s ordering says nothing about
+`author`'s. The default is `0`, which is also the floor, so ordering is a matter
+of promoting a rule above the unranked crowd rather than demoting others below
+it. A rule set that sets no priorities behaves as a plain ordered list.
+
+### Validation — what counts as meaningful
+
+A selector can be right about *where* a value lives and wrong about *what* it
+found. `.byline` on a page that has no byline may return a share prompt, a date,
+or the site's name — and without a check, that becomes the article's author.
+
+So a rule may carry a `validation` regex, and a value that fails it is treated
+as **no match at all**: the chain continues to the next rule. That is what makes
+a fallback chain trustworthy rather than merely ordered.
 
 ```toml rules
-# The real byline when the page has one.
+# The real byline, but only if it looks like a name.
 [[rules]]
-field  = "author"
-type   = "css"
-value  = ".article .byline .author"
-weight = 2
+field      = "author"
+type       = "css"
+value      = ".article .byline .author"
+priority   = 10
+validation = "^[A-Z][a-z]+ [A-Z]"
 
-# Anything is better than nothing, but only just.
+# Anything is better than nothing, but only once the precise one has failed.
 [[rules]]
-field  = "author"
-type   = "css"
-value  = "meta[name=author]"
-weight = 0.5
+field    = "author"
+type     = "attr"
+value    = "meta[name=author]@content"
+priority = 0
 ```
 
-A heavier rule that matches nothing does not hold the field empty — it simply
-does not compete, and the best rule that *did* match wins. A weight must be a
-number and cannot be negative.
+A match is meaningful when it is non-empty after trimming and, if the rule has
+one, matches its validation regex. Nothing in the chain matching leaves the
+field exactly as the feed sent it — a selector written for a layout the
+publisher has since changed degrades to the feed's own value rather than
+blanking the field.
 
-A rule with children assigns nothing, so it has nothing to rank, and the server
-refuses a weight there rather than ignoring it: written on the parent it looks
-as though it should cover the children, and it does not. Put the weight on the
-child that names the field. `rssa feed rules` prints `·` in the weight column
-for those rows, for the same reason it does in the field column.
+The validation pattern is compiled when the rules are stored, so a typo is a
+`400` at authoring time. Left unchecked it would fail on every fetch, where a
+pattern that cannot build is indistinguishable from a value that simply did not
+match, and the rule would silently never win its field.
+
+A rule with children assigns nothing, so it orders nothing and validates
+nothing; the server refuses a `priority` or a `validation` there rather than
+ignoring it. Put both on the child that names the field. `rssa feed rules`
+prints `·` in the priority column for those rows.
 
 Rules are set from a TOML file, and replaced as a set:
 
