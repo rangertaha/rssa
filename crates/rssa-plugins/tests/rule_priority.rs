@@ -15,13 +15,13 @@
 //!   wrong about what it found. Without a check, `.byline` on a page with no
 //!   byline stores a share prompt as the author.
 
-use rssa_core::model::{ExtractRule, ItemField, RuleKind};
+use rssa_core::model::{ExtractRule, RuleKind};
 use rssa_plugins::stages::fields;
 
 /// A leaf rule assigning `field`.
-fn rule(value: &str, field: ItemField, priority: i32) -> ExtractRule {
+fn rule(value: &str, field: &str, priority: i32) -> ExtractRule {
     ExtractRule {
-        field: Some(field),
+        field: Some(field.to_string()),
         kind: RuleKind::Css,
         value: value.into(),
         priority,
@@ -30,7 +30,7 @@ fn rule(value: &str, field: ItemField, priority: i32) -> ExtractRule {
     }
 }
 
-fn validated(value: &str, field: ItemField, priority: i32, pattern: &str) -> ExtractRule {
+fn validated(value: &str, field: &str, priority: i32, pattern: &str) -> ExtractRule {
     ExtractRule {
         validation: Some(pattern.into()),
         ..rule(value, field, priority)
@@ -40,7 +40,7 @@ fn validated(value: &str, field: ItemField, priority: i32, pattern: &str) -> Ext
 /// The author a chain settles on for `document`.
 fn author_from(rules: &[ExtractRule], document: &str) -> Option<String> {
     fields::extract_for_test(rules, document)
-        .get(&ItemField::Author)
+        .get("author")
         .cloned()
 }
 
@@ -58,8 +58,8 @@ fn the_highest_priority_rule_that_matches_wins() {
     // That is what makes this test able to fail: if priority were ignored and
     // declaration order used, `.byline` would win with "Share this story".
     let rules = vec![
-        rule(".byline", ItemField::Author, 0),
-        rule(".author-card .name", ItemField::Author, 10),
+        rule(".byline", "author", 0),
+        rule(".author-card .name", "author", 10),
     ];
     assert_eq!(
         author_from(&rules, PAGE).as_deref(),
@@ -71,8 +71,8 @@ fn the_highest_priority_rule_that_matches_wins() {
 #[test]
 fn declaration_order_breaks_a_tie() {
     let rules = vec![
-        rule(".author-card .name", ItemField::Author, 0),
-        rule(".byline", ItemField::Author, 0),
+        rule(".author-card .name", "author", 0),
+        rule(".byline", "author", 0),
     ];
     assert_eq!(
         author_from(&rules, PAGE).as_deref(),
@@ -88,8 +88,8 @@ fn a_rule_whose_value_fails_validation_falls_through_to_the_next() {
     // prompt, not a name. This is the case the whole mechanism exists for: the
     // selector is right about where and wrong about what.
     let rules = vec![
-        validated(".byline", ItemField::Author, 10, r"^[A-Z][a-z]+ [A-Z]"),
-        rule(".author-card .name", ItemField::Author, 5),
+        validated(".byline", "author", 10, r"^[A-Z][a-z]+ [A-Z]"),
+        rule(".author-card .name", "author", 5),
     ];
 
     assert_eq!(
@@ -104,8 +104,8 @@ fn a_rule_whose_value_fails_validation_falls_through_to_the_next() {
 #[test]
 fn a_rule_that_matches_nothing_falls_through() {
     let rules = vec![
-        rule(".absent", ItemField::Author, 10),
-        rule(".author-card .name", ItemField::Author, 0),
+        rule(".absent", "author", 10),
+        rule(".author-card .name", "author", 0),
     ];
     assert_eq!(author_from(&rules, PAGE).as_deref(), Some("Jane Smith"));
 }
@@ -113,10 +113,7 @@ fn a_rule_that_matches_nothing_falls_through() {
 #[test]
 fn an_empty_match_is_not_meaningful() {
     let page = "<div class='byline'>   </div><div class='alt'>Jane Smith</div>";
-    let rules = vec![
-        rule(".byline", ItemField::Author, 10),
-        rule(".alt", ItemField::Author, 0),
-    ];
+    let rules = vec![rule(".byline", "author", 10), rule(".alt", "author", 0)];
     assert_eq!(
         author_from(&rules, page).as_deref(),
         Some("Jane Smith"),
@@ -127,8 +124,8 @@ fn an_empty_match_is_not_meaningful() {
 #[test]
 fn the_whole_chain_failing_leaves_the_field_alone() {
     let rules = vec![
-        rule(".absent", ItemField::Author, 10),
-        validated(".byline", ItemField::Author, 0, r"^\d+$"),
+        rule(".absent", "author", 10),
+        validated(".byline", "author", 0, r"^\d+$"),
     ];
     assert_eq!(
         author_from(&rules, PAGE),
@@ -141,19 +138,19 @@ fn the_whole_chain_failing_leaves_the_field_alone() {
 #[test]
 fn priorities_are_per_property() {
     let rules = vec![
-        rule(".author-card .name", ItemField::Author, 0),
-        rule(".absent-title", ItemField::Title, 99),
-        rule("article .byline", ItemField::Title, 1),
+        rule(".author-card .name", "author", 0),
+        rule(".absent-title", "title", 99),
+        rule("article .byline", "title", 1),
     ];
     let out = fields::extract_for_test(&rules, PAGE);
 
     assert_eq!(
-        out.get(&ItemField::Author).map(String::as_str),
+        out.get("author").map(String::as_str),
         Some("Jane Smith"),
         "a high priority on a title rule must not affect the author chain"
     );
     assert_eq!(
-        out.get(&ItemField::Title).map(String::as_str),
+        out.get("title").map(String::as_str),
         Some("Share this story"),
         "each field's chain is ordered and short-circuited on its own"
     );
@@ -161,7 +158,7 @@ fn priorities_are_per_property() {
 
 #[test]
 fn an_invalid_validation_regex_is_refused_at_authoring_time() {
-    let rules = vec![validated(".byline", ItemField::Author, 0, "(unclosed")];
+    let rules = vec![validated(".byline", "author", 0, "(unclosed")];
     let err = fields::validate(&rules).expect_err("an uncompilable pattern must be refused");
     assert!(
         err.contains("validation regex"),
@@ -179,7 +176,7 @@ fn a_priority_on_a_narrowing_rule_is_refused() {
         value: "article".into(),
         priority: 5,
         validation: None,
-        rules: vec![rule(".name", ItemField::Author, 0)],
+        rules: vec![rule(".name", "author", 0)],
     }];
     let err = fields::validate(&rules).expect_err("a priority on a parent must be refused");
     assert!(err.contains("priority"), "got: {err}");

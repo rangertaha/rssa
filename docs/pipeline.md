@@ -289,6 +289,71 @@ rssa feed rules https://example.com/feed --clear
 The server compiles every expression before storing it, so a typo is a `400`
 rather than a rule that silently never matches.
 
+### The five kinds a rule can be
+
+| Kind | Value | Yields |
+|---|---|---|
+| `css` | a selector | the element's **inner HTML** |
+| `xpath` | an expression | the node's string value, tags stripped |
+| `regex` | a pattern | the first capture, else the whole match |
+| `attr` | `selector@attribute` | the attribute's value |
+| `jsonld` | `path` or `Type/path` | a value out of the page's JSON-LD |
+
+`css` and `regex` keep markup, so they can **narrow**: a rule with children
+hands them what it matched. The other three yield text, so a child would be
+given prose and match nothing — and the validator refuses them, asking
+`RuleKind::yields_markup` rather than naming the kinds, so the next kind added
+cannot be forgotten.
+
+`attr` exists because **a `css` rule on a `<meta>` returns nothing**. The tag is
+void; its value is in an attribute. Before it, a ruleset covering Open Graph
+could not be written down.
+
+`jsonld` reaches the other convention. A page routinely carries several
+unrelated objects — an `Organization`, a `WebSite`, a `BreadcrumbList` — so a
+path may be scoped: `NewsArticle/author.name` finds the journalist where a bare
+`name` finds the newspaper. `@graph` and arrays are flattened, because that is
+what generators emit, and a block that is not valid JSON is skipped rather than
+costing the page its good one.
+
+### The defaults: one ruleset for most of the web
+
+News publishers converged on Open Graph and schema.org years ago, because search
+engines and social networks made it worth emitting. So the shipped default is
+not a guess about any one site — it is the format the sites already agreed on,
+and per-site rules become *exceptions that outrank it*.
+
+Measured against 37 live news sites, one per site, with no per-site rules at
+all:
+
+| Property | Extracted |
+|---|---|
+| `title` | 37/37 |
+| `lang` | 36/37 |
+| `url` | 36/37 |
+| `summary` | 34/37 |
+| `published_at` | 28/37 |
+| `author` | 27/37 |
+
+The priorities encode how much a source is worth trusting: `og:` at 30, other
+`<meta>` at 20, JSON-LD at 10, the page itself at 0. JSON-LD sits *below* the
+meta tags on purpose — it carries more and is more often wrong, since a
+generator will happily emit a stale copy beside three unrelated objects.
+
+Two rules carry a `validation` pattern, and both exist to make a bad match
+**fall through** rather than stop the chain:
+
+- A published date must start like an ISO-8601 one. A template emitting
+  `content="unknown"` otherwise costs the page the real date sitting two rules
+  below.
+- An author must contain no colon. `article:author` is *specified* as a profile
+  URL and about half of publishers put a name in it anyway; without this,
+  `https://example.com/authors/jsmith` becomes a byline.
+
+  Written as "no colon" rather than "does not start with `https://`" because the
+  `regex` crate has no look-around — that is what buys it linear-time matching —
+  so the natural spelling does not compile, and the validator says so.
+
 ### Reading pages, not just feed fields
 
 What a rule sees is the object's own markup: `content` when the feed sent any,

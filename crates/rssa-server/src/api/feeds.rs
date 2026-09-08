@@ -341,8 +341,54 @@ pub struct UpdateRequest {
 /// The rules are stored so the `fields` stage can run them; asking that stage's
 /// crate whether they are usable is the only way the answer cannot drift from
 /// what actually happens at runtime.
-fn validate_rules(rules: &[rssa_core::model::ExtractRule]) -> ApiResult<()> {
-    rssa_plugins::stages::fields::validate(rules).map_err(ApiError::bad_request)
+fn validate_rules(state: &AppState, rules: &[rssa_core::model::ExtractRule]) -> ApiResult<()> {
+    rssa_plugins::stages::fields::validate(rules).map_err(ApiError::bad_request)?;
+
+    // And that every property a rule assigns is one the type declares.
+    //
+    // The stage cannot ask this: a plugin never links the database, and the
+    // catalog is rows. So it is asked here, where the store is, and it is the
+    // reason `ExtractRule.field` can safely be a string — a name nothing
+    // declares is a `400` naming the alternatives, rather than a rule that
+    // stores fine, prints in `rssa feed rules` as though it were in force, and
+    // assigns a property no reader will ever look for.
+    let catalog = state.engine.store.types();
+    check_properties(&catalog, rules, DEFAULT_OBJECT_KIND)
+}
+
+/// What a URI's rules build when nothing says otherwise.
+///
+/// A constant rather than a literal in two places: the day a URI carries its
+/// own `object_type`, this is the single default it falls back to.
+const DEFAULT_OBJECT_KIND: &str = "article";
+
+fn check_properties(
+    catalog: &rssa_core::entity::Catalog,
+    rules: &[rssa_core::model::ExtractRule],
+    kind: &str,
+) -> ApiResult<()> {
+    let Some(def) = catalog.get_type(kind) else {
+        // The catalog is seeded on first run, so this means somebody deleted
+        // the type. Refusing is right: rules for a type that is gone cannot be
+        // checked, and storing them unchecked is what this exists to prevent.
+        return Err(ApiError::bad_request(format!(
+            "there is no `{kind}` type to write rules against"
+        )));
+    };
+
+    for rule in rules {
+        if let Some(property) = &rule.field {
+            if def.property(property).is_none() {
+                let declared: Vec<&str> = def.properties.iter().map(|p| p.name.as_str()).collect();
+                return Err(ApiError::bad_request(format!(
+                    "`{kind}` has no property `{property}`. It declares: {}",
+                    declared.join(", ")
+                )));
+            }
+        }
+        check_properties(catalog, &rule.rules, kind)?;
+    }
+    Ok(())
 }
 
 pub async fn update(
@@ -366,7 +412,7 @@ pub async fn update(
     // Set before the rest, so a request that changes both leaves nothing half
     // applied if the rules are refused.
     if let Some(rules) = &request.extract_rules {
-        validate_rules(rules)?;
+        validate_rules(&state, rules)?;
         state
             .engine
             .store

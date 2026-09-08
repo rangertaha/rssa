@@ -257,10 +257,22 @@ impl Uri {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExtractRule {
-    /// Which field to assign the match to. Absent on a rule that only narrows —
-    /// that is, one with children.
+    /// Which **property** to assign the match to — `title`, `published_at`,
+    /// `full_name`. Absent on a rule that only narrows, that is, one with
+    /// children.
+    ///
+    /// A name rather than a closed enum, because a rule targets a property of a
+    /// TYPE and types are declared at runtime. The enum it replaced held six
+    /// variants fixed at compile time, so a rule could not name `published_at`
+    /// — which the article type has declared all along — and could never name
+    /// anything on a type an agent added. A variant per property would have
+    /// meant a release for every type somebody declares.
+    ///
+    /// Checked against the type when rules are WRITTEN, not here: an
+    /// unrecognised property is a `400` listing the declared names, rather than
+    /// a rule that stores fine and silently assigns nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub field: Option<ItemField>,
+    pub field: Option<String>,
     /// How `value` is interpreted.
     #[serde(rename = "type")]
     pub kind: RuleKind,
@@ -338,49 +350,6 @@ pub struct ExtractRule {
 /// rather than a reference to it.
 pub const DEFAULT_PRIORITY: i32 = 0;
 
-/// The item fields a rule may assign.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum ItemField {
-    Title,
-    Summary,
-    Content,
-    Author,
-    Url,
-    Lang,
-}
-
-impl ItemField {
-    /// The field a property name refers to, if any.
-    ///
-    /// The inverse of [`Self::as_str`], and it exists so the two cannot drift:
-    /// a rule names a property and this is what maps it back while rules are
-    /// still keyed by the enum rather than by name.
-    pub fn parse(name: &str) -> Option<Self> {
-        Some(match name {
-            "title" => Self::Title,
-            "summary" => Self::Summary,
-            "content" => Self::Content,
-            "author" => Self::Author,
-            "url" => Self::Url,
-            "lang" => Self::Lang,
-            _ => return None,
-        })
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ItemField::Title => "title",
-            ItemField::Summary => "summary",
-            ItemField::Content => "content",
-            ItemField::Author => "author",
-            ItemField::Url => "url",
-            ItemField::Lang => "lang",
-        }
-    }
-}
-
 /// How a rule's `value` is read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -394,6 +363,23 @@ pub enum RuleKind {
     /// A regular expression. The first capturing group is the value, or the
     /// whole match when the pattern has no groups.
     Regex,
+    /// A CSS selector and an **attribute**, written `selector@attribute`.
+    ///
+    /// The kind that makes the microdata defaults possible at all. A `css` rule
+    /// returns an element's inner HTML, and the tags news sites publish their
+    /// metadata in have none — `<meta property="og:title" content="...">`,
+    /// `<link rel="canonical" href="...">`, `<time datetime="...">`. Every one
+    /// carries the value in an attribute, so before this existed a ruleset
+    /// covering Open Graph could not be written down.
+    Attr,
+    /// A dotted path into the page's JSON-LD, optionally scoped to a `@type`
+    /// with `Type/path` — `headline`, `author.name`, `NewsArticle/datePublished`.
+    ///
+    /// schema.org is the other half of what news sites publish, and it is
+    /// richer than Open Graph: a byline, a section, a modification time. It is
+    /// JSON inside a `<script>`, so no selector language reaches it.
+    #[serde(rename = "jsonld")]
+    JsonLd,
 }
 
 impl RuleKind {
@@ -402,6 +388,29 @@ impl RuleKind {
             RuleKind::Css => "css",
             RuleKind::XPath => "xpath",
             RuleKind::Regex => "regex",
+            RuleKind::Attr => "attr",
+            RuleKind::JsonLd => "jsonld",
+        }
+    }
+
+    /// Whether a match keeps its markup, and can therefore have child rules
+    /// asked of it.
+    ///
+    /// **A property of the kind, not a special case in the validator.** It began
+    /// as one `if kind == XPath` there, and the moment a second and third
+    /// text-yielding kind arrived that shape needed three copies of the same
+    /// check — with the failure for a forgotten one being silent: children
+    /// handed prose, matching nothing, on a rule that stores fine and is printed
+    /// by `rssa feed rules` as though it were in force.
+    ///
+    /// A `css` match is inner HTML and a `regex` match is a slice of the raw
+    /// document, so both can narrow. XPath yields a node's string value, an
+    /// attribute is a string, and a JSON-LD path is a JSON value — none of them
+    /// leaves an element behind.
+    pub fn yields_markup(self) -> bool {
+        match self {
+            RuleKind::Css | RuleKind::Regex => true,
+            RuleKind::XPath | RuleKind::Attr | RuleKind::JsonLd => false,
         }
     }
 }

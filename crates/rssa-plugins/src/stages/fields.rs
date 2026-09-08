@@ -34,7 +34,7 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
-use rssa_core::model::{ExtractRule, ItemField, Object, RuleKind, DEFAULT_PRIORITY};
+use rssa_core::model::{ExtractRule, Object, RuleKind, DEFAULT_PRIORITY};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
 };
@@ -124,12 +124,12 @@ fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
     // Group by field, so each field's chain is ordered and short-circuited on
     // its own. Priorities are per property: `title`'s ordering says nothing
     // about `author`'s.
-    let mut by_field: HashMap<ItemField, Vec<Leaf>> = HashMap::new();
+    let mut by_field: HashMap<&str, Vec<Leaf>> = HashMap::new();
     for leaf in leaves {
         by_field.entry(leaf.field).or_default().push(leaf);
     }
 
-    for (field, mut chain) in by_field {
+    for (property, mut chain) in by_field {
         // Highest priority first; equal priorities keep declaration order, so a
         // rule set that sets none behaves as a plain ordered list.
         chain.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
@@ -140,7 +140,7 @@ fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
                 continue;
             };
             if let Some(value) = meaningful(rule, matched) {
-                assign(object, field, value);
+                assign(object, property, value);
                 // Won. Everything below it in the chain is a fallback that is
                 // now not needed, and is never run.
                 break;
@@ -155,7 +155,7 @@ fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
 /// which rule wins, and which are never run — without building an `Object`, a
 /// `Batch` and a store around it. The stage itself goes through the same
 /// `apply_all`, so this is the real path and not a parallel one.
-pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<ItemField, String> {
+pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<String, String> {
     let mut object = Object {
         id: None,
         kind: "article".to_string(),
@@ -175,18 +175,16 @@ pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<ItemFi
 
     let mut out = HashMap::new();
     for (name, value) in &object.properties {
-        if let Some(field) = ItemField::parse(name) {
-            if let rssa_core::entity::PropertyValue::Text(text) = value {
-                out.insert(field, text.clone());
-            }
+        if let rssa_core::entity::PropertyValue::Text(text) = value {
+            out.insert(name.clone(), text.clone());
         }
     }
     out
 }
 
-/// One rule that assigns a field, with the document it applies to.
+/// One rule that assigns a property, with the document it applies to.
 struct Leaf<'a> {
-    field: ItemField,
+    field: &'a str,
     priority: i32,
     /// Declaration order, so equal priorities stay stable.
     seq: usize,
@@ -217,7 +215,9 @@ fn flatten<'a>(
             continue;
         }
 
-        let Some(field) = rule.field else { continue };
+        let Some(field) = rule.field.as_deref() else {
+            continue;
+        };
         let seq = out.len();
         out.push(Leaf {
             field,
@@ -271,7 +271,7 @@ fn evaluate(rule: &ExtractRule, document: &str) -> Option<String> {
         RuleKind::Css => {
             let selector = scraper::Selector::parse(&rule.value).ok()?;
             let html = scraper::Html::parse_fragment(document);
-            html.select(&selector).next().map(|e| e.inner_html())
+            first_meaningful(html.select(&selector).map(|e| e.inner_html()))
         }
 
         RuleKind::XPath => {
@@ -294,6 +294,148 @@ fn evaluate(rule: &ExtractRule, document: &str) -> Option<String> {
                 .or_else(|| caps.get(0))
                 .map(|m| m.as_str().to_string())
         }
+
+        RuleKind::Attr => {
+            let (selector, attribute) = split_attr(&rule.value)?;
+            let selector = scraper::Selector::parse(selector).ok()?;
+            let html = scraper::Html::parse_fragment(document);
+            first_meaningful(
+                html.select(&selector)
+                    .filter_map(|e| e.value().attr(attribute))
+                    .map(str::to_string),
+            )
+        }
+
+        RuleKind::JsonLd => {
+            let (kind, path) = split_jsonld(&rule.value);
+            json_ld_blocks(document)
+                .into_iter()
+                .flat_map(flatten_json_ld)
+                .filter(|node| kind.is_none_or(|k| has_type(node, k)))
+                .find_map(|node| lookup(&node, path))
+        }
+    }
+}
+
+/// The first match with something in it, rather than simply the first match.
+///
+/// Templates emit empty tags. `<meta name="author" content="">` above the real
+/// byline, `<h1></h1>` in a header before the article's own — both ordinary,
+/// and both make "take the first match" report the field as ABSENT while the
+/// value sits two elements below. The rule then falls through to the next in
+/// its priority chain, or the property is simply missing, and nothing says why.
+///
+/// Shared by `css` and `attr` because they are the same question asked of
+/// different parts of an element, and two copies of this would drift.
+fn first_meaningful(mut matches: impl Iterator<Item = String>) -> Option<String> {
+    matches.find(|m| !m.trim().is_empty())
+}
+
+/// `selector@attribute`, split on the LAST `@`.
+///
+/// The last, because a selector may legitimately contain one inside a quoted
+/// value — `meta[content="a@b"]@content` — and splitting on the first would cut
+/// the selector in half and leave an attribute nobody asked for.
+fn split_attr(value: &str) -> Option<(&str, &str)> {
+    let (selector, attribute) = value.rsplit_once('@')?;
+    let (selector, attribute) = (selector.trim(), attribute.trim());
+    (!selector.is_empty() && !attribute.is_empty()).then_some((selector, attribute))
+}
+
+/// `Type/path` or just `path`.
+///
+/// A `/` never appears in a compacted schema.org property name, which is what
+/// pages actually publish. The type filter matters because one page carries
+/// several unrelated objects — an `Organization` with a `name`, a `Person` with
+/// a `name`, a `NewsArticle` with a `headline` — and an unscoped `name` takes
+/// whichever the publisher happened to emit first.
+fn split_jsonld(value: &str) -> (Option<&str>, &str) {
+    match value.split_once('/') {
+        Some((kind, path)) if !kind.trim().is_empty() && !path.trim().is_empty() => {
+            (Some(kind.trim()), path.trim())
+        }
+        _ => (None, value.trim()),
+    }
+}
+
+/// Every `<script type="application/ld+json">` on the page, parsed.
+///
+/// A block that is not valid JSON is skipped rather than failing the rule: one
+/// broken widget must not take the page's real metadata with it, and a
+/// surprising number of sites emit two blocks where one is malformed.
+fn json_ld_blocks(document: &str) -> Vec<serde_json::Value> {
+    let Ok(selector) = scraper::Selector::parse(r#"script[type="application/ld+json"]"#) else {
+        return Vec::new();
+    };
+    scraper::Html::parse_fragment(document)
+        .select(&selector)
+        .filter_map(|e| serde_json::from_str(&e.inner_html()).ok())
+        .collect()
+}
+
+/// One block into the objects it actually contains.
+///
+/// Publishers emit three shapes and all three are common: a bare object, an
+/// array of them, and — from every WordPress site running Yoast — a single
+/// object whose `@graph` holds the real ones. Reading only the first shape
+/// means the tool works on hand-written markup and silently finds nothing on
+/// the sites that generate it.
+fn flatten_json_ld(node: serde_json::Value) -> Vec<serde_json::Value> {
+    match node {
+        serde_json::Value::Array(items) => items.into_iter().flat_map(flatten_json_ld).collect(),
+        serde_json::Value::Object(ref map) => match map.get("@graph") {
+            Some(graph) => flatten_json_ld(graph.clone()),
+            None => vec![node],
+        },
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a node declares this `@type`.
+///
+/// `@type` is a string or an array of them — an object can be both a
+/// `NewsArticle` and an `Article` — and the comparison ignores case because
+/// publishers are not consistent about it.
+fn has_type(node: &serde_json::Value, wanted: &str) -> bool {
+    match node.get("@type") {
+        Some(serde_json::Value::String(t)) => t.eq_ignore_ascii_case(wanted),
+        Some(serde_json::Value::Array(types)) => types
+            .iter()
+            .filter_map(|t| t.as_str())
+            .any(|t| t.eq_ignore_ascii_case(wanted)),
+        _ => false,
+    }
+}
+
+/// Follow a dotted path and render what is there as a string.
+///
+/// An array on the way through takes its first element: `author` is routinely
+/// a list even when there is one author, and `author.name` meaning "the first
+/// author's name" is what anybody writing that path intends.
+fn lookup(node: &serde_json::Value, path: &str) -> Option<String> {
+    let mut at = node;
+    for segment in path.split('.') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            return None;
+        }
+        // Step into a list before looking up the key, so `author.name` works
+        // whether `author` is an object or an array of them.
+        if let serde_json::Value::Array(items) = at {
+            at = items.first()?;
+        }
+        at = at.get(segment)?;
+    }
+    if let serde_json::Value::Array(items) = at {
+        at = items.first()?;
+    }
+    match at {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        // An object or a null is not a value a property can hold. Returning its
+        // JSON would store `{"@type":"Person","name":"…"}` as an author.
+        _ => None,
     }
 }
 
@@ -303,12 +445,12 @@ fn evaluate(rule: &ExtractRule, document: &str) -> Option<String> {
 /// by property name — that is the next step. What changed is where the value
 /// lands: a declared property rather than a struct field, so a rule can fill
 /// something the article type gained without this function knowing about it.
-fn assign(object: &mut Object, field: ItemField, value: String) {
+fn assign(object: &mut Object, property: &str, value: String) {
     let trimmed = value.trim().to_string();
     if trimmed.is_empty() {
         return;
     }
-    object.set_text(field.as_str(), trimmed);
+    object.set_text(property, trimmed);
 }
 
 /// The one place a pattern is turned into a `Regex`.
@@ -394,6 +536,28 @@ pub fn validate(rules: &[ExtractRule]) -> std::result::Result<(), String> {
                 build_regex(&rule.value)
                     .map_err(|e| format!("`{}` is not a regex: {e}", rule.value))?;
             }
+            RuleKind::Attr => {
+                let (selector, _) = split_attr(&rule.value).ok_or_else(|| {
+                    format!(
+                        "`{}` is not an attribute rule: write it as \
+                         `selector@attribute`, e.g. `meta[property=\"og:title\"]@content`",
+                        rule.value
+                    )
+                })?;
+                scraper::Selector::parse(selector)
+                    .map_err(|e| format!("`{selector}` is not a CSS selector: {e}"))?;
+            }
+            RuleKind::JsonLd => {
+                let (_, path) = split_jsonld(&rule.value);
+                if path.is_empty() || path.split('.').any(|s| s.trim().is_empty()) {
+                    return Err(format!(
+                        "`{}` is not a JSON-LD path: write a dotted path, \
+                         optionally scoped to a type — `headline`, `author.name`, \
+                         `NewsArticle/datePublished`",
+                        rule.value
+                    ));
+                }
+            }
         }
 
         if rule.field.is_none() && rule.rules.is_empty() {
@@ -453,17 +617,21 @@ pub fn validate(rules: &[ExtractRule]) -> std::result::Result<(), String> {
             }
         }
 
-        if rule.kind == RuleKind::XPath && !rule.rules.is_empty() {
-            // XPath evaluates to a *string value*: for a node, the concatenated
-            // text with every tag stripped. Its children would be handed prose
-            // and would match nothing, silently. CSS keeps the inner markup and
-            // a regex match is a slice of the raw HTML, so both can narrow.
+        if !rule.kind.yields_markup() && !rule.rules.is_empty() {
+            // Asked of the KIND rather than named here, so a kind added later
+            // cannot be forgotten — see `RuleKind::yields_markup`. XPath yields
+            // a node's string value with every tag stripped, an attribute is a
+            // string, and a JSON-LD path is a JSON value; children of any of
+            // them would be handed prose and match nothing, silently, on a rule
+            // that stores fine and prints as though it were in force.
             return Err(format!(
-                "the XPath rule `{}` has rules beneath it, which cannot work: XPath \
+                "the {} rule `{}` has rules beneath it, which cannot work: it \
                  yields text, not markup, so its children would have no elements \
                  left to match. Narrow with a CSS selector (or a regex) and use \
-                 XPath for the value itself",
-                rule.value
+                 {} for the value itself",
+                rule.kind.as_str(),
+                rule.value,
+                rule.kind.as_str()
             ));
         }
 

@@ -8,7 +8,7 @@
 //! Every test here therefore asserts on *content* after a full round trip
 //! through a second database, not merely that the operation succeeded.
 
-use rssa_core::model::{ExtractRule, ItemField, RuleKind};
+use rssa_core::model::{ExtractRule, RuleKind};
 use rssa_core::portable::{Record, Selection};
 use rssa_store::repo::Stored;
 use rssa_store::Store;
@@ -54,7 +54,7 @@ async fn populated() -> Store {
         .set_extract_rules(
             &uri.id,
             &[ExtractRule {
-                field: Some(ItemField::Author),
+                field: Some("author".into()),
                 kind: RuleKind::Css,
                 value: ".byline .author".into(),
                 priority: 10,

@@ -264,7 +264,7 @@ fn flatten_rules(rules: &[ExtractRule], depth: usize, rows: &mut Vec<[String; 5]
             } else {
                 "·".into()
             },
-            format!("{indent}{}", rule.field.map(|f| f.as_str()).unwrap_or("·")),
+            format!("{indent}{}", rule.field.as_deref().unwrap_or("·")),
             rule.kind.as_str().to_string(),
             truncate(&rule.value, 50),
             rule.validation
