@@ -237,3 +237,54 @@ fn the_plugin_list_reports_what_this_build_has() {
         "and the whole record, not a projection: {feed}"
     );
 }
+
+/// A listing piped into `head` ends quietly.
+///
+/// Rust ignores `SIGPIPE` so a closed pipe surfaces as an error, and `println!`
+/// panics on it — so `rssa plugin list | head` ended in "failed printing to
+/// stdout: Broken pipe" and a backtrace, for a command that had done nothing
+/// wrong. `| head`, `| less` and `| grep -q` are how anyone reads a listing.
+///
+/// **A smoke test, not the guard.** A pipeline only panics once a write meets
+/// the closed pipe, and a short listing fits inside the 64 KiB pipe buffer
+/// before the reader exits — so this passes with the fix removed. What bites is
+/// `sigpipe_is_left_at_its_default` in `main.rs`, which reads the disposition
+/// back. This one is kept because it is the shape a user actually types.
+#[test]
+fn a_listing_piped_into_head_does_not_panic() {
+    let rssa = Daemon::start();
+    for _ in 0..40 {
+        rssa.ok(&["topic", "create", &format!("t{}", rand_suffix())]);
+    }
+
+    let out = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(format!(
+            "{} topic list --server http://{} | head -3",
+            env!("CARGO_BIN_EXE_rssa"),
+            rssa.addr
+        ))
+        .output()
+        .expect("the shell should run");
+
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains("panicked") && !stderr.contains("Broken pipe"),
+        "a closed pipe must not be a panic: {stderr}"
+    );
+    assert!(
+        out.status.success(),
+        "and the pipeline must succeed: {stderr}"
+    );
+}
+
+/// A distinct name per topic, without pulling in a random-number crate.
+fn rand_suffix() -> String {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    format!(
+        "{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::SeqCst)
+    )
+}

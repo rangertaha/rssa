@@ -14,6 +14,8 @@ use rssa_client::Client;
 use rssa_core::config::{Config, LogFormat};
 
 fn main() -> Result<()> {
+    restore_sigpipe();
+
     let cli = Cli::parse();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -45,6 +47,51 @@ async fn run(cli: Cli) -> Result<()> {
         // anything that might print to it.
         Some(Command::Mcp { read_only }) => mcp::run(client, read_only).await,
         Some(command) => dispatch(&client, command, cli.json).await,
+    }
+}
+
+/// Die quietly when a pipe closes, the way every other Unix tool does.
+///
+/// Rust ignores `SIGPIPE` so that a closed pipe surfaces as an error, and
+/// `println!` PANICS on that error. So `rssa plugin list | head` ended in
+/// "failed printing to stdout: Broken pipe" and a backtrace, on a command that
+/// had done nothing wrong — and `| head`, `| less` and `| grep -q` are how
+/// anyone reads a listing.
+///
+/// Restoring the default handler makes the process exit on the signal instead,
+/// which is what the shell and the reader on the other end both expect.
+fn restore_sigpipe() {
+    #[cfg(unix)]
+    // SAFETY: called once, before any thread is spawned, with a valid signal
+    // number and the default disposition.
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod sigpipe_tests {
+    /// The default disposition really is restored.
+    ///
+    /// Tested here rather than through a pipe: a pipeline only panics once a
+    /// write actually meets the closed pipe, and a short listing fits inside
+    /// the 64 KiB pipe buffer before the reader exits — so the end-to-end test
+    /// that pipes into `head` cannot fail on demand, and says so. This can:
+    /// `signal` returns the PREVIOUS disposition, so asking twice reveals what
+    /// the first call left behind.
+    #[test]
+    fn sigpipe_is_left_at_its_default() {
+        super::restore_sigpipe();
+
+        // SAFETY: a valid signal number and disposition; the value read back is
+        // restored immediately.
+        let previous = unsafe { libc::signal(libc::SIGPIPE, libc::SIG_DFL) };
+        assert_eq!(
+            previous,
+            libc::SIG_DFL,
+            "`restore_sigpipe` must leave SIGPIPE at its default, or a closed \
+             pipe surfaces as a write error and `println!` panics on it"
+        );
     }
 }
 
