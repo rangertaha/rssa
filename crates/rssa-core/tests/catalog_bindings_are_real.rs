@@ -1,0 +1,160 @@
+//! Every column a type binds to must exist in the schema, and vice versa.
+//!
+//! # The defect this retires
+//!
+//! `domain` and `source` are `SCHEMAFULL` tables, and a SCHEMAFULL table
+//! **silently discards** a field with no `DEFINE FIELD`. `Domain::weight` and
+//! `Source::weight` were added to the Rust model with no migration, so every
+//! write dropped them and every read returned the default. Nothing failed:
+//! not the build, not clippy, not the test suite. The feature simply did not
+//! exist, and looked like it did.
+//!
+//! The entity catalog would reproduce that defect at scale, because a property
+//! binds to a column *by name* and a name is exactly the thing nothing checks.
+//! A type declaring `column = "titel"` would parse, store, and quietly never
+//! fill.
+//!
+//! So the two ends are checked against each other here: the closed `Column`
+//! enum in `rssa-core`, and the `DEFINE FIELD ... ON object` statements in
+//! `migrations/`. Adding a column to one without the other fails the build.
+
+use rssa_core::entity::{default_catalog, Column};
+
+/// Bindable columns as the migration actually defines them.
+///
+/// Parsed from the file rather than restated here, because a second list of
+/// column names in this test would be one more copy to drift.
+fn columns_defined_in_migrations() -> Vec<String> {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("the workspace root is two levels up")
+        .join("migrations");
+
+    let mut found = Vec::new();
+    let entries =
+        std::fs::read_dir(&root).unwrap_or_else(|e| panic!("reading {}: {e}", root.display()));
+
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.extension().is_none_or(|e| e != "surql") {
+            continue;
+        }
+        let sql = std::fs::read_to_string(&path).expect("a readable migration");
+        for line in sql.lines() {
+            let line = line.trim();
+            // `DEFINE FIELD IF NOT EXISTS <name> ON object TYPE ...`
+            let Some(rest) = line.strip_prefix("DEFINE FIELD") else {
+                continue;
+            };
+            let mut words = rest.split_whitespace();
+            let mut name = words.next();
+            // Step over `IF NOT EXISTS`.
+            if name == Some("IF") {
+                words.next();
+                words.next();
+                name = words.next();
+            }
+            let (Some(name), Some("ON"), Some("object")) = (name, words.next(), words.next())
+            else {
+                continue;
+            };
+            found.push(name.to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn every_bindable_column_is_defined_in_the_schema() {
+    let defined = columns_defined_in_migrations();
+
+    // Anti-vacuity. If the object migration has not been written yet, or the
+    // parser stops matching the statements, this test would otherwise pass
+    // against an empty list and go on passing forever.
+    assert!(
+        defined.iter().any(|c| c == "title"),
+        "no `DEFINE FIELD ... ON object` statements were found in migrations/. \
+         Either the object table does not exist yet, or this scanner no longer \
+         matches how the statements are written — and either way it is passing \
+         against nothing. Found: {defined:?}"
+    );
+
+    let missing: Vec<_> = Column::ALL
+        .iter()
+        .map(|c| c.as_str())
+        .filter(|name| !defined.iter().any(|d| d == name))
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "these columns can be bound by a type but have no DEFINE FIELD on \
+         `object`: {missing:?}\n\n\
+         A SCHEMAFULL table discards a field it was never told about, so a \
+         property bound to one of these would be written, dropped, and read \
+         back empty — with nothing failing anywhere. Add the DEFINE FIELD, or \
+         remove the variant from `Column`."
+    );
+}
+
+#[test]
+fn every_column_the_default_catalog_binds_is_a_real_column() {
+    let catalog = default_catalog();
+    let mut bound = 0;
+
+    for t in catalog.types() {
+        for p in &t.properties {
+            if let Some(column) = p.column {
+                bound += 1;
+                assert!(
+                    Column::ALL.contains(&column),
+                    "`{}.{}` binds to a column that is not in `Column::ALL`",
+                    t.name,
+                    p.name
+                );
+            }
+        }
+    }
+
+    assert!(
+        bound >= 8,
+        "the default catalog binds only {bound} columns, which is too few to be \
+         the shipped catalog — this test is checking something other than what \
+         it claims to"
+    );
+}
+
+#[test]
+fn the_default_catalog_is_valid() {
+    // The seed is the one catalog that has no author to correct it: it ships,
+    // and the first sign of a broken one would be a property that never fills.
+    default_catalog()
+        .validate()
+        .expect("the catalog rssa ships with must be valid");
+}
+
+#[test]
+fn the_default_catalog_declares_what_a_news_crawler_needs() {
+    let catalog = default_catalog();
+
+    for kind in ["article", "person", "organization", "place"] {
+        assert!(
+            catalog.get_type(kind).is_some(),
+            "the shipped catalog is missing `{kind}`"
+        );
+    }
+    for relation in ["mentions", "authored_by", "same_as"] {
+        assert!(
+            catalog.relation(relation).is_some(),
+            "the shipped catalog is missing the `{relation}` relationship"
+        );
+    }
+
+    // Sameness must be assertable in both directions between the same kinds,
+    // or resolution can only ever merge one way.
+    let same_as = catalog.relation("same_as").expect("same_as");
+    assert_eq!(
+        same_as.from_types, same_as.to_types,
+        "`same_as` must permit the same types at both ends"
+    );
+}

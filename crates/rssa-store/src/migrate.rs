@@ -39,6 +39,16 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "run_started_index",
         sql: include_str!("../../../migrations/0004_run_started_index.surql"),
     },
+    Migration {
+        version: 5,
+        name: "entity_catalog",
+        sql: include_str!("../../../migrations/0005_entity_catalog.surql"),
+    },
+    Migration {
+        version: 6,
+        name: "objects",
+        sql: include_str!("../../../migrations/0006_objects.surql"),
+    },
 ];
 
 #[derive(Debug, SurrealValue)]
