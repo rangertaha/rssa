@@ -111,6 +111,69 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
 
         Command::Topic(command) => cli::topic::run(client, command, json).await,
 
+        Command::Export {
+            out,
+            objects,
+            links,
+        } => {
+            let jsonl = client.export(objects, links).await?;
+            match out {
+                Some(path) => {
+                    std::fs::write(&path, &jsonl)
+                        .with_context(|| format!("writing {}", path.display()))?;
+                    // To stderr, so `rssa export | gzip` is not corrupted by a
+                    // progress line landing in the middle of the data.
+                    eprintln!(
+                        "wrote {} record(s) to {}",
+                        jsonl.lines().count(),
+                        path.display()
+                    );
+                }
+                None => print!("{jsonl}"),
+            }
+            Ok(())
+        }
+
+        Command::Import { file } => {
+            let jsonl = if file == "-" {
+                use std::io::Read;
+                let mut buf = String::new();
+                std::io::stdin()
+                    .read_to_string(&mut buf)
+                    .context("reading standard input")?;
+                buf
+            } else {
+                std::fs::read_to_string(&file).with_context(|| format!("reading {file}"))?
+            };
+
+            let report = client.import(&jsonl).await?;
+            if json {
+                cli::format::print_json(&report)?;
+            } else {
+                println!("created {}, updated {}", report.created(), report.updated());
+                // Named individually, because "created 2000" hides which half
+                // of a two-thousand-site list actually arrived.
+                for (label, n) in [
+                    ("types", report.types_created),
+                    ("relations", report.relations_created),
+                    ("topics", report.topics_created),
+                    ("domains", report.domains_created),
+                    ("uris", report.uris_created),
+                ] {
+                    if n > 0 {
+                        println!("  {n} {label}");
+                    }
+                }
+                if !report.skipped.is_empty() {
+                    eprintln!("\n{} record(s) skipped:", report.skipped.len());
+                    for why in &report.skipped {
+                        eprintln!("  {why}");
+                    }
+                }
+            }
+            Ok(())
+        }
+
         Command::Search {
             query,
             topic,

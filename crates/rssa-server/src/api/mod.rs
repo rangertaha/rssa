@@ -32,6 +32,7 @@ mod events;
 mod feeds;
 mod items;
 mod plugins;
+mod portable;
 mod topics;
 pub mod websub;
 
@@ -59,6 +60,8 @@ pub fn router(engine: Engine) -> Router {
 
     let api = Router::new()
         .route("/plugins", get(plugins::list))
+        .route("/export", get(portable::export))
+        .route("/import", post(portable::import))
         .route("/stats", get(stats))
         .route("/events", get(events::stream))
         .route("/domains", get(domains::list).post(domains::create))

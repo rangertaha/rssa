@@ -487,6 +487,30 @@ impl Client {
         self.get("/api/v1/stats", &[]).await
     }
 
+    /// The portable export, as JSON Lines.
+    ///
+    /// Handed back as a `String` rather than parsed: the caller is usually
+    /// writing it to a file or to stdout, and re-serialising records it has no
+    /// reason to inspect would only be a chance to change them.
+    pub async fn export(&self, objects: bool, links: bool) -> Result<String> {
+        self.send_text(self.http.get(format!(
+            "{}/api/v1/export?objects={objects}&links={links}",
+            self.base
+        )))
+        .await
+    }
+
+    /// Apply an export. Returns what changed.
+    pub async fn import(&self, jsonl: &str) -> Result<rssa_core::portable::ImportReport> {
+        self.send(
+            self.http
+                .post(format!("{}/api/v1/import", self.base))
+                .header("content-type", "application/x-ndjson")
+                .body(jsonl.to_string()),
+        )
+        .await
+    }
+
     /// Subscribe to the live event stream. This is what drives the TUI.
     ///
     /// Boxed rather than `impl Stream` so the caller can hold it in a struct
@@ -619,6 +643,38 @@ impl Client {
         request: reqwest::RequestBuilder,
     ) -> Result<T> {
         self.send_with_timeout(request, DEFAULT_TIMEOUT).await
+    }
+
+    /// Like [`Self::send`], but hands back the body as text.
+    ///
+    /// For an endpoint whose response is not JSON — the export is JSON Lines,
+    /// a stream of documents rather than one. It shares the auth header and the
+    /// error handling deliberately: a second copy of "read the server's
+    /// `{"error": ...}` and show that instead of a status code" is a second
+    /// copy that will eventually say something different.
+    async fn send_text(&self, mut request: reqwest::RequestBuilder) -> Result<String> {
+        if let Some(token) = &self.token {
+            request = request.bearer_auth(token);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| self.transport_error(e, Some(DEFAULT_TIMEOUT)))?;
+
+        let status = response.status();
+        let body = response.text().await.unwrap_or_default();
+
+        if !status.is_success() {
+            let message = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
+                .unwrap_or_else(|| format!("server returned {status}"));
+            return Err(ClientError::Api {
+                status: status.as_u16(),
+                message,
+            });
+        }
+        Ok(body)
     }
 
     async fn send_with_timeout<T: for<'de> Deserialize<'de>>(

@@ -80,6 +80,38 @@ pub enum Command {
     #[command(subcommand)]
     Topic(topic::TopicCommand),
 
+    /// Write what rssa crawls to a portable file.
+    ///
+    /// Entity types, sites, URIs and their extraction rules, as JSON Lines in
+    /// dependency order. Meant to be read, diffed, kept in version control and
+    /// imported elsewhere — importing is an upsert keyed on host and URL, so a
+    /// curated list merges into an installation that already has data.
+    ///
+    /// This is not a database backup: it carries no items and no fetch history.
+    Export {
+        /// Write here instead of standard output.
+        #[arg(long, short, value_name = "FILE")]
+        out: Option<std::path::PathBuf>,
+
+        /// Include extracted objects. Off by default — the definition is the
+        /// small, shareable thing, and objects can be millions of rows.
+        #[arg(long)]
+        objects: bool,
+
+        /// Include the edges between objects. Implies --objects.
+        #[arg(long)]
+        links: bool,
+    },
+
+    /// Apply a portable export.
+    ///
+    /// Upserts by natural key, so running it twice changes nothing the second
+    /// time and a shared list merges into what is already here.
+    Import {
+        /// The file to read, or `-` for standard input.
+        file: String,
+    },
+
     /// Full-text search across stored items.
     Search {
         /// The query.

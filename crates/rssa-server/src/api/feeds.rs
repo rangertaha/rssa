@@ -388,6 +388,7 @@ pub async fn update(
                 title: request.title.clone().flatten(),
                 clear_title: matches!(request.title, Some(None)),
                 config: request.config,
+                parent: None,
             },
         )
         .await?;

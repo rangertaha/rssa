@@ -340,6 +340,7 @@ pub struct ImportReport {
     pub types_created: usize,
     pub types_updated: usize,
     pub relations_created: usize,
+    pub relations_updated: usize,
     pub topics_created: usize,
     pub domains_created: usize,
     pub domains_updated: usize,
@@ -369,6 +370,10 @@ impl ImportReport {
     }
 
     pub fn updated(&self) -> usize {
-        self.types_updated + self.domains_updated + self.uris_updated + self.objects_updated
+        self.types_updated
+            + self.relations_updated
+            + self.domains_updated
+            + self.uris_updated
+            + self.objects_updated
     }
 }

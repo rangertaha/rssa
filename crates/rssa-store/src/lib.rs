@@ -9,6 +9,7 @@
 
 mod dto;
 mod migrate;
+pub mod portable;
 pub mod repo;
 
 pub use migrate::MIGRATIONS;

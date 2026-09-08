@@ -6,7 +6,7 @@ use crate::Store;
 use rssa_core::model::{DomainId, Uri, UriId, UriStatus};
 use rssa_core::{Error, Result};
 use std::collections::BTreeMap;
-use surrealdb::types::Datetime;
+use surrealdb::types::{Datetime, RecordId};
 use url::Url;
 
 /// The fields `rssa feed update` may change. `None` leaves a field alone, which
@@ -27,6 +27,13 @@ pub struct UriUpdate {
     /// nothing, and `""` stored an empty title that `adopt_title` then refused
     /// to replace, so the feed stayed permanently unnamed and unsearchable.
     pub clear_title: bool,
+    /// Re-parent this URI, or detach it.
+    ///
+    /// Two layers of `Option` because there are three requests, not two:
+    /// `None` leaves the parent alone, `Some(None)` detaches, `Some(Some(id))`
+    /// sets it. The same distinction `clear_title` needs a separate flag for —
+    /// carried in the type here because a parent has no empty string to abuse.
+    pub parent: Option<Option<UriId>>,
     /// Replaces the whole config, like the fields above — retargeting a URI
     /// from the `html` scraper to `feed` must not leave the scraper's selectors
     /// behind for the plugin loader to pick up. An empty map therefore clears
@@ -42,6 +49,7 @@ impl UriUpdate {
             && self.title.is_none()
             && !self.clear_title
             && self.config.is_none()
+            && self.parent.is_none()
     }
 }
 
@@ -252,6 +260,7 @@ impl<'a> Uris<'a> {
                                    ELSE IF $title = NONE THEN title
                                    ELSE $title END,
                      config      = IF $config      = NONE THEN config      ELSE $config      END,
+                     parent      = IF $set_parent THEN $parent ELSE parent END,
                      updated_at  = $now",
             )
             .bind(("tb", table::URI))
@@ -262,6 +271,16 @@ impl<'a> Uris<'a> {
             .bind(("title", update.title))
             .bind(("clear_title", update.clear_title))
             .bind(("config", config_json))
+            // `$parent = NONE` is how a DETACH is spelled, so "was a parent
+            // given?" cannot be asked of the value itself — hence the flag.
+            .bind(("set_parent", update.parent.is_some()))
+            .bind((
+                "parent",
+                update
+                    .parent
+                    .flatten()
+                    .map(|p| RecordId::new(table::URI, p.0.as_str())),
+            ))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
             .map_err(|e| db_err("updating a URI", e))?;
