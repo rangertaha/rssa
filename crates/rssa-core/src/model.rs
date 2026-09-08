@@ -44,6 +44,8 @@ id_type!(/// Identifier of an [`Item`] record.
     ItemId);
 id_type!(/// Identifier of a [`Topic`] record.
     TopicId);
+id_type!(/// Identifier of a [`Subscription`] record.
+    SubscriptionId);
 
 /// A site items are collected from — the root of a `DOMAIN -> URI` tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -510,6 +512,93 @@ pub struct Item {
     pub starred: bool,
     #[serde(default)]
     pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// A WebSub subscription: a hub that pushes to us instead of us polling it.
+///
+/// # Why this exists
+///
+/// Polling sets a floor under latency that tuning cannot remove — an `@hourly`
+/// feed is thirty minutes stale on average. A feed advertising
+/// `<link rel="hub">` can be subscribed to instead, and the hub posts within
+/// seconds of publication. Latency falls to about two seconds and request
+/// volume falls with it, because a subscribed feed is no longer polled.
+///
+/// # A delivery is a trigger, not content
+///
+/// When a hub posts, rssa **fetches the feed itself** rather than believing the
+/// body it was handed. That is deliberate:
+///
+/// - There is no path for foreign content to enter the pipeline, so a forged
+///   delivery can at worst make rssa re-read a feed it already tracks.
+/// - The fetch is conditional, so an unchanged feed costs a 304.
+/// - It needs no new plumbing: the merge lane keeps one entry point.
+///
+/// The cost is one request per *publication* rather than per *poll*, which is
+/// far cheaper than what it replaces. Using the delivered body directly is a
+/// later optimisation, and it would have to carry its own verification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Subscription {
+    pub id: SubscriptionId,
+    pub uri: UriId,
+    /// The hub we subscribed at.
+    pub hub: String,
+    /// The feed's canonical `rel="self"`, which is what the hub publishes
+    /// under — not necessarily the URL rssa fetches it from.
+    pub topic: String,
+    pub state: SubscriptionState,
+    /// When the hub's lease lapses. A lapsed subscription does not fail loudly;
+    /// it goes quiet, so this is renewed ahead of time rather than on error.
+    pub lease_expires_at: Option<DateTime<Utc>>,
+    pub last_delivery_at: Option<DateTime<Utc>>,
+    pub deliveries: u64,
+    pub last_error: Option<String>,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Where a subscription is in its life.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SubscriptionState {
+    /// Subscribe sent; the hub has not verified yet.
+    Pending,
+    /// Verified. Deliveries expected.
+    Active,
+    /// The hub refused, or verification never arrived.
+    Failed,
+    /// Unsubscribed, or the feed stopped advertising a hub.
+    Disabled,
+}
+
+impl SubscriptionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Active => "active",
+            Self::Failed => "failed",
+            Self::Disabled => "disabled",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "pending" => Self::Pending,
+            "active" => Self::Active,
+            "failed" => Self::Failed,
+            "disabled" => Self::Disabled,
+            _ => return None,
+        })
+    }
+
+    /// Whether the scheduler should skip polling this URI.
+    ///
+    /// Only `Active`. A pending subscription may never be verified, and a
+    /// failed one certainly will not deliver — treating either as push would
+    /// mean a feed that silently stops updating, which is worse than polling it
+    /// unnecessarily.
+    pub fn replaces_polling(self) -> bool {
+        matches!(self, Self::Active)
+    }
 }
 
 /// One execution of one URI, for history and for the TUI's activity view.

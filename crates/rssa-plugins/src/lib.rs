@@ -21,6 +21,7 @@ pub mod exporters;
 pub mod http;
 pub mod robots;
 pub mod stages;
+pub mod websub;
 
 use rssa_core::registry::{Registry, RegistryBuilder};
 use rssa_core::Result;
