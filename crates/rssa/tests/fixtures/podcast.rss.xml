@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/" version="2.0">
+  <channel>
+    <title>The Signal Path</title>
+    <link>https://example.fm/signal-path</link>
+    <description>Conversations about instruments.</description>
+    <itunes:author>Example FM</itunes:author>
+    <itunes:explicit>false</itunes:explicit>
+    <item>
+      <title>Episode 42: The Oscilloscope</title>
+      <link>https://example.fm/signal-path/42</link>
+      <guid isPermaLink="false">54nAGcIl-0042</guid>
+      <pubDate>Mon, 07 Sep 2026 05:00:00 -0000</pubDate>
+      <description>Why the trace is green.</description>
+      <enclosure url="https://media.example.fm/signal-path/42.mp3" length="27182818" type="audio/mpeg"/>
+      <itunes:duration>00:48:12</itunes:duration>
+      <itunes:episode>42</itunes:episode>
+    </item>
+  </channel>
+</rss>

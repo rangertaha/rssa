@@ -409,7 +409,7 @@ impl Origin {
                 }
 
                 let response = respond(&path, robots, conditional);
-                let _ = stream.write_all(response.as_bytes());
+                let _ = stream.write_all(&response);
                 let _ = stream.flush();
             }
         });
@@ -454,8 +454,15 @@ impl Origin {
 /// The ETag the feed carries, so a conditional request can be recognised.
 const ETAG: &str = "feed-v1";
 
-/// One HTTP response, headers and all.
-fn respond(path: &str, robots: &str, conditional: bool) -> String {
+/// One HTTP response, headers and all, as BYTES.
+///
+/// Bytes rather than a `String` because one fixture is ISO-8859-1 and the whole
+/// point of it is that its bytes arrive unchanged. Building the response as a
+/// `String` re-encoded every byte above 0x7F as UTF-8 on the way out, so the
+/// daemon received `MichÃ¨le` — the classic double-encoding signature — and the
+/// test that was meant to prove rssa decodes Latin-1 correctly was failing on
+/// the harness instead.
+fn respond(path: &str, robots: &str, conditional: bool) -> Vec<u8> {
     if path == "/robots.txt" {
         return with_body("200 OK", "text/plain", robots.to_string(), false);
     }
@@ -464,10 +471,25 @@ fn respond(path: &str, robots: &str, conditional: bool) -> String {
     // fetching is the thing worth testing about it.
     if path == "/feed.xml" {
         if conditional {
-            return "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".to_string();
+            return b"HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".to_vec();
         }
         let (content_type, body) = document(path);
         return with_body("200 OK", content_type, body, true);
+    }
+
+    // Anything under `/fixtures/` is a document from `tests/fixtures`, served
+    // as bytes with the content type its extension implies — the real feeds of
+    // `config/feeds.master.toml`, in the shapes they actually publish.
+    if let Some(name) = path.strip_prefix("/fixtures/") {
+        return match fixture(name) {
+            Some((content_type, bytes)) => with_bytes("200 OK", content_type, &bytes),
+            None => with_body(
+                "404 Not Found",
+                "text/plain",
+                "no such fixture".into(),
+                false,
+            ),
+        };
     }
 
     match path {
@@ -485,7 +507,53 @@ fn respond(path: &str, robots: &str, conditional: bool) -> String {
     }
 }
 
-fn with_body(status: &str, content_type: &str, body: String, validators: bool) -> String {
+/// One of `tests/fixtures`, as `(content type, bytes)`.
+///
+/// Read as BYTES, not as a string: one of them is ISO-8859-1 on purpose, and
+/// the charset it declares is the point of it.
+fn fixture(name: &str) -> Option<(&'static str, Vec<u8>)> {
+    // No traversal: a test origin is still a server.
+    if name.contains('/') || name.contains("..") {
+        return None;
+    }
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name);
+    let bytes = std::fs::read(path).ok()?;
+
+    let content_type = if name.ends_with(".json") {
+        "application/json"
+    } else if name.ends_with(".rdf.xml") {
+        "application/rdf+xml"
+    } else if name.ends_with(".atom.xml") {
+        "application/atom+xml"
+    } else {
+        // The one fixture that is not UTF-8 says so in its Content-Type, which
+        // is how a real publisher of a Latin-1 feed announces it.
+        if name.starts_with("latin1") {
+            "application/rss+xml; charset=ISO-8859-1"
+        } else {
+            "application/rss+xml"
+        }
+    };
+
+    Some((content_type, bytes))
+}
+
+/// A response whose body is bytes rather than text.
+fn with_bytes(status: &str, content_type: &str, body: &[u8]) -> Vec<u8> {
+    let mut out = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    out.extend_from_slice(body);
+    out
+}
+
+fn with_body(status: &str, content_type: &str, body: String, validators: bool) -> Vec<u8> {
     let etag = if validators {
         format!("ETag: \"{ETAG}\"\r\n")
     } else {
@@ -496,6 +564,7 @@ fn with_body(status: &str, content_type: &str, body: String, validators: bool) -
          Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
         body.len()
     )
+    .into_bytes()
 }
 
 /// What the origin serves, by path.

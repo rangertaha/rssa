@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/" version="2.0">
+  <channel>
+    <title>NYT &gt; World News</title>
+    <link>https://www.nytimes.com/section/world</link>
+    <description/>
+    <item>
+      <title>A City Rebuilds, One Street at a Time</title>
+      <link>https://www.nytimes.com/2026/09/07/world/city-rebuilds.html</link>
+      <guid isPermaLink="true">https://www.nytimes.com/2026/09/07/world/city-rebuilds.html</guid>
+      <description>Two years after the quake, the work is visible from the hills.</description>
+      <dc:creator>Beatriz Alvarez</dc:creator>
+      <pubDate>Mon, 07 Sep 2026 09:00:05 +0000</pubDate>
+      <category domain="http://www.nytimes.com/namespaces/keywords/des">Earthquakes</category>
+      <category domain="http://www.nytimes.com/namespaces/keywords/nyt_geo">Chile</category>
+      <media:content url="https://static01.nyt.com/images/2026/09/07/world/city.jpg" medium="image" height="600" width="900"/>
+    </item>
+  </channel>
+</rss>

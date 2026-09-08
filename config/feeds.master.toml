@@ -1,0 +1,101 @@
+# A master list of real news feeds, for testing rssa against the shapes the
+# world actually publishes.
+#
+# It is two things at once, on purpose:
+#
+#   * **A list you can import.** Every entry is a real, public feed. See
+#     `## Use` below.
+#   * **The index for the end-to-end suite.** Each entry names a `fixture`: a
+#     local document in the same shape, served over real HTTP by the test
+#     origin. That is what CI runs — a test suite that depends on the internet
+#     is a test suite that fails when a publisher has an outage, and one that
+#     hammers other people's servers on every push.
+#
+# The live URLs are checked by an opt-in test that is not run in CI:
+#
+#     cargo test -p rssa --test feed_formats_end_to_end -- --ignored
+#
+# Run it when you want to know whether the world still looks like the fixtures.
+# When it disagrees, the fixture is what needs updating — that is the point of
+# keeping both.
+#
+# ## Use
+#
+#     rssa feed create https://feeds.bbci.co.uk/news/world/rss.xml -s '@hourly'
+#
+# ## Coverage
+#
+# The list is chosen for VARIETY, not popularity: every format rssa claims to
+# read, and the awkward shapes that have produced real defects — HTML inside a
+# description, entries with no date, a `guid` that is not a URL, enclosures,
+# and a feed that is not UTF-8.
+
+[[feeds]]
+name = "BBC News — World"
+url = "https://feeds.bbci.co.uk/news/world/rss.xml"
+format = "rss2"
+fixture = "bbc-world.rss.xml"
+notes = "RSS 2.0 with `media:thumbnail`. Plain-text descriptions, guids that are not links."
+
+[[feeds]]
+name = "The Guardian — World"
+url = "https://www.theguardian.com/world/rss"
+format = "rss2"
+fixture = "guardian-world.rss.xml"
+notes = "RSS 2.0 with Dublin Core (`dc:creator`, `dc:date`) and HTML inside the description."
+
+[[feeds]]
+name = "The New York Times — World"
+url = "https://rss.nytimes.com/services/xml/rss/nyt/World.xml"
+format = "rss2"
+fixture = "nyt-world.rss.xml"
+notes = "RSS 2.0 with `media:content` and multiple `category` elements per item."
+
+[[feeds]]
+name = "Hacker News — front page"
+url = "https://news.ycombinator.com/rss"
+format = "rss2"
+fixture = "hacker-news.rss.xml"
+notes = "Minimal RSS 2.0: no dates at all on items, and the description is a link to the comments."
+
+[[feeds]]
+name = "Ars Technica"
+url = "https://feeds.arstechnica.com/arstechnica/index"
+format = "rss2"
+fixture = "ars-technica.rss.xml"
+notes = "RSS 2.0 with `content:encoded` carrying the full article as HTML — what the `fields` stage and `normalize` are for."
+
+[[feeds]]
+name = "Slashdot"
+url = "http://rss.slashdot.org/Slashdot/slashdotMain"
+format = "rdf"
+fixture = "slashdot.rdf.xml"
+notes = "RSS 1.0 / RDF, still in the wild. A different root element and namespace from RSS 2.0 entirely."
+
+[[feeds]]
+name = "Daring Fireball"
+url = "https://daringfireball.net/feeds/main"
+format = "atom"
+fixture = "daring-fireball.atom.xml"
+notes = "Atom 1.0. `<id>` is a `tag:` URI — globally unique, so it must NOT be scoped per feed."
+
+[[feeds]]
+name = "JSON Feed — the specification's own"
+url = "https://www.jsonfeed.org/feed.json"
+format = "json"
+fixture = "jsonfeed.json"
+notes = "JSON Feed 1.1: `content_html`, `date_published`, `authors`."
+
+[[feeds]]
+name = "A podcast"
+url = "https://feeds.simplecast.com/54nAGcIl"
+format = "rss2"
+fixture = "podcast.rss.xml"
+notes = "RSS 2.0 with `<enclosure>` and the iTunes namespace — items whose payload is a media file."
+
+[[feeds]]
+name = "A feed that is not UTF-8"
+url = "https://www.lemonde.fr/rss/une.xml"
+format = "rss2"
+fixture = "latin1.rss.xml"
+notes = "Declares `charset=ISO-8859-1`. Decoding it as UTF-8 loses a byte per accented character, permanently — `fingerprint` hashes the mojibake."

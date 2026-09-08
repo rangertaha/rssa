@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:media="http://search.yahoo.com/mrss/" version="2.0">
+  <channel>
+    <title>World news | The Guardian</title>
+    <link>https://www.theguardian.com/world</link>
+    <description>Latest World news</description>
+    <item>
+      <title>Harvest is early across the south</title>
+      <link>https://www.theguardian.com/world/2026/sep/07/harvest-early-south</link>
+      <description>&lt;p&gt;Growers report the earliest harvest in four decades, with &lt;a href="https://www.theguardian.com/environment"&gt;climate scientists&lt;/a&gt; pointing to a warm spring.&lt;/p&gt;&lt;p&gt;Continue reading...&lt;/p&gt;</description>
+      <category domain="https://www.theguardian.com/world/agriculture">Agriculture</category>
+      <category domain="https://www.theguardian.com/environment/climate-crisis">Climate crisis</category>
+      <pubDate>Mon, 07 Sep 2026 07:00:22 GMT</pubDate>
+      <guid>https://www.theguardian.com/world/2026/sep/07/harvest-early-south</guid>
+      <dc:creator>Alice Nowak</dc:creator>
+      <dc:date>2026-09-07T07:00:22Z</dc:date>
+    </item>
+  </channel>
+</rss>

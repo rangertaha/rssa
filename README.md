@@ -91,6 +91,13 @@ rssa mcp --read-only     # only the tools that read
 rssa health
 ```
 
+[`config/feeds.master.toml`](config/feeds.master.toml) is a list of real news
+feeds to get started with — chosen for variety rather than popularity, so it
+covers RSS 2.0, RSS 1.0/RDF, Atom, JSON Feed, a podcast with enclosures and one
+feed that is not UTF-8. It doubles as the index for the end-to-end suite: every
+entry names a local fixture in the same shape, which is what CI actually
+fetches.
+
 `-s` is repeatable: a feed can carry as many schedules as you like, and each
 gets its own timer. Cron expressions, `@hourly`-style macros and `@every 15m`
 intervals all work.

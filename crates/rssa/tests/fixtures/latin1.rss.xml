@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="ISO-8859-1"?>
+<rss version="2.0">
+  <channel>
+    <title>Le Monde - Une</title>
+    <link>https://www.lemonde.fr/</link>
+    <description>Les dernières nouvelles</description>
+    <item>
+      <title>Michèle et le café du matin</title>
+      <link>https://www.lemonde.fr/2026/09/07/cafe-du-matin</link>
+      <guid>https://www.lemonde.fr/2026/09/07/cafe-du-matin</guid>
+      <pubDate>Mon, 07 Sep 2026 06:30:00 +0200</pubDate>
+      <description>Un article sur les habitudes matinales.</description>
+    </item>
+  </channel>
+</rss>

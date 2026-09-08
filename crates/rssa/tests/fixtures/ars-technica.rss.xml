@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
+  <channel>
+    <title>Ars Technica</title>
+    <link>https://arstechnica.com</link>
+    <description>Serving the Technologist</description>
+    <item>
+      <title>The quiet return of the desktop computer</title>
+      <link>https://arstechnica.com/gadgets/2026/09/quiet-return-desktop/</link>
+      <guid isPermaLink="false">https://arstechnica.com/?p=2031887</guid>
+      <dc:creator>Sam Okonjo</dc:creator>
+      <pubDate>Mon, 07 Sep 2026 11:30:19 +0000</pubDate>
+      <description>Sales are up for the first time since 2011.</description>
+      <content:encoded>&lt;div class="promo"&gt;&lt;h1&gt;Subscribe to Ars&lt;/h1&gt;&lt;/div&gt;&lt;article class="post"&gt;&lt;h1&gt;The quiet return of the desktop computer&lt;/h1&gt;&lt;p class="byline"&gt;Sam Okonjo&lt;/p&gt;&lt;p&gt;Sales are up for the first time since 2011, and the reasons are not the ones anyone expected.&lt;/p&gt;&lt;/article&gt;</content:encoded>
+    </item>
+  </channel>
+</rss>

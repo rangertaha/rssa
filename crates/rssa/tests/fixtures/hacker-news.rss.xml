@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0">
+  <channel>
+    <title>Hacker News</title>
+    <link>https://news.ycombinator.com/</link>
+    <description>Links for the intellectually curious, ranked by readers.</description>
+    <item>
+      <title>A garbage collector written in 200 lines</title>
+      <link>https://example.dev/gc-in-200-lines</link>
+      <comments>https://news.ycombinator.com/item?id=44120001</comments>
+      <description>&lt;a href="https://news.ycombinator.com/item?id=44120001"&gt;Comments&lt;/a&gt;</description>
+    </item>
+    <item>
+      <title>Show HN: I mapped every level crossing in the country</title>
+      <link>https://example.dev/level-crossings</link>
+      <comments>https://news.ycombinator.com/item?id=44120002</comments>
+      <description>&lt;a href="https://news.ycombinator.com/item?id=44120002"&gt;Comments&lt;/a&gt;</description>
+    </item>
+  </channel>
+</rss>

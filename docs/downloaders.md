@@ -155,6 +155,22 @@ have sent, rather than joining it — setting `Accept` overrides the plugin's ow
 `Accept` rather than adding a second one, which is what an API expecting a
 vendor media type needs.
 
+## The formats, and what is tested against them
+
+[`config/feeds.master.toml`](../config/feeds.master.toml) lists a real feed for
+each format rssa reads, with a local fixture in the same shape beside it. The
+end-to-end suite serves those fixtures over HTTP to a real daemon and asserts
+every one produces items with a title, a link and an identity —
+`crates/rssa/tests/feed_formats_end_to_end.rs`. An opt-in test in the same file
+checks the live URLs:
+
+```bash
+cargo test -p rssa --test feed_formats_end_to_end -- --ignored --nocapture
+```
+
+It reports per feed rather than failing on one, because a publisher having a bad
+afternoon is not a defect here; it fails only if nothing at all is reachable.
+
 ## Encodings
 
 A response is decoded with the charset its `Content-Type` declares, falling

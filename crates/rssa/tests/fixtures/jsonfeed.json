@@ -1,0 +1,18 @@
+{
+  "version": "https://jsonfeed.org/version/1.1",
+  "title": "JSON Feed",
+  "home_page_url": "https://www.jsonfeed.org/",
+  "feed_url": "https://www.jsonfeed.org/feed.json",
+  "description": "A feed of news about JSON Feed",
+  "items": [
+    {
+      "id": "https://www.jsonfeed.org/2026/09/07/version-1-1-turns-nine/",
+      "url": "https://www.jsonfeed.org/2026/09/07/version-1-1-turns-nine/",
+      "title": "Version 1.1 Turns Nine",
+      "content_html": "<p>Still no XML in sight.</p>",
+      "date_published": "2026-09-07T10:00:00-07:00",
+      "authors": [{ "name": "Brent Simmons" }],
+      "tags": ["meta", "formats"]
+    }
+  ]
+}
