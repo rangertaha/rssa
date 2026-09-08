@@ -1,7 +1,11 @@
 # rssa
 
-A modular, extensible, plugin-based news aggregation framework in Rust, with an
-embedded database and an htop-shaped terminal interface.
+A global news service in Rust. It crawls news sites on a schedule, extracts
+what it finds by rules you can edit, and builds a **typed entity graph** — the
+articles, and the people, organisations and places they are about.
+
+Modular and plugin-based throughout, with an embedded database and an
+htop-shaped terminal interface.
 
 ![rssa system architecture](docs/diagrams/architecture.svg)
 
@@ -86,7 +90,7 @@ rssa
 # Desktop app: the same engine, in the background, with a window.
 # See crates/rssa-desktop/README.md — it is built separately.
 
-# Serve the aggregator to an AI agent over MCP, on stdin/stdout.
+# Serve the news service to an AI agent over MCP, on stdin/stdout.
 rssa mcp
 rssa mcp --read-only     # only the tools that read
 

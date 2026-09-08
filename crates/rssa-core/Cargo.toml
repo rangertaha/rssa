@@ -1,6 +1,6 @@
 [package]
 name = "rssa-core"
-description = "Core types, plugin traits, registry and message bus for the rssa news aggregation framework"
+description = "Core types, plugin traits, registry and message bus for the rssa global news service"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

@@ -1,4 +1,4 @@
-# MCP: the aggregator as agent tools
+# MCP: the news service as agent tools
 
 ![rssa system architecture](diagrams/architecture.svg)
 

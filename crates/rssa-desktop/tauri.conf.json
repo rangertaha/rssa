@@ -29,7 +29,7 @@
       "icons/icon.png"
     ],
     "category": "News",
-    "shortDescription": "A news aggregator that runs in the background",
-    "longDescription": "rssa fetches the feeds you track on a schedule and keeps them in a local database. This app runs the aggregator in the background and shows what it is doing."
+    "shortDescription": "A global news service that runs in the background",
+    "longDescription": "rssa crawls the news sites you track on a schedule and builds a typed entity graph in a local database. This app runs the service in the background and shows what it is doing."
   }
 }

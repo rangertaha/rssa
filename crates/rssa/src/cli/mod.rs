@@ -18,7 +18,7 @@ use std::path::PathBuf;
 #[command(
     name = "rssa",
     version,
-    about = "RSS aggregator — a modular, plugin-based news aggregation framework",
+    about = "A global news service — crawls news sites and builds a typed entity graph",
     long_about = None,
     after_help = "Run `rssa` with no arguments to open the TUI.",
     disable_help_subcommand = true
@@ -94,7 +94,7 @@ pub enum Command {
         limit: usize,
     },
 
-    /// Serve the aggregator to AI agents over MCP, on stdin/stdout.
+    /// Serve the news service to AI agents over MCP, on stdin/stdout.
     ///
     /// Every tool is one call against the same API this CLI uses, so an agent
     /// can do what you can do at the terminal. Point a client at

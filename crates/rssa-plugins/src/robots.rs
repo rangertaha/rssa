@@ -10,7 +10,7 @@
 //! Failure is deliberately **permissive**: a host with no `robots.txt`, or one
 //! that cannot be reached, is treated as allowing everything. That is what the
 //! standard says a missing file means, and refusing to fetch anything because a
-//! side-channel request failed would take the whole aggregator down with it.
+//! side-channel request failed would take the whole crawler down with it.
 //!
 //! But permissive and *durable* are different things, and conflating them is a
 //! real breach. "No rules" and "we could not ask" are cached separately: an

@@ -1,4 +1,4 @@
-//! Core of the `rssa` news aggregation framework.
+//! Core of the `rssa` global news service.
 //!
 //! This crate holds everything a plugin author needs and nothing else: the
 //! domain types that flow between lanes, the three plugin traits, the registry

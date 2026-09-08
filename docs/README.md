@@ -1,6 +1,6 @@
 # rssa documentation
 
-A modular, plugin-based news aggregation framework in Rust.
+A global news service in Rust: crawls news sites and builds a typed entity graph.
 
 Every page here opens with a diagram and explains it underneath. Nothing is
 introduced in prose that you have not already seen drawn.
@@ -34,7 +34,7 @@ and every enabled exporter receives the result.
 | [Configuration](config.md) | `config.toml`, and where it is found |
 | [HTTP API](api.md) | Endpoints and the live event stream |
 | [TUI](tui.md) | Screen layout and key bindings |
-| [MCP](mcp.md) | Serving the aggregator to AI agents, and the tool list |
+| [MCP](mcp.md) | Serving the news service to AI agents, and the tool list |
 | [Desktop app](../crates/rssa-desktop/README.md) | Running the engine in the background, with a window |
 | [Extending rssa](contributing.md) | The standards this project keeps, the guards, and how to add a plugin |
 

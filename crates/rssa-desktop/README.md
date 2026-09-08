@@ -1,6 +1,6 @@
 # rssa desktop
 
-The aggregator, running in the background, with a window to watch it.
+The news service, running in the background, with a window to watch it.
 
 ```bash
 cd crates/rssa-desktop
@@ -65,8 +65,8 @@ becomes a panic and no window at all.
 ## In the background
 
 Closing the window hides it; the engine keeps fetching. Quit from the tray icon.
-A feed on `@hourly` that only polls while you are looking at it is not an
-aggregator.
+A feed on `@hourly` that only polls while you are looking at it is not a news
+service.
 
 ## The window
 

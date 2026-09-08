@@ -220,7 +220,7 @@ impl BackoffConfig {
 
 /// How long history is kept.
 ///
-/// Without this an aggregator grows without bound: a hundred feeds polled
+/// Without this the service grows without bound: a hundred feeds polled
 /// hourly is millions of rows a year, and almost none of it is ever read again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

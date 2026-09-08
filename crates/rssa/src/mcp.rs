@@ -1,4 +1,4 @@
-//! `rssa mcp` — the aggregator as a set of tools an agent can call.
+//! `rssa mcp` — the news service as a set of tools an agent can call.
 //!
 //! This is the [Model Context Protocol] server. It speaks JSON-RPC over stdio,
 //! which is what every MCP client (Claude Code, Claude Desktop, an SDK agent)
@@ -728,7 +728,7 @@ impl ServerHandler for Rssa {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("rssa", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "rssa is a news aggregator. Feeds are fetched on a schedule and \
+                "rssa is a global news service. Feeds are fetched on a schedule and \
                  their items stored; `search` and `list_items` are how you read \
                  them, `list_feeds` and `create_feed` how you manage what is \
                  tracked. Topics are tags applied by hand — nothing derives \

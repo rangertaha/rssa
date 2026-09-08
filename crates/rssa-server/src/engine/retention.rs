@@ -1,6 +1,6 @@
 //! The retention sweep.
 //!
-//! An aggregator that never forgets grows without bound: a hundred feeds polled
+//! A news service that never forgets grows without bound: a hundred feeds polled
 //! hourly is millions of rows a year, and almost none of it is read twice. This
 //! task deletes what has aged out, on a timer, in the background.
 //!

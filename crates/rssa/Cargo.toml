@@ -1,6 +1,6 @@
 [package]
 name = "rssa"
-description = "RSS aggregator: a modular, plugin-based news aggregation framework"
+description = "A global news service: crawls news sites and builds a typed entity graph"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

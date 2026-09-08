@@ -3,7 +3,7 @@
 
 [package]
 name = "rssa-desktop"
-description = "Desktop front end for rssa: runs the aggregator in the background"
+description = "Desktop front end for rssa: runs the news service in the background"
 version = "0.1.1"
 edition = "2021"
 rust-version = "1.85"

@@ -118,7 +118,7 @@ a redirect crosses to another origin.
 Failure is deliberately permissive. A host with no robots.txt, or one that
 cannot be reached or parsed, is treated as allowing everything — that is what
 the standard says a missing file means, and refusing to fetch anything because
-a side-channel request failed would take the aggregator down with it.
+a side-channel request failed would take the crawler down with it.
 
 Permissive is not the same as durable, though, and the cache keeps the two
 apart. An *answer* — the file, or a 404 saying there is none — is trusted for

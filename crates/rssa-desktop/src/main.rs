@@ -1,4 +1,4 @@
-//! The rssa desktop app: the aggregator, running in the background.
+//! The rssa desktop app: the news service, running in the background.
 //!
 //! # What it is
 //!
@@ -42,7 +42,7 @@ struct Running {
     ///
     /// `None` when the app attached to a daemon that was already running: that
     /// engine belongs to whoever started it, and quitting the window must not
-    /// stop the aggregator the machine was relying on.
+    /// stop the news service the machine was relying on.
     shutdown: Option<CancellationToken>,
 }
 
@@ -225,8 +225,8 @@ fn main() {
         })
         .on_window_event(|window, event| {
             // Closing the window HIDES it. The whole point of this app is that
-            // the aggregator keeps running: a feed on `@hourly` that only polls
-            // while you are looking at it is not an aggregator. Quit from the
+            // the service keeps running: a feed on `@hourly` that only polls
+            // while you are looking at it is not a news service. Quit from the
             // tray.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
