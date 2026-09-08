@@ -1,0 +1,21 @@
+[package]
+name = "rssa-data"
+description = "The news sites rssa ships knowing about, and the recorded pages its rules are tested against"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+# The recorded pages. OFF by default, because they are megabytes of other
+# people's HTML and the shipped binary has no use for them — only tests do.
+fixtures = []
+
+[dependencies]
+rssa-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true

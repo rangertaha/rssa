@@ -305,12 +305,12 @@ fn the_defaults_are_valid_rules() {
     // The whole set goes through the same validator the API uses. Nothing else
     // compiles this file, so without it a typo in a selector ships as a rule
     // that silently never fires.
-    validate(&rssa_core::microdata::microdata()).expect("the shipped default rules must be valid");
+    validate(&rssa_data::microdata()).expect("the shipped default rules must be valid");
 }
 
 #[test]
 fn the_defaults_read_an_open_graph_page() {
-    let found = extract_for_test(&rssa_core::microdata::microdata(), OG_ONLY);
+    let found = extract_for_test(&rssa_data::microdata(), OG_ONLY);
 
     assert_eq!(
         found.get("title").map(String::as_str),
@@ -345,7 +345,7 @@ fn the_defaults_read_an_open_graph_page() {
 
 #[test]
 fn the_defaults_read_a_json_ld_page() {
-    let found = extract_for_test(&rssa_core::microdata::microdata(), JSONLD_ONLY);
+    let found = extract_for_test(&rssa_data::microdata(), JSONLD_ONLY);
 
     assert_eq!(
         found.get("title").map(String::as_str),
@@ -378,7 +378,7 @@ fn open_graph_outranks_json_ld_when_a_page_has_both() {
         r#"<script type="application/ld+json">
            {"@type":"NewsArticle","headline":"A stale headline"}</script></head>"#,
     );
-    let found = extract_for_test(&rssa_core::microdata::microdata(), &both);
+    let found = extract_for_test(&rssa_data::microdata(), &both);
     assert_eq!(
         found.get("title").map(String::as_str),
         Some("La BCE maintient ses taux")
@@ -395,7 +395,7 @@ fn a_placeholder_date_falls_through_rather_than_stopping_the_chain() {
       <script type="application/ld+json">
       {"@type":"NewsArticle","datePublished":"2026-09-08T09:00:00Z"}</script>
     </head></html>"#;
-    let found = extract_for_test(&rssa_core::microdata::microdata(), page);
+    let found = extract_for_test(&rssa_data::microdata(), page);
     assert_eq!(
         found.get("published_at").map(String::as_str),
         Some("2026-09-08T09:00:00Z")
@@ -407,7 +407,7 @@ fn a_page_with_nothing_but_a_headline_still_gives_a_title() {
     // The floor. Every rule above this is a fallback chain and `<h1>` is what
     // is left, so a page with no metadata at all is still worth something.
     let found = extract_for_test(
-        &rssa_core::microdata::microdata(),
+        &rssa_data::microdata(),
         "<html><body><h1>Just a headline</h1></body></html>",
     );
     assert_eq!(
@@ -470,24 +470,8 @@ fn the_defaults_never_overwrite_what_the_feed_already_gave() {
     // subheading, on every feed that ships full content.
     let fragment = "<div><h1>A subheading inside the body</h1><p>…</p></div>";
 
-    let mut object = rssa_core::model::Object {
-        id: None,
-        kind: "article".into(),
-        key: "k".into(),
-        uri: rssa_core::model::UriId::new("u"),
-        domain: rssa_core::model::DomainId::new("d"),
-        properties: std::collections::BTreeMap::from([(
-            "title".to_string(),
-            rssa_core::entity::PropertyValue::Text("The title the feed gave".into()),
-        )]),
-        property_source: Default::default(),
-        fetched_at: chrono::Utc::now(),
-        topics: Vec::new(),
-        provenance: Vec::new(),
-        read: false,
-        starred: false,
-        extra: Default::default(),
-    };
+    let mut object = rssa_core::model::Object::empty("article");
+    object.set_text("title", "The title the feed gave");
 
     rssa_plugins::stages::fields::apply_rules(&[], fragment, &mut object);
 

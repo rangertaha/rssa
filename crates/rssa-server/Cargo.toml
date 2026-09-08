@@ -10,6 +10,7 @@ authors.workspace = true
 
 [dependencies]
 rssa-core.workspace = true
+rssa-data.workspace = true
 rssa-store.workspace = true
 rssa-plugins.workspace = true
 anyhow.workspace = true

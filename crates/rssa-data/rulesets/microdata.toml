@@ -1,0 +1,262 @@
+# The default extraction rules: the metadata almost every news site publishes.
+#
+# This is a SHARED ruleset. It is not written for any one site; it is applied to
+# every site there is, and a site's own rules are exceptions that outrank it.
+# Every other ruleset in this directory is opt-in, named by the sites that want
+# it; this one is the floor under all of them.
+#
+# == Why one ruleset can cover most of the web
+#
+# Per-site rules do not scale to sixteen thousand sites, and they were never
+# needed for most of them. News publishers converged years ago on two
+# conventions, because search engines and social networks made them worth
+# emitting:
+#
+#   - Open Graph and friends — <meta property="og:title">,
+#     article:published_time, <link rel="canonical">.
+#   - schema.org JSON-LD — a NewsArticle with a headline, a datePublished, an
+#     author.
+#
+# So the default is not a guess about any one site; it is the format the sites
+# already agreed on.
+#
+# == Why the priorities are shaped like this
+#
+# Higher wins, and the chain short-circuits at the first meaningful match. The
+# order encodes how much a source is worth trusting:
+#
+#   30  og:              What the publisher wrote FOR machines to read. Most
+#                        reliable, most universal.
+#   20  other <meta>     article:, twitter:, bare name="author" — the same
+#                        intent, less consistently emitted.
+#   10  JSON-LD          Richer and more often wrong: several unrelated objects
+#                        per page, and generators that emit stale copies.
+#    0  the page itself  <h1>, <title>. Always present, least precise.
+#
+# JSON-LD sits BELOW the meta tags deliberately. It carries more, but a page
+# routinely holds an Organization, a WebSite and a BreadcrumbList alongside the
+# article, and a path that matches the wrong one is confidently wrong in a way a
+# missing og:title is not.
+#
+# Every rule here is a FALLBACK: nothing here overwrites a value a feed already
+# supplied, because the pipeline only asks these of a document when the property
+# is not already set. A site's own rules do overwrite — that asymmetry is the
+# whole difference between a default and a correction.
+#
+# == On editing this file
+#
+# It was Rust — `rssa_core::microdata::microdata()`, a function returning a
+# vector. Moving it here is not tidying: rules are supposed to be DATA, editable
+# by an operator and writable by an agent over the API, and a ruleset that could
+# only be changed by a release was the one ruleset in the system that was not.
+
+name = "microdata"
+description = "Open Graph, twitter:, and schema.org JSON-LD — the metadata almost every news site publishes"
+
+# ---------------------------------------------------------------------- title
+
+[[rules]]
+field = "title"
+type = "attr"
+value = 'meta[property="og:title"]@content'
+priority = 30
+
+[[rules]]
+field = "title"
+type = "attr"
+value = 'meta[name="twitter:title"]@content'
+priority = 20
+
+[[rules]]
+field = "title"
+type = "jsonld"
+value = "NewsArticle/headline"
+priority = 10
+
+[[rules]]
+field = "title"
+type = "jsonld"
+value = "Article/headline"
+priority = 10
+
+# <title> carries the site name and the section as often as not ("Fed holds
+# rates | Business | The Herald"), so it sits below <h1>.
+[[rules]]
+field = "title"
+type = "css"
+value = "h1"
+priority = 1
+
+[[rules]]
+field = "title"
+type = "css"
+value = "title"
+priority = 0
+
+# -------------------------------------------------------------------- summary
+
+[[rules]]
+field = "summary"
+type = "attr"
+value = 'meta[property="og:description"]@content'
+priority = 30
+
+[[rules]]
+field = "summary"
+type = "attr"
+value = 'meta[name="description"]@content'
+priority = 20
+
+[[rules]]
+field = "summary"
+type = "attr"
+value = 'meta[name="twitter:description"]@content'
+priority = 20
+
+[[rules]]
+field = "summary"
+type = "jsonld"
+value = "NewsArticle/description"
+priority = 10
+
+[[rules]]
+field = "summary"
+type = "jsonld"
+value = "Article/description"
+priority = 10
+
+# --------------------------------------------------------------------- author
+#
+# validation = '^[^:]*$' says an author is a name, not a URL.
+#
+# article:author is SPECIFIED as a profile URL and about half of publishers put
+# a name in it anyway. Both spellings are common, so refusing the URL and
+# falling through beats storing https://example.com/authors/jsmith as a byline.
+#
+# "Contains no colon", not "does not start with https://". The regex crate has
+# no look-around — deliberately; it is what buys linear-time matching — so the
+# natural spelling ^(?!https?://) does not compile, and the validator refuses
+# it. This says the same thing about the input that matters: every URL scheme
+# carries a colon and essentially no byline does.
+
+[[rules]]
+field = "author"
+type = "attr"
+value = 'meta[name="author"]@content'
+priority = 30
+validation = '^[^:]*$'
+
+[[rules]]
+field = "author"
+type = "attr"
+value = 'meta[property="article:author"]@content'
+priority = 20
+validation = '^[^:]*$'
+
+[[rules]]
+field = "author"
+type = "jsonld"
+value = "NewsArticle/author.name"
+priority = 10
+
+[[rules]]
+field = "author"
+type = "jsonld"
+value = "Article/author.name"
+priority = 10
+
+[[rules]]
+field = "author"
+type = "css"
+value = '[rel="author"]'
+priority = 1
+
+# ------------------------------------------------------------------------ url
+#
+# The canonical URL, which is what deduplication wants: the same story reached
+# through a tracking parameter, an AMP path or a syndication partner has one
+# canonical address and several others.
+
+[[rules]]
+field = "url"
+type = "attr"
+value = 'link[rel="canonical"]@href'
+priority = 30
+
+[[rules]]
+field = "url"
+type = "attr"
+value = 'meta[property="og:url"]@content'
+priority = 20
+
+[[rules]]
+field = "url"
+type = "jsonld"
+value = "NewsArticle/url"
+priority = 10
+
+# ----------------------------------------------------------------------- lang
+
+[[rules]]
+field = "lang"
+type = "attr"
+value = "html@lang"
+priority = 30
+
+[[rules]]
+field = "lang"
+type = "attr"
+value = 'meta[http-equiv="content-language"]@content'
+priority = 20
+
+[[rules]]
+field = "lang"
+type = "jsonld"
+value = "NewsArticle/inLanguage"
+priority = 10
+
+# --------------------------------------------------------------- published_at
+#
+# validation = '^\d{4}-\d{2}-\d{2}' says a published date has to look like one.
+#
+# The single most-often-wrong field: a template that emits
+# article:published_time with a placeholder, or a JSON-LD generator that writes
+# 0000-00-00, produces a date the parser then rejects — and without a validation
+# pattern the chain STOPS THERE rather than trying the next rule. The pattern is
+# deliberately loose: any ISO-8601-looking start. It is there to make a bad
+# match fall through, not to parse.
+
+[[rules]]
+field = "published_at"
+type = "attr"
+value = 'meta[property="article:published_time"]@content'
+priority = 30
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "published_at"
+type = "attr"
+value = 'meta[name="date"]@content'
+priority = 20
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "published_at"
+type = "attr"
+value = "time[datetime]@datetime"
+priority = 15
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "published_at"
+type = "jsonld"
+value = "NewsArticle/datePublished"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "published_at"
+type = "jsonld"
+value = "Article/datePublished"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'

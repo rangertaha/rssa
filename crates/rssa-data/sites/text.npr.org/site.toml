@@ -1,0 +1,66 @@
+# NPR's text-only mirror.
+#
+# The opposite case from bbc.co.uk, and the reason both are here: this page has
+# no Open Graph, no JSON-LD, no `meta name="author"` and no `meta
+# name="description"`. There is nothing for the shipped defaults to read except
+# `<title>` and `<h1>`, so everything else is a site rule or is missing.
+
+host = "text.npr.org"
+name = "NPR (text-only)"
+lang = "en"
+country = "USA"
+note = """
+A 5 KB page with a byline, a date and the article body in plain markup and \
+nothing machine-readable at all. Worth curating because it is the cheapest \
+correct way to read NPR — the full site serves 100× the bytes for the same \
+words — and worth keeping as a fixture because it is the clearest example in \
+the corpus of what the defaults CANNOT do.
+
+The date is left alone deliberately. It reads `Tuesday, September 8, 2026 • \
+5:00 AM EDT`, and `published_at` is stored as RFC 3339; a rule that extracted \
+it would produce a string nothing downstream can parse, which is worse than an \
+absent date because it looks like a date. Extracting it needs a format the \
+rules cannot express yet.
+"""
+
+[[feeds]]
+url = "https://feeds.npr.org/1001/rss.xml"
+
+# The byline, which is a bare `<p>By …</p>` under the headline.
+#
+# Two rules rather than one: the CSS narrows to the head block so the pattern
+# cannot match a "By" somewhere in the article body, and the regex takes the
+# name out of the label. A CSS rule alone would store the word "By" too.
+[[rules]]
+type = "css"
+value = ".story-head"
+
+[[rules.rules]]
+field = "author"
+type = "regex"
+value = "<p>By ([^<]+)</p>"
+priority = 30
+
+[[rules]]
+field = "content"
+type = "css"
+value = ".paragraphs-container"
+priority = 30
+
+[[fixtures]]
+file = "article.html"
+url = "https://text.npr.org/nx-s1-5957838"
+recorded = "2026-09-08"
+
+# Proof that the defaults do not invent what is not there. `published_at` has no
+# machine-readable source on this page, and the `time[datetime]` and JSON-LD
+# rules must come up empty rather than matching something else.
+expect_absent = ["published_at"]
+
+[fixtures.expect]
+title = "The search for Austin Tice: Inside one of the biggest missing-person cases of our time"
+author = "Josh Baker, Sara Obeidat"
+
+[fixtures.expect_contains]
+content = "American journalist Austin Tice has been missing in Syria"
+

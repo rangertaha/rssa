@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/rssa-core",
+    "crates/rssa-data",
     "crates/rssa-store",
     "crates/rssa-plugins",
     "crates/rssa-server",
@@ -39,6 +40,7 @@ authors = ["Rangertaha"]
 # when they drift, because they had already drifted a release behind and
 # nothing said so.
 rssa-core = { path = "crates/rssa-core", version = "0.1.1" }
+rssa-data = { path = "crates/rssa-data", version = "0.1.1" }
 rssa-store = { path = "crates/rssa-store", version = "0.1.1" }
 rssa-plugins = { path = "crates/rssa-plugins", version = "0.1.1" }
 rssa-server = { path = "crates/rssa-server", version = "0.1.1" }

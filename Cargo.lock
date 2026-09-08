@@ -4584,6 +4584,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rssa-data"
+version = "0.1.1"
+dependencies = [
+ "rssa-core",
+ "serde",
+ "serde_json",
+ "toml 1.1.5+spec-1.1.0",
+]
+
+[[package]]
 name = "rssa-plugins"
 version = "0.1.1"
 dependencies = [
@@ -4600,6 +4610,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rssa-core",
+ "rssa-data",
  "rssa-store",
  "scraper",
  "serde",
@@ -4633,6 +4644,7 @@ dependencies = [
  "reqwest",
  "rssa-client",
  "rssa-core",
+ "rssa-data",
  "rssa-plugins",
  "rssa-store",
  "scraper",

@@ -150,7 +150,7 @@ rather than trusting the tidy-looking ones. Verification uses the
 feed downloader's own parser, so "verified" means "the daemon can read it"
 rather than "some other library could".
 
-The binary carries one: `seed/news-sites.jsonl` — **1,661 verified feeds and
+The binary carries one: `crates/rssa-data/data/news-sites.jsonl` — **1,661 verified feeds and
 16,486 sites in 134 countries** — generated this way and applied to an empty
 database on first launch. It takes about two and a half minutes. It runs **after the port is bound**, in
 the background — inline it cost 81 seconds during which `/healthz` did not

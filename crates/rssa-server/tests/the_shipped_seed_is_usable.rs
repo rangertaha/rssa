@@ -2,7 +2,7 @@
 //!
 //! # The class this retires
 //!
-//! `seed/news-sites.jsonl` is `include_str!`d into the binary and applied on a
+//! `crates/rssa-data/data/news-sites.jsonl` is `include_str!`d into the binary and applied on a
 //! user's very first launch. **Nothing else compiles it.** So a typo, a stale
 //! field name, or a format bump leaves a data file that is fine in review, fine
 //! in CI, and fails on somebody's machine the one time it ever runs — logged as
@@ -22,7 +22,7 @@ fn the_shipped_list_parses() {
             "the shipped seed does not parse: {e}\n\n\
              It is `include_str!`d and applied on a user's first launch, where \
              the failure is a log line nobody reads. Regenerate it with \
-             `rssa seed --from <directory> --verify -o seed/news-sites.jsonl`."
+             `rssa seed --from <directory> --verify -o crates/rssa-data/data/news-sites.jsonl`."
         )
     });
 

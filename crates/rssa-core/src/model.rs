@@ -722,6 +722,35 @@ pub struct Object {
 }
 
 impl Object {
+    /// An object of `kind` with nothing in it.
+    ///
+    /// For the callers that build an object to see what rules put in it, rather
+    /// than to store it: the curated-site tests, and `POST /rulesets/preview`.
+    /// They do not have a URI or a domain and must not have to invent one — the
+    /// two tests that predate this each wrote out all thirteen fields, and the
+    /// interesting one was `properties`.
+    ///
+    /// Not a path to a stored object. A real object comes from the merge lane
+    /// with a source, a domain and a key, and `Objects::insert` takes a
+    /// `TypedObject` that only `Catalog::object` can make.
+    pub fn empty(kind: &str) -> Self {
+        Object {
+            id: None,
+            kind: kind.to_string(),
+            key: String::new(),
+            uri: UriId::new(""),
+            domain: DomainId::new(""),
+            properties: std::collections::BTreeMap::new(),
+            property_source: Default::default(),
+            fetched_at: chrono::Utc::now(),
+            topics: Vec::new(),
+            provenance: Vec::new(),
+            read: false,
+            starred: false,
+            extra: Default::default(),
+        }
+    }
+
     /// A property as a string, for the many callers that only want text.
     pub fn text(&self, name: &str) -> Option<&str> {
         match self.properties.get(name) {

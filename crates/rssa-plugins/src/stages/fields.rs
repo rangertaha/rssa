@@ -135,9 +135,9 @@ pub fn apply_rules(site_rules: &[ExtractRule], document: &str, object: &mut Obje
     apply(site_rules, document, object, Overwrite::Yes);
     // The defaults fill only what is still missing. Allowed to overwrite, `h1`
     // would silently replace a good feed title with a subheading from inside
-    // `<content:encoded>` — see `rssa_core::microdata`.
+    // `<content:encoded>` — see `rssa_data`’s `rulesets/microdata.toml`.
     apply(
-        &rssa_core::microdata::microdata(),
+        &rssa_data::microdata(),
         document,
         object,
         Overwrite::OnlyIfUnset,
@@ -154,7 +154,7 @@ fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
 ///
 /// The distinction between a site's own rules and the shipped defaults. A rule
 /// written for a site exists precisely to correct what the feed said, so it
-/// overwrites. The defaults fill gaps only — see `rssa_core::microdata`.
+/// overwrites. The defaults fill gaps only — see `rssa_data`’s `rulesets/microdata.toml`.
 #[derive(Clone, Copy, PartialEq)]
 enum Overwrite {
     Yes,

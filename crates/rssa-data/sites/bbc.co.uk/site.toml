@@ -1,0 +1,49 @@
+# BBC News.
+#
+# The defaults do well here — BBC emits Open Graph and a schema.org
+# ReportageNewsArticle — with exactly one gap, and it is an instructive one.
+
+host = "bbc.co.uk"
+name = "BBC News"
+lang = "en-GB"
+country = "GBR"
+note = """
+The byline. BBC publishes `<meta property="article:author" \
+content="https://www.facebook.com/bbcnews">` — the specification says that \
+field is a profile URL, and BBC honours it literally, so the value is a \
+Facebook page rather than a person. The shipped `microdata` ruleset already \
+refuses it (its author rules carry `validation = '^[^:]*$'`), which is the \
+right call and leaves the article with no author at all. The real byline is in \
+the page body, so it takes a site rule to reach.
+"""
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/world/rss.xml"
+
+[[feeds]]
+url = "https://feeds.bbci.co.uk/news/technology/rss.xml"
+
+# The contributor names, under the byline block.
+#
+# `data-testid` rather than the class beside it: the classes here are generated
+# per build (`ssrcss-16u1n8p-TextContributorName`), so a rule written against
+# one is broken by the next deploy and fails silently. A test id is put there on
+# purpose and survives a restyle.
+#
+# `> span > span` skips the visually-hidden "By" label, which is a direct child
+# span with no span of its own.
+[[rules]]
+field = "author"
+type = "css"
+value = 'div[data-testid="multi-byline"] > span > span'
+priority = 30
+
+[[fixtures]]
+file = "article.html"
+url = "https://www.bbc.co.uk/news/articles/c4g7zen0vveo"
+recorded = "2026-09-08"
+
+[fixtures.expect]
+title = "UK announces sanctions on West Bank settlements prompting furious Israeli response"
+author = "Paul Adams"
+url = "https://www.bbc.co.uk/news/articles/c4g7zen0vveo"

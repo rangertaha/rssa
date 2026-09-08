@@ -5,6 +5,11 @@
 # Local run artifacts
 /data/
 *.jsonl
+# …but the shipped dataset is SOURCE, not an artifact. It is `include_str!`d
+# into the binary, so excluding it means a fresh clone does not compile — which
+# is exactly what happened, silently, because `git add -A` skips an ignored file
+# without a word and every local build still had it.
+!crates/rssa-data/data/*.jsonl
 
 # Agent worktrees
 .claude/worktrees/
