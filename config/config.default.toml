@@ -44,6 +44,35 @@ database = "rssa"
 # password = "root"
 
 
+# Shared response cache. One fetch used to mean one request, so a cache bought
+# little; crawling changes that, because the same article is linked from the
+# front page, a section index and a tag page, and an hourly crawl reaches
+# yesterday's articles every hour.
+#
+# Every fetch in the process goes through it — the feed downloader, the HTML
+# crawler and the extract stage — because a guarantee each caller has to
+# remember is one some caller will forget.
+[http.cache]
+# enabled = true
+
+# Do not ask the server at all about a URL fetched more recently than this.
+# Revalidation is cheap per request but it is still a request: hourly crawls of
+# two thousand sites are a hundred thousand conditional requests an hour whether
+# or not each returns 304. This window is what actually reduces the number.
+#
+# Never applies to a caller carrying its own validators — a scheduled feed poll
+# is asking on purpose and always reaches the server.
+# min_refetch = "6h"
+
+# Bounded, because the keys come from other people's markup.
+# max_entries = 20000
+# max_bytes = 268435456
+
+# Bodies over this are revalidated but never stored, so one enormous page cannot
+# evict everything else to hold itself.
+# max_body_bytes = 1048576
+
+
 [scheduler]
 # Fetches in flight across all sources.
 max_concurrent = 16

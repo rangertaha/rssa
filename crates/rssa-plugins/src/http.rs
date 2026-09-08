@@ -394,12 +394,18 @@ pub fn build(cfg: &rssa_core::config::HttpConfig) -> Result<HttpClientRef> {
 /// the real policy stack.
 pub fn policed(transport: HttpClientRef, cfg: &rssa_core::config::HttpConfig) -> HttpClientRef {
     let policed = PolicedClient::new(transport, cfg.max_redirects);
-    if cfg.respect_robots {
+    let policed: HttpClientRef = if cfg.respect_robots {
         Arc::new(policed.with_robots(cfg.user_agent.clone()))
     } else {
         tracing::warn!("http.respect_robots is off; rssa will fetch disallowed paths");
         Arc::new(policed)
-    }
+    };
+
+    // The cache goes OUTSIDE the policy layer, so a hit costs nothing at all —
+    // no robots lookup, no redirect loop, no request. A miss falls through to
+    // the full stack, so nothing the policy layer guarantees is skipped for any
+    // request that actually reaches the network.
+    Arc::new(crate::cache::CachingClient::new(policed, cfg.cache.clone()))
 }
 
 /// An [`HttpClient`] that serves canned responses. For tests, so downloader
@@ -531,6 +537,35 @@ impl FakeHttpClient {
         self
     }
 
+    /// Answer `url` with a body **and an ETag**, and honour a conditional
+    /// request for it.
+    ///
+    /// Without this the fake could not exercise revalidation at all: a canned
+    /// response with no validator means the cache has nothing to ask with, so
+    /// every "does it revalidate?" test would silently be testing the
+    /// unconditional path instead.
+    pub fn with_etag(
+        mut self,
+        url: &str,
+        body: impl Into<Vec<u8>>,
+        content_type: &str,
+        etag: &str,
+    ) -> Self {
+        let parsed = Url::parse(url).expect("valid test URL");
+        self.responses.insert(
+            url.to_string(),
+            HttpResponse {
+                status: 200,
+                body: body.into(),
+                etag: Some(etag.to_string()),
+                last_modified: None,
+                content_type: Some(content_type.to_string()),
+                final_url: parsed,
+            },
+        );
+        self
+    }
+
     pub fn with_not_modified(mut self, url: &str) -> Self {
         let parsed = Url::parse(url).expect("valid test URL");
         self.responses.insert(
@@ -565,7 +600,7 @@ impl HttpClient for FakeHttpClient {
                 .state
                 .lock()
                 .expect("the fake client's lock is never poisoned");
-            state.requests.push((url.clone(), req));
+            state.requests.push((url.clone(), req.clone()));
 
             if let Some(owed) = state.failures.get_mut(url.as_str()) {
                 if *owed > 0 {
@@ -578,12 +613,32 @@ impl HttpClient for FakeHttpClient {
             }
         }
 
-        self.responses
+        let response = self
+            .responses
             .get(url.as_str())
             .cloned()
             // A URL with no canned response stands in for a 404: an answer, and
             // a permanent one.
-            .ok_or_else(|| Error::plugin("http", anyhow::anyhow!("no canned response for {url}")))
+            .ok_or_else(|| {
+                Error::plugin("http", anyhow::anyhow!("no canned response for {url}"))
+            })?;
+
+        // Honour a conditional request, the way a real origin does. A fake that
+        // ignored `If-None-Match` would answer 200 to every revalidation, and a
+        // test asserting "an unchanged page costs no body" would pass against a
+        // client that never sent a validator at all.
+        if let (Some(asked), Some(have)) = (&req.etag, &response.etag) {
+            if asked == have {
+                return Ok(HttpResponse {
+                    status: 304,
+                    body: Vec::new(),
+                    content_type: None,
+                    ..response
+                });
+            }
+        }
+
+        Ok(response)
     }
 }
 

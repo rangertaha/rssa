@@ -15,6 +15,7 @@
 //! # }
 //! ```
 
+pub mod cache;
 pub mod downloaders;
 pub mod exporters;
 pub mod http;

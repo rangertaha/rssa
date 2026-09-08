@@ -270,6 +270,54 @@ pub struct HttpConfig {
     pub respect_robots: bool,
     /// Cap on a single response body, so one enormous page cannot exhaust memory.
     pub max_body_bytes: usize,
+    /// Response cache, shared by every downloader and stage that fetches.
+    pub cache: HttpCacheConfig,
+}
+
+/// The shared HTTP response cache.
+///
+/// One fetch used to mean one request, so a cache bought little. Crawling
+/// changes that: the same article is linked from several index pages, and an
+/// hourly crawl of a site re-reaches yesterday's articles every time. Without a
+/// cache, every crawl re-downloads every page it can still see.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HttpCacheConfig {
+    pub enabled: bool,
+    /// Do not ask the server at all about a URL fetched more recently than
+    /// this.
+    ///
+    /// Revalidation is cheap per request but it is still a request: hourly
+    /// crawls of two thousand sites are a hundred thousand conditional
+    /// requests an hour whether or not each one returns 304. This window is
+    /// what actually reduces the number, and it is the difference between
+    /// polite and merely correct.
+    ///
+    /// It never applies to a caller that supplied its own validators — a
+    /// scheduled feed poll is asking on purpose and always reaches the server.
+    #[serde(with = "humantime_serde")]
+    pub min_refetch: Duration,
+    /// Entries to keep. Keys come from other people's markup, so this is
+    /// bounded for the same reason the robots cache and the per-host semaphore
+    /// map are.
+    pub max_entries: usize,
+    /// Total size of cached bodies. The stricter of the two limits wins.
+    pub max_bytes: usize,
+    /// Bodies larger than this are revalidated but never stored, so one huge
+    /// page cannot evict everything else.
+    pub max_body_bytes: usize,
+}
+
+impl Default for HttpCacheConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            min_refetch: Duration::from_secs(6 * 60 * 60),
+            max_entries: 20_000,
+            max_bytes: 256 * 1024 * 1024,
+            max_body_bytes: 1024 * 1024,
+        }
+    }
 }
 
 impl Default for HttpConfig {
@@ -281,6 +329,7 @@ impl Default for HttpConfig {
             max_redirects: 5,
             respect_robots: true,
             max_body_bytes: 16 * 1024 * 1024,
+            cache: HttpCacheConfig::default(),
         }
     }
 }
