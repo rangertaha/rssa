@@ -181,7 +181,10 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
                 }),
             ),
             Span::styled("      Items ", Style::default().fg(Color::DarkGray)),
-            Span::styled(thousands(m.items_total), Style::default().fg(Color::White)),
+            Span::styled(
+                thousands(m.objects_total),
+                Style::default().fg(Color::White),
+            ),
         ])),
         rows[2],
     );

@@ -331,6 +331,23 @@ pub enum ItemField {
 }
 
 impl ItemField {
+    /// The field a property name refers to, if any.
+    ///
+    /// The inverse of [`Self::as_str`], and it exists so the two cannot drift:
+    /// a rule names a property and this is what maps it back while rules are
+    /// still keyed by the enum rather than by name.
+    pub fn parse(name: &str) -> Option<Self> {
+        Some(match name {
+            "title" => Self::Title,
+            "summary" => Self::Summary,
+            "content" => Self::Content,
+            "author" => Self::Author,
+            "url" => Self::Url,
+            "lang" => Self::Lang,
+            _ => return None,
+        })
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             ItemField::Title => "title",

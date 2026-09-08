@@ -43,12 +43,16 @@ impl JsonlExporter {
         }
     }
 
-    fn line(&self, item: &rssa_core::model::Item) -> Result<String> {
-        let mut value = serde_json::to_value(item)
-            .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}")))?;
+    fn line(&self, object: &rssa_core::model::Object) -> Result<String> {
+        let mut value = serde_json::to_value(object)
+            .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing an object: {e}")))?;
         if !self.options.include_content {
-            if let Some(obj) = value.as_object_mut() {
-                obj.remove("content");
+            // `content` is a declared property now, so it lives inside
+            // `properties` rather than at the top level. Removing the old key
+            // would have quietly stopped excluding anything — the option would
+            // still be there, still be documented, and no longer do a thing.
+            if let Some(properties) = value.get_mut("properties").and_then(|p| p.as_object_mut()) {
+                properties.remove("content");
             }
         }
         Ok(value.to_string())
@@ -86,12 +90,12 @@ where
 #[async_trait]
 impl Exporter for JsonlExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        if batch.items.is_empty() {
+        if batch.objects.is_empty() {
             return Ok(ExportReport::default());
         }
 
         let mut payload = String::new();
-        for item in &batch.items {
+        for item in &batch.objects {
             payload.push_str(&self.line(item)?);
             payload.push('\n');
         }
@@ -119,7 +123,7 @@ impl Exporter for JsonlExporter {
             write_out(file, &payload, "writing items").await?;
         }
 
-        Ok(ExportReport::exported(batch.items.len()))
+        Ok(ExportReport::exported(batch.objects.len()))
     }
 
     async fn flush(&self) -> Result<()> {

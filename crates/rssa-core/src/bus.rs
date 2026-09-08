@@ -35,7 +35,7 @@
 //! * **Events** are a `broadcast` and are lossy by design: a lagging TUI misses
 //!   frames, it never stalls the engine.
 
-use crate::model::{DomainId, ItemId, RunStatus, Trigger, Uri, UriId};
+use crate::model::{DomainId, ObjectId, RunStatus, Trigger, Uri, UriId};
 use crate::plugin::{Batch, BatchStats, Fetched, Health, PluginKind};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -201,10 +201,10 @@ pub enum Event {
     },
     /// A batch reached the exporters. Carries item ids so the TUI can prepend
     /// them to its list without refetching.
-    ItemsStored {
+    ObjectsStored {
         run_id: Uuid,
         uri: UriId,
-        items: Vec<ItemId>,
+        objects: Vec<ObjectId>,
         at: DateTime<Utc>,
     },
     /// A URI's record changed — status, schedules, backoff.
@@ -298,7 +298,7 @@ pub struct Metrics {
     pub sources_total: u64,
     pub sources_failing: u64,
     pub sources_backoff: u64,
-    pub items_total: u64,
+    pub objects_total: u64,
     pub uptime_secs: u64,
 }
 

@@ -53,7 +53,7 @@
 //! from `config.toml` as `[exporters.echo] enabled = true`.
 
 use crate::error::{Error, Result};
-use crate::model::{Item, RawItem, Uri, UriId};
+use crate::model::{Object, RawItem, Uri, UriId};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -385,7 +385,12 @@ pub trait DownloaderFactory: Send + Sync + 'static {
 pub struct Batch {
     pub run_id: Uuid,
     pub uri: UriId,
-    pub items: Vec<Item>,
+    /// What this run produced.
+    ///
+    /// Objects rather than a fixed item struct: a stage reads and writes the
+    /// properties a type declares, so adding one is a write to the catalog
+    /// rather than a change to this file and every stage below it.
+    pub objects: Vec<Object>,
     pub stats: BatchStats,
     /// What went wrong for *some* of the downloaders on this run, when others
     /// still produced items.
@@ -404,12 +409,12 @@ pub struct Batch {
 }
 
 impl Batch {
-    pub fn new(run_id: Uuid, uri: UriId, items: Vec<Item>) -> Self {
-        let found = items.len() as u64;
+    pub fn new(run_id: Uuid, uri: UriId, objects: Vec<Object>) -> Self {
+        let found = objects.len() as u64;
         Self {
             run_id,
             uri,
-            items,
+            objects,
             stats: BatchStats {
                 found,
                 ..Default::default()
@@ -419,7 +424,7 @@ impl Batch {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
+        self.objects.is_empty()
     }
 }
 

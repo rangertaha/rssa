@@ -34,7 +34,7 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
-use rssa_core::model::{ExtractRule, Item, ItemField, RuleKind, DEFAULT_PRIORITY};
+use rssa_core::model::{ExtractRule, ItemField, Object, RuleKind, DEFAULT_PRIORITY};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
 };
@@ -69,7 +69,7 @@ impl Stage for Fields {
     }
 
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        if batch.items.is_empty() {
+        if batch.objects.is_empty() {
             return Ok(batch);
         }
 
@@ -82,16 +82,16 @@ impl Stage for Fields {
             return Ok(batch);
         }
 
-        for item in &mut batch.items {
-            let document = item
-                .content
-                .clone()
-                .or_else(|| item.summary.clone())
-                .unwrap_or_default();
+        for object in &mut batch.objects {
+            let document = object
+                .text("content")
+                .or_else(|| object.text("summary"))
+                .unwrap_or_default()
+                .to_string();
             if document.trim().is_empty() {
                 continue;
             }
-            apply_all(&source.extract_rules, &document, item);
+            apply_all(&source.extract_rules, &document, object);
         }
 
         Ok(batch)
@@ -112,7 +112,7 @@ impl Stage for Fields {
 /// page whose byline is where you expect never pays for the four fallbacks
 /// behind it. Under a crawl, where every rule is a document parse repeated
 /// across fifty pages, that is most of the work.
-fn apply_all(rules: &[ExtractRule], document: &str, item: &mut Item) {
+fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
     // Narrowing rules are evaluated first and once. A parent exists to give its
     // children a smaller document, and that document is shared by all of them,
     // so there is nothing to short-circuit at this level — and evaluating a
@@ -140,7 +140,7 @@ fn apply_all(rules: &[ExtractRule], document: &str, item: &mut Item) {
                 continue;
             };
             if let Some(value) = meaningful(rule, matched) {
-                assign(item, field, value);
+                assign(object, field, value);
                 // Won. Everything below it in the chain is a fallback that is
                 // now not needed, and is never run.
                 break;
@@ -156,46 +156,29 @@ fn apply_all(rules: &[ExtractRule], document: &str, item: &mut Item) {
 /// `Batch` and a store around it. The stage itself goes through the same
 /// `apply_all`, so this is the real path and not a parallel one.
 pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<ItemField, String> {
-    let mut item = Item {
+    let mut object = Object {
         id: None,
+        kind: "article".to_string(),
+        key: String::new(),
         uri: rssa_core::model::UriId::new("test"),
         domain: rssa_core::model::DomainId::new("test"),
-        url: String::new(),
-        guid: None,
-        fingerprint: String::new(),
-        title: String::new(),
-        summary: None,
-        content: None,
-        author: None,
-        lang: None,
-        published_at: None,
+        properties: Default::default(),
+        property_source: Default::default(),
         fetched_at: chrono::Utc::now(),
-        categories: Vec::new(),
-        topics: Vec::new(),
-        media: Vec::new(),
         provenance: Vec::new(),
         read: false,
         starred: false,
         extra: Default::default(),
     };
-    apply_all(rules, document, &mut item);
+    apply_all(rules, document, &mut object);
 
     let mut out = HashMap::new();
-    if !item.title.is_empty() {
-        out.insert(ItemField::Title, item.title);
-    }
-    for (field, value) in [
-        (ItemField::Summary, item.summary),
-        (ItemField::Content, item.content),
-        (ItemField::Author, item.author),
-        (ItemField::Lang, item.lang),
-    ] {
-        if let Some(value) = value {
-            out.insert(field, value);
+    for (name, value) in &object.properties {
+        if let Some(field) = ItemField::parse(name) {
+            if let rssa_core::entity::PropertyValue::Text(text) = value {
+                out.insert(field, text.clone());
+            }
         }
-    }
-    if !item.url.is_empty() {
-        out.insert(ItemField::Url, item.url);
     }
     out
 }
@@ -313,19 +296,18 @@ fn evaluate(rule: &ExtractRule, document: &str) -> Option<String> {
     }
 }
 
-fn assign(item: &mut Item, field: ItemField, value: String) {
+/// Write a matched value onto the object.
+///
+/// The field enum still names WHICH property, because rules are not yet keyed
+/// by property name — that is the next step. What changed is where the value
+/// lands: a declared property rather than a struct field, so a rule can fill
+/// something the article type gained without this function knowing about it.
+fn assign(object: &mut Object, field: ItemField, value: String) {
     let trimmed = value.trim().to_string();
     if trimmed.is_empty() {
         return;
     }
-    match field {
-        ItemField::Title => item.title = trimmed,
-        ItemField::Summary => item.summary = Some(trimmed),
-        ItemField::Content => item.content = Some(trimmed),
-        ItemField::Author => item.author = Some(trimmed),
-        ItemField::Url => item.url = trimmed,
-        ItemField::Lang => item.lang = Some(trimmed),
-    }
+    object.set_text(field.as_str(), trimmed);
 }
 
 /// The one place a pattern is turned into a `Regex`.

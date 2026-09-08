@@ -17,8 +17,11 @@
 
 use chrono::Utc;
 use rssa_core::bus::{DownloadResult, Event, EventBus, SchedulerCmd};
-use rssa_core::model::{DomainId, Item, RawItem, RunStatus, UriId};
+use rssa_core::entity::PropertyValue;
+use rssa_core::model::Object;
+use rssa_core::model::{DomainId, RawItem, RunStatus, UriId};
 use rssa_core::plugin::{Batch, BatchStats};
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -433,11 +436,11 @@ pub fn merge(
     contributions: Vec<(String, Vec<RawItem>)>,
     source: &UriId,
     domain: &DomainId,
-) -> Vec<Item> {
+) -> Vec<Object> {
     let now = Utc::now();
     // Insertion-ordered, so the output does not shuffle between runs.
     let mut order: Vec<String> = Vec::new();
-    let mut groups: HashMap<String, Item> = HashMap::new();
+    let mut groups: HashMap<String, Object> = HashMap::new();
 
     for (downloader, raws) in contributions {
         for raw in raws {
@@ -451,7 +454,7 @@ pub fn merge(
                 }
                 None => {
                     order.push(key.clone());
-                    let mut item = to_item(raw, source, domain, now);
+                    let mut item = to_object(raw, source, domain, now);
                     item.provenance.push(downloader.clone());
                     groups.insert(key, item);
                 }
@@ -487,86 +490,173 @@ fn identity(raw: &RawItem) -> String {
 /// The rule is "prefer the richer value": a longer body beats a truncated one,
 /// a present field beats an absent one, the earliest publication date wins
 /// because that is when the story actually appeared.
-fn fold(item: &mut Item, raw: RawItem) {
-    if let Some(title) = raw.title.filter(|t| !t.trim().is_empty()) {
-        if item.title.trim().is_empty() {
-            item.title = title;
+fn fold(object: &mut Object, raw: RawItem) {
+    /// Take the new value when it is longer than what is there.
+    ///
+    /// This is the whole point of running a scraper alongside a feed: the feed
+    /// truncates the body and the scraper does not.
+    fn prefer_longer(object: &mut Object, name: &str, candidate: Option<String>) {
+        let Some(candidate) = candidate.filter(|c| !c.trim().is_empty()) else {
+            return;
+        };
+        let existing = object.text(name).map(str::len).unwrap_or(0);
+        if candidate.len() > existing {
+            object.set_text(name, candidate);
         }
     }
 
-    if let Some(summary) = raw.summary.filter(|s| !s.trim().is_empty()) {
-        if item
-            .summary
-            .as_ref()
-            .is_none_or(|existing| existing.len() < summary.len())
-        {
-            item.summary = Some(summary);
+    /// Take the new value only when there is nothing there.
+    fn fill_if_absent(object: &mut Object, name: &str, candidate: Option<String>) {
+        let Some(candidate) = candidate.filter(|c| !c.trim().is_empty()) else {
+            return;
+        };
+        if object.text(name).is_none_or(|e| e.trim().is_empty()) {
+            object.set_text(name, candidate);
         }
     }
 
-    // The whole point of running a scraper alongside a feed: the feed truncates
-    // the body and the scraper does not.
-    if let Some(content) = raw.content.filter(|c| !c.trim().is_empty()) {
-        if item
-            .content
-            .as_ref()
-            .is_none_or(|existing| existing.len() < content.len())
-        {
-            item.content = Some(content);
-        }
-    }
+    fill_if_absent(object, "title", raw.title);
+    prefer_longer(object, "summary", raw.summary);
+    prefer_longer(object, "content", raw.content);
+    fill_if_absent(object, "author", raw.author);
+    fill_if_absent(object, "guid", raw.guid);
 
-    if item.author.is_none() {
-        item.author = raw.author.filter(|a| !a.trim().is_empty());
-    }
-    if item.guid.is_none() {
-        item.guid = raw.guid.filter(|g| !g.trim().is_empty());
-    }
-
+    // The EARLIEST publication date wins, because that is when the story
+    // actually appeared — a second downloader seeing it later has not moved it.
     if let Some(published) = raw.published {
-        item.published_at = Some(match item.published_at {
+        let existing = object
+            .text("published_at")
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Utc));
+        let winner = match existing {
             Some(existing) => existing.min(published),
             None => published,
-        });
+        };
+        object.set_text("published_at", winner.to_rfc3339());
     }
 
-    for category in raw.categories {
-        if !category.trim().is_empty() && !item.categories.contains(&category) {
-            item.categories.push(category);
+    if !raw.categories.is_empty() {
+        let mut categories: Vec<String> = match object.properties.get("categories") {
+            Some(PropertyValue::List(values)) => values
+                .iter()
+                .filter_map(|v| match v {
+                    PropertyValue::Text(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for category in raw.categories {
+            if !category.trim().is_empty() && !categories.contains(&category) {
+                categories.push(category);
+            }
         }
+        object.properties.insert(
+            "categories".to_string(),
+            PropertyValue::List(categories.into_iter().map(PropertyValue::Text).collect()),
+        );
     }
-    for media in raw.media {
-        if !item.media.iter().any(|m| m.url == media.url) {
-            item.media.push(media);
+
+    // Media rides in `extra`: it is structured, undeclared, and nothing
+    // searches it. Union by url, so two downloaders reporting the same
+    // enclosure do not double it.
+    if !raw.media.is_empty() {
+        let mut media: Vec<serde_json::Value> = object
+            .extra
+            .get("media")
+            .and_then(|m| m.as_array().cloned())
+            .unwrap_or_default();
+        for candidate in raw.media {
+            let Ok(candidate) = serde_json::to_value(&candidate) else {
+                continue;
+            };
+            let url = candidate.get("url").and_then(|u| u.as_str());
+            let already = media
+                .iter()
+                .any(|m| url.is_some() && m.get("url").and_then(|u| u.as_str()) == url);
+            if !already {
+                media.push(candidate);
+            }
         }
+        object
+            .extra
+            .insert("media".to_string(), serde_json::Value::Array(media));
     }
+
     for (k, v) in raw.extra {
-        item.extra.entry(k).or_insert(v);
+        object.extra.entry(k).or_insert(v);
     }
 }
 
-fn to_item(raw: RawItem, source: &UriId, domain: &DomainId, now: chrono::DateTime<Utc>) -> Item {
-    Item {
+/// A downloader's raw item becomes an article object.
+///
+/// The single place a `RawItem` turns into something the rest of the system
+/// stores, which is what made replacing `Item` tractable at all.
+///
+/// # Not built through the catalog here
+///
+/// This produces an `Object` directly rather than a `TypedObject`, because the
+/// pipeline still has to run: `fingerprint` sets the key, `normalize` rewrites
+/// the text, `fields` may replace properties outright. Validating now would
+/// check a half-made thing. The catalog gate is at the STORE, which is the
+/// last point where anything can be written and therefore the only one where
+/// the check has to hold.
+///
+/// `media` and anything a plugin added stay in `extra`: they are not declared
+/// properties, and `extra` is exactly the untyped scratch space for values the
+/// catalog does not describe.
+fn to_object(raw: RawItem, uri: &UriId, domain: &DomainId, now: chrono::DateTime<Utc>) -> Object {
+    let mut properties: BTreeMap<String, PropertyValue> = BTreeMap::new();
+    let mut set = |name: &str, value: Option<String>| {
+        if let Some(value) = value {
+            if !value.is_empty() {
+                properties.insert(name.to_string(), PropertyValue::Text(value));
+            }
+        }
+    };
+
+    set("title", raw.title);
+    set("url", raw.url);
+    set("summary", raw.summary);
+    set("content", raw.content);
+    set("author", raw.author);
+    set("guid", raw.guid);
+    set(
+        "published_at",
+        raw.published.or(raw.updated).map(|d| d.to_rfc3339()),
+    );
+    if !raw.categories.is_empty() {
+        properties.insert(
+            "categories".to_string(),
+            PropertyValue::List(
+                raw.categories
+                    .into_iter()
+                    .map(PropertyValue::Text)
+                    .collect(),
+            ),
+        );
+    }
+
+    let mut extra = raw.extra;
+    if !raw.media.is_empty() {
+        if let Ok(media) = serde_json::to_value(&raw.media) {
+            extra.insert("media".to_string(), media);
+        }
+    }
+
+    Object {
         id: None,
-        uri: source.clone(),
+        kind: "article".to_string(),
+        // Filled in by the `fingerprint` stage, and unique in the database.
+        key: String::new(),
+        uri: uri.clone(),
         domain: domain.clone(),
-        url: raw.url.unwrap_or_default(),
-        guid: raw.guid,
-        // Filled in by the `fingerprint` stage.
-        fingerprint: String::new(),
-        title: raw.title.unwrap_or_default(),
-        summary: raw.summary,
-        content: raw.content,
-        author: raw.author,
-        lang: None,
-        published_at: raw.published.or(raw.updated),
+        properties,
+        property_source: BTreeMap::new(),
         fetched_at: now,
-        categories: raw.categories,
-        topics: Vec::new(),
-        media: raw.media,
         provenance: Vec::new(),
         read: false,
         starred: false,
-        extra: raw.extra,
+        extra,
     }
 }

@@ -103,21 +103,21 @@ async fn export_batch(
         }
     }
 
-    // Item ids let the TUI prepend new items without refetching the list.
+    // Object ids let the TUI prepend what just landed without refetching.
     let mut ids = Vec::new();
     if primary_error.is_none() && stats.stored > 0 {
-        for item in &batch.items {
-            if let Ok(Some(id)) = store.item_id_by_fingerprint(&item.fingerprint).await {
+        for object in &batch.objects {
+            if let Ok(Some(id)) = store.objects().id_by_key(&object.key).await {
                 ids.push(id);
             }
         }
     }
 
     if !ids.is_empty() {
-        events.publish(Event::ItemsStored {
+        events.publish(Event::ObjectsStored {
             run_id: batch.run_id,
             uri: batch.uri.clone(),
-            items: ids,
+            objects: ids,
             at: Utc::now(),
         });
     }

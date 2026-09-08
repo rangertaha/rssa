@@ -393,6 +393,24 @@ impl Objects<'_> {
             .collect())
     }
 
+    /// The id of a stored object, by its key.
+    ///
+    /// The export lane uses this to tell the TUI which objects just landed, so
+    /// it can prepend them without refetching the list.
+    pub async fn id_by_key(&self, key: &str) -> Result<Option<ObjectId>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT VALUE id FROM object WHERE key = $key LIMIT 1")
+            .bind(("key", key.to_string()))
+            .await
+            .map_err(|e| db_err("looking up an object by key", e))?;
+        let ids: Vec<RecordId> = res
+            .take(0)
+            .map_err(|e| db_err("looking up an object by key", e))?;
+        Ok(ids.first().map(|r| ObjectId::new(key_of(r))))
+    }
+
     pub async fn count(&self) -> Result<u64> {
         let mut res = self
             .store

@@ -449,7 +449,7 @@ impl App {
                 self.refresh().await;
             }
 
-            Event::ItemsStored { .. } => {
+            Event::ObjectsStored { .. } => {
                 // Cheaper and simpler than splicing ids into the list, and the
                 // item view is only ever a few hundred rows. Skipped while a
                 // search is showing, for the same reason `refresh` skips it.

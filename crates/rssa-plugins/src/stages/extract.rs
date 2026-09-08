@@ -20,7 +20,7 @@
 
 use async_trait::async_trait;
 use futures::stream::{FuturesUnordered, StreamExt};
-use rssa_core::model::Item;
+use rssa_core::model::Object;
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use scraper::{Html, Selector};
@@ -103,14 +103,13 @@ impl Extract {
         Self { options }
     }
 
-    /// Whether this item is worth a request.
-    fn needs_body(&self, item: &Item) -> bool {
-        if item.url.trim().is_empty() {
+    /// Whether this object is worth a request.
+    fn needs_body(&self, object: &Object) -> bool {
+        if object.text("url").unwrap_or_default().trim().is_empty() {
             return false;
         }
-        let have = item
-            .content
-            .as_deref()
+        let have = object
+            .text("content")
             .map(|c| c.chars().count())
             .unwrap_or(0);
         have < self.options.min_content_chars
@@ -203,10 +202,10 @@ impl Stage for Extract {
 
     async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         let wanted: Vec<usize> = batch
-            .items
+            .objects
             .iter()
             .enumerate()
-            .filter(|(_, item)| self.needs_body(item))
+            .filter(|(_, object)| self.needs_body(object))
             .map(|(i, _)| i)
             .collect();
 
@@ -230,7 +229,10 @@ impl Stage for Extract {
                 }
                 let Some(index) = pending.next() else { break };
 
-                let url = batch.items[index].url.clone();
+                let url = batch.objects[index]
+                    .text("url")
+                    .unwrap_or_default()
+                    .to_string();
                 let http = ctx.http.clone();
                 inflight.push(async move {
                     let parsed = url::Url::parse(&url).ok();
@@ -268,16 +270,15 @@ impl Stage for Extract {
                     // fetch) lost them for a 210-character notice, permanently:
                     // `dedupe` recognises the item on every later poll, so
                     // `extract` never runs on it again.
-                    let have = batch.items[index]
-                        .content
-                        .as_deref()
+                    let have = batch.objects[index]
+                        .text("content")
                         .map(|c| c.chars().count())
                         .unwrap_or(0);
                     if body.chars().count() > have {
-                        batch.items[index].content = Some(body);
+                        batch.objects[index].set_text("content", body);
                     } else {
                         tracing::debug!(
-                            url = %batch.items[index].url,
+                            url = batch.objects[index].text("url").unwrap_or_default(),
                             "keeping the feed's body; the article page yielded less"
                         );
                     }

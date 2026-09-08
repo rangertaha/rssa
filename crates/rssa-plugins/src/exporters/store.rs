@@ -43,15 +43,52 @@ impl Exporter for StoreExporter {
         let mut first_error: Option<rssa_core::Error> = None;
         let mut failed: u64 = 0;
 
-        for item in &batch.items {
-            // The unique fingerprint index is the last line of defence: the
-            // `dedupe` stage removes what it can see, but two runs of the same
-            // source can race, and only the database can settle that.
-            match self.store.items().insert(item).await {
+        let catalog = self.store.types();
+
+        for object in &batch.objects {
+            // THE CATALOG GATE. `Catalog::object` is the only constructor of a
+            // `TypedObject`, and `Objects::insert` takes nothing else — so a
+            // property no type declares cannot reach the database because it
+            // cannot be built. It is checked HERE, at the last point anything
+            // can be written, rather than in the merge lane: the pipeline is
+            // still rewriting properties until this moment, and validating a
+            // half-made object would only check a state nothing stores.
+            let typed = match catalog.object(&object.kind, object.properties.clone()) {
+                Ok(typed) => typed,
+                Err(e) => {
+                    // Not a storage failure — a rule produced something the type
+                    // does not describe. Named as such, because "invalid object"
+                    // and "the database is unhappy" send an operator to entirely
+                    // different places.
+                    tracing::warn!(kind = %object.kind, key = %object.key, "refusing an object: {e}");
+                    failed += 1;
+                    if first_error.is_none() {
+                        first_error = Some(rssa_core::Error::Invalid(e.to_string()));
+                    }
+                    continue;
+                }
+            };
+
+            // The unique key index is the last line of defence: the `dedupe`
+            // stage removes what it can see, but two runs of the same URI can
+            // race, and only the database can settle that.
+            match self
+                .store
+                .objects()
+                .insert(
+                    &typed,
+                    &object.uri,
+                    &object.domain,
+                    &object.key,
+                    &object.provenance,
+                    &object.property_source,
+                )
+                .await
+            {
                 Ok(Some(_)) => report.exported += 1,
                 Ok(None) => report.duplicates += 1,
                 Err(e) => {
-                    tracing::warn!(fingerprint = %item.fingerprint, "storing an item failed: {e}");
+                    tracing::warn!(key = %object.key, "storing an object failed: {e}");
                     failed += 1;
                     if first_error.is_none() {
                         first_error = Some(e);
@@ -93,7 +130,7 @@ impl Exporter for StoreExporter {
             tracing::warn!(
                 stored = report.exported,
                 failed,
-                of = batch.items.len(),
+                of = batch.objects.len(),
                 "part of a batch could not be stored: {e}"
             );
         }

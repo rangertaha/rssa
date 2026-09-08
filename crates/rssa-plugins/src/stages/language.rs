@@ -185,8 +185,8 @@ impl Stage for Language {
     }
 
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        for item in &mut batch.items {
-            if item.lang.is_some() {
+        for object in &mut batch.objects {
+            if object.text("lang").is_some() {
                 continue;
             }
             // A bounded sample: trigram detection converges long before this,
@@ -194,28 +194,31 @@ impl Stage for Language {
             // whole body a second time and `whatlang` then scanned all of it,
             // for one item, synchronously, in the lane every other source's
             // batches queue behind.
-            let body = item
-                .content
-                .as_deref()
-                .or(item.summary.as_deref())
+            let body = object
+                .text("content")
+                .or_else(|| object.text("summary"))
                 .unwrap_or_default();
             let head = match body.char_indices().nth(SAMPLE_CHARS) {
                 Some((cut, _)) => &body[..cut],
                 None => body,
             };
             let sample = if head.is_empty() {
-                item.title.clone()
+                object.title().to_string()
             } else {
-                format!("{} {}", item.title, head)
+                format!("{} {}", object.title(), head)
             };
 
-            item.lang = self.detect(&sample);
+            if let Some(lang) = self.detect(&sample) {
+                object.set_text("lang", lang);
+            }
         }
 
         if !self.only.is_empty() {
-            let before = batch.items.len();
-            batch.items.retain(|item| self.keeps(item.lang.as_deref()));
-            batch.stats.filtered += (before - batch.items.len()) as u64;
+            let before = batch.objects.len();
+            batch
+                .objects
+                .retain(|object| self.keeps(object.text("lang")));
+            batch.stats.filtered += (before - batch.objects.len()) as u64;
         }
 
         Ok(batch)

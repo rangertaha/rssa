@@ -271,7 +271,10 @@ impl Engine {
     /// A snapshot of the live counters, for `GET /api/v1/stats` and the TUI.
     pub async fn metrics(&self) -> Metrics {
         let sources = self.store.uris().list().await.unwrap_or_default();
-        let items_total = self.store.items().count().await.unwrap_or(0);
+        // The `object` table, not the abandoned `item` one. This read 0 on a
+        // daemon that had just stored two objects — a meter that is confidently
+        // wrong, which is worse than one that is missing.
+        let objects_total = self.store.objects().count().await.unwrap_or(0);
         let since = chrono::Utc::now() - chrono::Duration::minutes(5);
         let recent = self.store.items().count_since(since).await.unwrap_or(0);
 
@@ -296,7 +299,7 @@ impl Engine {
                 .iter()
                 .filter(|s| s.status() == rssa_core::model::UriStatus::Backoff)
                 .count() as u64,
-            items_total,
+            objects_total,
             uptime_secs: self.uptime().as_secs(),
         }
     }

@@ -63,7 +63,7 @@ impl Pipeline {
             }
             // An empty batch cannot become non-empty, so stop early rather than
             // paying for every remaining stage.
-            if batch.items.is_empty() {
+            if batch.objects.is_empty() {
                 break;
             }
 
@@ -132,7 +132,7 @@ async fn process_one(
 
         match pipeline.process(batch, cancel.clone()).await {
             Ok(processed) => {
-                if processed.items.is_empty() {
+                if processed.objects.is_empty() {
                     // Everything was a duplicate or was filtered out. Report the
                     // run here, since the exporter lane will never see it.
                     events.publish(rssa_core::bus::Event::RunFinished {

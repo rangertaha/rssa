@@ -61,11 +61,16 @@ impl NatsExporter {
             .await
     }
 
-    fn subject_for(&self, item: &rssa_core::model::Item) -> String {
+    fn subject_for(&self, object: &rssa_core::model::Object) -> String {
+        // `{source}` keeps its name: it is a documented placeholder in an
+        // operator's config, and renaming it to `{uri}` would break every
+        // subject template silently. `{kind}` is new, because a subscriber
+        // routing on article-versus-person is the first thing anyone will want.
         self.options
             .subject
-            .replace("{domain}", item.domain.as_str())
-            .replace("{source}", item.uri.as_str())
+            .replace("{domain}", object.domain.as_str())
+            .replace("{source}", object.uri.as_str())
+            .replace("{kind}", &object.kind)
     }
 }
 
@@ -78,7 +83,7 @@ const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 #[async_trait]
 impl Exporter for NatsExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        if batch.items.is_empty() {
+        if batch.objects.is_empty() {
             return Ok(ExportReport::default());
         }
 
@@ -99,7 +104,7 @@ impl Exporter for NatsExporter {
         // timeout for exactly this reason and the publish above it was left
         // without one.
         let publish_all = async {
-            for item in &batch.items {
+            for item in &batch.objects {
                 let payload = serde_json::to_vec(item).map_err(|e| {
                     Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}"))
                 })?;
@@ -165,7 +170,7 @@ impl Exporter for NatsExporter {
             }
         }
 
-        Ok(ExportReport::exported(batch.items.len()))
+        Ok(ExportReport::exported(batch.objects.len()))
     }
 
     async fn flush(&self) -> Result<()> {

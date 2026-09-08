@@ -127,16 +127,16 @@ impl WebhookExporter {
 #[async_trait]
 impl Exporter for WebhookExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        if batch.items.is_empty() {
+        if batch.objects.is_empty() {
             return Ok(ExportReport::default());
         }
 
         if self.options.batch {
-            let body = serde_json::to_value(&batch.items)
+            let body = serde_json::to_value(&batch.objects)
                 .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing items: {e}")))?;
             self.post(&body).await?;
         } else {
-            for item in &batch.items {
+            for item in &batch.objects {
                 let body = serde_json::to_value(item).map_err(|e| {
                     Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}"))
                 })?;
@@ -144,7 +144,7 @@ impl Exporter for WebhookExporter {
             }
         }
 
-        Ok(ExportReport::exported(batch.items.len()))
+        Ok(ExportReport::exported(batch.objects.len()))
     }
 }
 

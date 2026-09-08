@@ -40,16 +40,16 @@ impl Stage for Dedupe {
     }
 
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        if batch.items.is_empty() {
+        if batch.objects.is_empty() {
             return Ok(batch);
         }
 
-        let fingerprints: Vec<String> = batch.items.iter().map(|i| i.fingerprint.clone()).collect();
+        let keys: Vec<String> = batch.objects.iter().map(|o| o.key.clone()).collect();
 
         let existing: HashSet<String> = self
             .store
-            .items()
-            .existing_fingerprints(&fingerprints)
+            .objects()
+            .existing_keys(&keys)
             .await?
             .into_iter()
             .collect();
@@ -58,11 +58,11 @@ impl Stage for Dedupe {
             return Ok(batch);
         }
 
-        let before = batch.items.len();
+        let before = batch.objects.len();
         batch
-            .items
-            .retain(|item| !existing.contains(&item.fingerprint));
-        batch.stats.duplicates += (before - batch.items.len()) as u64;
+            .objects
+            .retain(|object| !existing.contains(&object.key));
+        batch.stats.duplicates += (before - batch.objects.len()) as u64;
 
         Ok(batch)
     }

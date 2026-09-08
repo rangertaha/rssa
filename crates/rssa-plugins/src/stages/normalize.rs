@@ -7,6 +7,8 @@
 //! this stage having made those forms identical.
 
 use async_trait::async_trait;
+use rssa_core::entity::PropertyValue;
+use rssa_core::model::Object;
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use serde::Deserialize;
@@ -295,22 +297,21 @@ impl Stage for Normalize {
     }
 
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        let before = batch.items.len();
+        let before = batch.objects.len();
         let now = chrono::Utc::now();
 
-        batch.items.retain_mut(|item| {
-            item.title = clean_text(&item.title);
-            item.summary = item
-                .summary
-                .as_deref()
-                .map(clean_text)
-                .filter(|s| !s.is_empty())
-                .map(|s| truncate_chars(&s, self.options.max_summary_chars));
-            item.author = item
-                .author
-                .as_deref()
-                .map(clean_text)
-                .filter(|s| !s.is_empty());
+        batch.objects.retain_mut(|object| {
+            // Cleaning a property in place: read it, clean it, write it back
+            // or drop it. `clean` keeps that shape in one helper so a property
+            // cannot be cleaned into an empty string and left there.
+            clean(object, "title", |t| Some(clean_text(t)));
+            clean(object, "summary", |t| {
+                Some(truncate_chars(
+                    &clean_text(t),
+                    self.options.max_summary_chars,
+                ))
+            });
+            clean(object, "author", |t| Some(clean_text(t)));
             // Content is cleaned like everything else, and that is a fix rather
             // than a tidy-up. A feed's `<content:encoded>` is raw HTML, while
             // the `extract` stage's output is plain text — so the same field
@@ -330,39 +331,50 @@ impl Stage for Normalize {
             //
             // The TUI's reader also rendered the tags verbatim. Fingerprints do
             // not include content, so this changes no item's identity.
-            item.content = item
-                .content
-                .as_deref()
-                .map(clean_text)
-                .filter(|s| !s.is_empty());
+            clean(object, "content", |t| Some(clean_text(t)));
 
-            match self.canonical_url(&item.url) {
-                Some(url) => item.url = url,
+            match self.canonical_url(object.text("url").unwrap_or_default()) {
+                Some(url) => object.set_text("url", url),
                 None if self.options.require_url => return false,
                 None => {}
             }
 
-            if self.options.require_title && item.title.is_empty() {
+            if self.options.require_title && object.title().is_empty() {
                 return false;
             }
 
             // A feed that dates an item in the future is guessing; treat the
             // moment we saw it as the truth instead, or ordering breaks.
-            if let Some(published) = item.published_at {
-                if published > now + chrono::Duration::hours(24) {
-                    item.published_at = Some(now);
+            if let Some(published) = object
+                .text("published_at")
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            {
+                if published.with_timezone(&chrono::Utc) > now + chrono::Duration::hours(24) {
+                    object.set_text("published_at", now.to_rfc3339());
                 }
             }
 
-            item.categories.retain(|c| !c.trim().is_empty());
-            item.categories = item.categories.iter().map(|c| clean_text(c)).collect();
-            item.categories.sort();
-            item.categories.dedup();
+            if let Some(PropertyValue::List(values)) = object.properties.get("categories") {
+                let mut cleaned: Vec<String> = values
+                    .iter()
+                    .filter_map(|v| match v {
+                        PropertyValue::Text(t) => Some(clean_text(t)),
+                        _ => None,
+                    })
+                    .filter(|c| !c.trim().is_empty())
+                    .collect();
+                cleaned.sort();
+                cleaned.dedup();
+                object.properties.insert(
+                    "categories".to_string(),
+                    PropertyValue::List(cleaned.into_iter().map(PropertyValue::Text).collect()),
+                );
+            }
 
             true
         });
 
-        batch.stats.filtered += (before - batch.items.len()) as u64;
+        batch.stats.filtered += (before - batch.objects.len()) as u64;
         Ok(batch)
     }
 }
@@ -376,5 +388,23 @@ impl StageFactory for NormalizeFactory {
 
     fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Stage>> {
         Ok(std::sync::Arc::new(Normalize::new(cfg.get()?)))
+    }
+}
+
+/// Rewrite a text property, dropping it when the result is empty.
+///
+/// One helper rather than the same five lines per property, and it holds the
+/// rule that matters: a property cleaned down to nothing is REMOVED, not stored
+/// as an empty string. An empty title that exists is a title, and `require_title`
+/// would have kept the item.
+fn clean(object: &mut Object, name: &str, f: impl Fn(&str) -> Option<String>) {
+    let Some(current) = object.text(name).map(str::to_string) else {
+        return;
+    };
+    match f(&current).filter(|s| !s.trim().is_empty()) {
+        Some(cleaned) => object.set_text(name, cleaned),
+        None => {
+            object.properties.remove(name);
+        }
     }
 }

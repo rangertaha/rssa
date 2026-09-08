@@ -12,7 +12,7 @@
 //! own guid; otherwise title and publication date together.
 
 use async_trait::async_trait;
-use rssa_core::model::Item;
+use rssa_core::model::Object;
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use serde::Deserialize;
@@ -49,25 +49,30 @@ impl Fingerprint {
         Self { options }
     }
 
-    /// Compute the fingerprint of an item.
-    pub fn compute(&self, item: &Item) -> String {
+    /// Compute an object's key.
+    ///
+    /// This is `object.key`, unique across the table, and the basis of both
+    /// deduplication and of merging one story seen by two downloaders. The
+    /// rules below are unchanged from when it was called a fingerprint — the
+    /// name moved, the reasoning did not.
+    pub fn compute(&self, object: &Object) -> String {
         let mut hasher = blake3::Hasher::new();
 
         if self.options.per_source {
-            hasher.update(item.uri.as_str().as_bytes());
+            hasher.update(object.uri.as_str().as_bytes());
             hasher.update(b"\x1f");
         }
 
-        let identity = self.identity(item);
+        let identity = self.identity(object);
         hasher.update(identity.as_bytes());
 
         hasher.finalize().to_hex().to_string()
     }
 
-    /// The strongest identifier the item offers.
-    fn identity(&self, item: &Item) -> String {
-        let guid = item.guid.as_deref().filter(|g| !g.trim().is_empty());
-        let url = (!item.url.trim().is_empty()).then_some(item.url.as_str());
+    /// The strongest identifier the object offers.
+    fn identity(&self, object: &Object) -> String {
+        let guid = object.text("guid").filter(|g| !g.trim().is_empty());
+        let url = object.text("url").filter(|u| !u.trim().is_empty());
 
         let (primary, secondary) = if self.options.prefer_guid {
             (guid, url)
@@ -95,18 +100,19 @@ impl Fingerprint {
             // two items, which is precisely what `per_source = false` exists to
             // prevent.
             if !has_a_scheme(value) {
-                return format!("g\x1f{}\x1f{value}", item.uri.as_str());
+                return format!("g\x1f{}\x1f{value}", object.uri.as_str());
             }
             return format!("u\x1f{value}");
         }
 
         // No identifier at all: fall back to the content itself. The date is
         // included because publishers reuse titles ("Morning briefing").
-        let date = item
-            .published_at
+        let date = object
+            .text("published_at")
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
             .map(|d| d.date_naive().to_string())
             .unwrap_or_default();
-        format!("t\x1f{}\x1f{date}", item.title.trim().to_lowercase())
+        format!("t\x1f{}\x1f{date}", object.title().trim().to_lowercase())
     }
 }
 
@@ -140,18 +146,18 @@ impl Stage for Fingerprint {
     }
 
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        for item in &mut batch.items {
-            item.fingerprint = self.compute(item);
+        for object in &mut batch.objects {
+            object.key = self.compute(object);
         }
 
         // Two entries in one document can be the same story; collapse them here
         // so the batch does not fight the unique index with itself.
-        let before = batch.items.len();
+        let before = batch.objects.len();
         let mut seen = std::collections::HashSet::new();
         batch
-            .items
-            .retain(|item| seen.insert(item.fingerprint.clone()));
-        batch.stats.merged += (before - batch.items.len()) as u64;
+            .objects
+            .retain(|object| seen.insert(object.key.clone()));
+        batch.stats.merged += (before - batch.objects.len()) as u64;
 
         Ok(batch)
     }
