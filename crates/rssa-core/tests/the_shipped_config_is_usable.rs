@@ -188,3 +188,72 @@ fn the_template_carries_no_key_the_config_would_refuse() {
         failures.join("\n  ")
     );
 }
+
+#[test]
+fn the_job_budget_can_hold_more_than_one_request() {
+    // THE INVERSION THIS PREVENTS, and it shipped.
+    //
+    // One fetch job is several SEQUENTIAL requests: a `robots.txt` lookup on a
+    // cold host, then the document, plus one per redirect. The job budget was
+    // 30 seconds against a 20-second HTTP timeout, so two of them could not
+    // both finish — the job was abandoned, reported as transient, and charged
+    // to the PUBLISHER's backoff curve.
+    //
+    // That is the worst shape a bug can have here: a site answering every
+    // request correctly, in ten seconds each, is marked failing and
+    // progressively stopped being polled, for a choice we made. Nothing in the
+    // logs points at the config.
+    let compiled = Config::default();
+    assert!(
+        compiled.scheduler.timeout >= compiled.http.timeout * 2,
+        "scheduler.timeout is {:?} and http.timeout is {:?}. A cold host costs \
+         a robots lookup and then the document before anything is parsed.",
+        compiled.scheduler.timeout,
+        compiled.http.timeout
+    );
+}
+
+#[test]
+fn an_inverted_timeout_is_refused_at_startup() {
+    // Refused rather than warned about: the failure it produces is a publisher
+    // being blamed for our arithmetic, which nobody would think to look for.
+    let mut config = Config::default();
+    config.scheduler.timeout = config.http.timeout;
+
+    let err = config
+        .validate()
+        .expect_err("a job budget smaller than two requests must be refused");
+    let message = err.to_string();
+    assert!(
+        message.contains("scheduler.timeout") && message.contains("http.timeout"),
+        "the message must name both, since the fix is a relationship between \
+         them rather than a value: {message}"
+    );
+    assert!(
+        message.contains("charges them to the publisher"),
+        "and say what actually goes wrong, because the symptom — a healthy \
+         site slowly going quiet — points nowhere near the config: {message}"
+    );
+}
+
+#[test]
+fn the_two_per_host_limits_are_both_present_and_distinct() {
+    // They count different things and removing either reintroduces a real bug:
+    // the scheduler's is admission (taken before the global permit, so a busy
+    // publisher cannot hold every global slot while queuing), and the HTTP
+    // one is what a publisher's server actually feels.
+    //
+    // Pinned because they look like duplicates, and the obvious tidy-up is to
+    // delete one.
+    let config = Config::default();
+    assert!(config.scheduler.per_host_concurrent >= 1);
+    assert!(config.http.per_host_requests >= 1);
+
+    let mut broken = Config::default();
+    broken.http.per_host_requests = 0;
+    assert!(
+        broken.validate().is_err(),
+        "zero is not `unlimited` here, it is a permit nobody can ever take — a \
+         mistake that presents as a hang"
+    );
+}

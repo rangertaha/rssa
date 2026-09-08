@@ -55,9 +55,9 @@ database  = "rssa"
 
 [scheduler]
 max_concurrent      = 16     # fetches in flight, all sources
-per_host_concurrent = 2      # politeness, per publisher
+per_host_concurrent = 2      # ADMISSION: a host's jobs in flight — not politeness
 jitter              = "30s"  # stable per-URI offset
-timeout             = "30s"  # per downloader
+timeout             = "60s"  # per downloader; must exceed 2 x http.timeout
 default_schedules   = ["@hourly"]
 default_downloaders = ["feed"]
 catch_up_on_start   = true
@@ -74,6 +74,7 @@ connect_timeout = "10s"
 max_redirects   = 5       # each hop is robots-checked; see docs/downloaders.md
 respect_robots  = true    # enforced, not merely recorded — see docs/downloaders.md
 max_body_bytes  = 16777216
+per_host_requests = 2     # POLITENESS: what a publisher's server actually sees
 
 [engine]                     # tokio channel capacities — see docs/messaging.md
 fetch_jobs       = 1024
@@ -112,6 +113,22 @@ level  = "info"    # error | warn | info | debug | trace
 format = "text"    # text | json
 ```
 
+
+## Two per-host limits, and why both
+
+They look like duplicates and are not; deleting either reintroduces a real bug.
+
+| | Counts | Prevents |
+|---|---|---|
+| `scheduler.per_host_concurrent` | fetch **jobs** | One busy publisher holding every global slot while queuing. It is taken *before* the global permit, so a task never waits for a host slot while occupying a global one. |
+| `http.per_host_requests` | **requests** | Opening a hundred connections to one server. A job is not a request: `extract` fetches an article per object, a crawler fetches a page per link, and a redirect or a robots lookup is another request again. |
+
+The second is the one a publisher feels, and it lives inside the HTTP client so
+that nothing can route around it by not being a downloader. It sits inside the
+cache — a hit sends nothing, so waiting for a slot would be queuing for
+permission not to make a request — and outside the robots layer, because a
+`robots.txt` lookup *is* a request to that host.
+
 ## Validation
 
 The config is checked at startup, not at the first fetch. Refused outright:
@@ -131,7 +148,15 @@ The config is checked at startup, not at the first fetch. Refused outright:
 - a `pipeline.stages` entry, or an enabled plugin, that is not registered — the
   error lists what *is* available;
 - an empty `pipeline.stages`;
-- a zero `scheduler.max_concurrent` or `per_host_concurrent`;
+- a zero `scheduler.max_concurrent`, `per_host_concurrent` or
+  `http.per_host_requests` — zero is not "unlimited", it is a permit nobody can
+  ever take, and it presents as a hang;
+- a `scheduler.timeout` below twice `http.timeout`. One fetch job is several
+  *sequential* requests — a `robots.txt` lookup on a cold host, then the
+  document, plus one per redirect — so a smaller budget abandons fetches in
+  which every request succeeded, and charges them to the **publisher's** backoff
+  curve. A site answering correctly in ten seconds a time was marked failing and
+  progressively stopped being polled, for a choice of ours;
 - a `scheduler.backoff.factor` below 1.0, which would shorten the wait each time;
 - a zero `[engine]` capacity — tokio's channels panic on one, so catching it
   here is the difference between a config error and a crash at startup;

@@ -415,11 +415,22 @@ pub fn policed(transport: HttpClientRef, cfg: &rssa_core::config::HttpConfig) ->
         Arc::new(policed)
     };
 
-    // The cache goes OUTSIDE the policy layer, so a hit costs nothing at all —
-    // no robots lookup, no redirect loop, no request. A miss falls through to
-    // the full stack, so nothing the policy layer guarantees is skipped for any
-    // request that actually reaches the network.
-    Arc::new(crate::cache::CachingClient::new(policed, cfg.cache.clone()))
+    // Politeness OUTSIDE the policy layer but INSIDE the cache.
+    //
+    // Outside robots, because a `robots.txt` lookup is itself a request to that
+    // host and should count as one. Inside the cache, because a hit sends
+    // nothing — waiting for a slot there would be queuing for permission not to
+    // make a request.
+    let polite: HttpClientRef = Arc::new(crate::politeness::PolitenessClient::new(
+        policed,
+        cfg.per_host_requests,
+    ));
+
+    // The cache goes OUTSIDE everything, so a hit costs nothing at all — no
+    // permit, no robots lookup, no redirect loop, no request. A miss falls
+    // through to the full stack, so nothing below is skipped for any request
+    // that actually reaches the network.
+    Arc::new(crate::cache::CachingClient::new(polite, cfg.cache.clone()))
 }
 
 /// An [`HttpClient`] that serves canned responses. For tests, so downloader

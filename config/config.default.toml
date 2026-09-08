@@ -99,7 +99,15 @@ per_host_concurrent = 2
 jitter = "30s"
 
 # How long a single downloader gets before it is abandoned.
-timeout = "30s"
+#
+# MUST COMFORTABLY EXCEED http.timeout, because one fetch job is several
+# SEQUENTIAL requests: a robots.txt lookup on a cold host, then the document,
+# plus one per redirect. This was 30s against a 20s http.timeout, so two
+# requests could not both finish — the job was abandoned and charged to the
+# PUBLISHER'S backoff curve, so a site answering every request correctly in ten
+# seconds was marked failing and progressively stopped being polled, for a
+# choice of ours. rssa now refuses to start on that arrangement.
+timeout = "60s"
 
 # Applied to `rssa feed create <url>` when no -s flag is given.
 default_schedules = ["@hourly"]
@@ -139,6 +147,16 @@ respect_robots = true
 # Refuse response bodies larger than this, so one enormous page cannot exhaust
 # memory.
 max_body_bytes = 16777216
+
+# Politeness: how many requests may be open to one host at a time, anywhere in
+# the process.
+#
+# This is the one a publisher's server actually feels. `scheduler`'s limit of
+# the same shape counts fetch JOBS, and one job is not one request: the
+# `extract` stage fetches an article per object, a crawler fetches a page per
+# link, and a redirect or a robots.txt lookup is another request again. All of
+# those used to go straight past the scheduler's limit.
+per_host_requests = 2
 
 
 # Internal channel capacities. The lanes are connected by tokio channels, and

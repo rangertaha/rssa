@@ -311,9 +311,18 @@ async fn fetch_one(
         _ = cancel.cancelled() => Err(Error::cancelled(name)),
         result = tokio::time::timeout(pool.config.timeout, fetch) => match result {
             Ok(r) => r,
+            // Charged to the publisher, and that is now defensible: the
+            // config validator refuses a job budget that cannot hold two
+            // sequential requests, so reaching this means the host really was
+            // slower than several times its own HTTP timeout — not that our
+            // arithmetic was wrong.
             Err(_) => Err(Error::transient(
                 name,
-                anyhow::anyhow!("timed out after {:?}", pool.config.timeout),
+                anyhow::anyhow!(
+                    "timed out after {:?} (scheduler.timeout); one request may \
+                     take up to http.timeout, and a job is several",
+                    pool.config.timeout
+                ),
             )),
         },
     }

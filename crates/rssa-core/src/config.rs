@@ -168,12 +168,36 @@ impl Default for DatabaseConfig {
 pub struct SchedulerConfig {
     /// Global cap on fetches in flight.
     pub max_concurrent: usize,
-    /// Politeness: simultaneous fetches against one host.
+    /// Politeness, at the level of **fetch jobs**: how many of a host's URIs
+    /// may be in flight at once.
+    ///
+    /// Not the same limit as [`HttpConfig::per_host_requests`], and both are
+    /// needed. This one is **admission**: it is taken before the global permit,
+    /// so a task never holds a global slot while queuing for a host slot.
+    /// Without it, twenty feeds on one publisher take the whole global budget
+    /// and stall every other host behind them — sixteen slots held while two
+    /// fetches are actually on the wire.
+    ///
+    /// It cannot be the politeness limit on its own, because one fetch job is
+    /// not one request: the `extract` stage fetches an article per object, and
+    /// a crawler will fetch a page per link.
     pub per_host_concurrent: usize,
     /// Spread each URI's fire time by up to this much, derived from its id.
     #[serde(with = "humantime_serde")]
     pub jitter: Duration,
     /// How long one downloader gets before it is abandoned.
+    ///
+    /// **This must comfortably exceed [`HttpConfig::timeout`], because one
+    /// fetch job is several sequential requests.** A cold host costs a
+    /// `robots.txt` lookup and then the document — two round trips before
+    /// anything is parsed — and a redirect adds another each.
+    ///
+    /// It defaulted to 30s against a 20s HTTP timeout, so two sequential
+    /// requests could not both finish. The job was abandoned, reported as
+    /// `transient`, and charged to the PUBLISHER'S backoff curve: a site that
+    /// answered every request correctly, in ten seconds each, was marked
+    /// failing and progressively stopped being polled — for a configuration
+    /// choice of ours. `Config::validate` refuses that arrangement now.
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
     /// Schedules given to a feed created without `-s`.
@@ -192,7 +216,7 @@ impl Default for SchedulerConfig {
             max_concurrent: 16,
             per_host_concurrent: 2,
             jitter: Duration::from_secs(30),
-            timeout: Duration::from_secs(30),
+            timeout: Duration::from_secs(60),
             default_schedules: vec!["@hourly".into()],
             default_downloaders: vec!["feed".into()],
             catch_up_on_start: true,
@@ -280,6 +304,19 @@ impl RetentionConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct HttpConfig {
+    /// Politeness, at the level of **requests**: how many may be open to one
+    /// host at a time, anywhere in the process.
+    ///
+    /// This is the one that actually bounds what a publisher sees. The
+    /// scheduler's limit counts fetch *jobs*, and one job is not one request —
+    /// the `extract` stage makes one per object it enriches, and a crawler
+    /// makes one per link it follows. Both went straight past the lane's
+    /// semaphore, so a single feed could open a hundred connections to one
+    /// server while the meter said two.
+    ///
+    /// Enforced inside the HTTP client, so nothing can route around it by not
+    /// being a downloader.
+    pub per_host_requests: usize,
     pub user_agent: String,
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
@@ -349,6 +386,7 @@ impl Default for HttpConfig {
             max_redirects: 5,
             respect_robots: true,
             max_body_bytes: 16 * 1024 * 1024,
+            per_host_requests: 2,
             cache: HttpCacheConfig::default(),
         }
     }
@@ -656,6 +694,36 @@ impl Config {
         if self.scheduler.per_host_concurrent == 0 {
             return Err(Error::config(
                 "scheduler.per_host_concurrent must be at least 1",
+            ));
+        }
+        // A fetch job is several SEQUENTIAL requests: a `robots.txt` lookup on
+        // a cold host, then the document, plus one per redirect. A job budget
+        // that cannot hold two of them abandons a fetch in which every single
+        // request succeeded — and reports it as the publisher's failure, so a
+        // site answering correctly in ten seconds a time is marked failing and
+        // backed off for a choice we made.
+        //
+        // Two is the floor, not a recommendation: robots plus the document,
+        // with nothing left for a redirect.
+        let floor = self.http.timeout.saturating_mul(2);
+        if self.scheduler.timeout < floor {
+            return Err(Error::config(format!(
+                "scheduler.timeout ({:?}) is less than twice http.timeout \
+                 ({:?}). One fetch job is several sequential requests — a \
+                 robots.txt lookup on a cold host, then the document, plus one \
+                 per redirect — so this budget abandons fetches in which every \
+                 request succeeded, and charges them to the publisher. Raise \
+                 scheduler.timeout to at least {:?}, or lower http.timeout.",
+                self.scheduler.timeout, self.http.timeout, floor
+            )));
+        }
+
+        // Zero here would not disable the limit, it would deadlock every
+        // request — a mistake that presents as a hang rather than an error.
+        if self.http.per_host_requests == 0 {
+            return Err(Error::config(
+                "http.per_host_requests must be at least 1 — zero is not \
+                 `unlimited`, it is a permit nobody can ever take",
             ));
         }
         // tokio's channel constructors assert on a zero capacity, so without
