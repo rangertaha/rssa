@@ -12,7 +12,7 @@ Defined in [`rssa-core/src/bus.rs`](../crates/rssa-core/src/bus.rs).
 
 | Message | Hop | Carries |
 |---|---|---|
-| `FetchJob` | scheduler → downloaders | The source, which schedule fired, why |
+| `FetchJob` | scheduler → downloaders | The URI, which schedule fired, why |
 | `DownloadResult` | downloaders → merge | One downloader's outcome, and **how many** to expect for this run |
 | `Batch` | merge → pipeline → exporters | The items, plus counters accumulated along the way |
 | `SchedulerCmd` | API → scheduler | Upsert, remove, fetch-now, reload |
@@ -20,7 +20,7 @@ Defined in [`rssa-core/src/bus.rs`](../crates/rssa-core/src/bus.rs).
 
 `DownloadResult` carries the `expected` count and the URI's domain rather
 than having the merge task look either up. A lookup would mean a snapshot, and a
-snapshot taken at startup is wrong for every source created afterwards.
+snapshot taken at startup is wrong for every URI created afterwards.
 
 ## Backpressure, chosen per hop
 
@@ -28,7 +28,7 @@ This is the part worth understanding, because the three hops behave differently
 on purpose.
 
 **Scheduler → downloaders uses `try_send`.** A cron tick must never block. If it
-did, one saturated queue would delay every other source's fire time, and the
+did, one saturated queue would delay every other URI's fire time, and the
 schedule would quietly stop meaning what it says. So when the queue is full the
 run is dropped, a `JobDropped` event is emitted, and the TUI's queue meter turns
 red. Losing one run visibly is better than skewing every schedule invisibly.
@@ -59,7 +59,7 @@ the fault was a database read sends them to fix the wrong thing:
 | `reason` | Means | Do |
 |---|---|---|
 | `queue_full` | The fetch queue was full when a timer fired | Raise `engine.fetch_jobs`, or `scheduler.max_concurrent` so it drains faster |
-| `source_unreadable` | The source could not be read from the store | Look at the database, not the capacities |
+| `source_unreadable` | The URI could not be read from the store | Look at the database, not the capacities |
 
 ## Live changes
 

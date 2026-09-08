@@ -36,7 +36,7 @@ string should not silently stop a feed.
 The loop is a `BinaryHeap` over `croner`, not a scheduling crate. Owning it is
 what makes the three requirements cheap:
 
-- several schedules per source is just several heap entries;
+- several schedules per URI is just several heap entries;
 - live add and remove is a `select!` arm on a command channel;
 - and the whole thing is testable under `tokio::time::pause()` — the tests in
   [`scheduler.rs`](../crates/rssa-server/src/engine/scheduler.rs) assert exact

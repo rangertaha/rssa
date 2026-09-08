@@ -43,10 +43,18 @@ covers all of it, so audit a guard the way you audit the code it guards.
 
 | Guard | Stops |
 |---|---|
-| [`events_have_publishers.rs`](../crates/rssa-core/tests/events_have_publishers.rs) | An `Event` variant with a handler and no publisher. Parses the variants out of the source, so a new one is covered without anyone extending a list. |
-| [`handoff_fields_have_consumers.rs`](../crates/rssa-core/tests/handoff_fields_have_consumers.rs) | A field on a cross-crate hand-off struct that nothing reads. Destructures exhaustively, so adding a field forces you to name its consumer. |
-| [`plugin_methods_have_callers.rs`](../crates/rssa-core/tests/plugin_methods_have_callers.rs) | A plugin trait method nothing calls — an instruction to plugin authors that the system ignores. A method whose name collides with something common (`get`) is matched against its receiver, because a bare name search passed for `HttpClient::get` by hitting `HashMap::get`. |
-| [`workspace_versions_agree.rs`](../crates/rssa-core/tests/workspace_versions_agree.rs) | The five internal `version` requirements drifting from `workspace.package.version`. Cargo cannot inherit a version there, and a caret requirement hides the drift until the first minor bump breaks `cargo publish` on a release tag. |
+| [`catalog_bindings_are_real.rs`](../crates/rssa-core/tests/catalog_bindings_are_real.rs) | A type binding a property to an object column that has no `DEFINE FIELD`. Checks the closed `Column` enum against the migrations in both directions. |
+| [`schemafull_fields_are_defined.rs`](../crates/rssa-store/tests/schemafull_fields_are_defined.rs) | A row field with no `DEFINE FIELD`, **and** a defined column no repository ever writes. Two shapes of the same silent loss. |
+| [`rule_priority.rs`](../crates/rssa-plugins/tests/rule_priority.rs) | A rule chain that stops short-circuiting, or a validation regex that stops being honoured. |
+| [`http_cache.rs`](../crates/rssa-plugins/tests/http_cache.rs) | A cache that stores diligently and never serves a hit. Every assertion counts requests reaching the transport, because the returned bytes are identical either way. |
+
+> **The earlier guard set was deleted with the rest of the suite** during the
+> entity-graph refactor (`da18720`), because it was written against `Item`,
+> `ItemField` and the embedded-rules model that the refactor removes. The four
+> above are its replacements so far. Three that have not yet been rewritten and
+> should be, because each retired a class that is still live:
+> `events_have_publishers`, `plugin_methods_have_callers`, and the config-template
+> check that caught a shipped default the daemon would refuse to start on.
 
 Rust cannot catch any of them: a `pub` variant, field or default-bodied trait
 method in a library crate counts as used by definition.
@@ -83,7 +91,19 @@ cargo test --workspace
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
-All three must be clean. CI runs the same, plus a check that every diagram is
+**`--workspace` does not reach the desktop crate.** `crates/rssa-desktop` is
+excluded from the root workspace on purpose — `--workspace` overrides
+`default-members`, so without the exclusion GTK and WebKit would be dragged into
+every build of the daemon. It therefore has a gate of its own, and forgetting it
+is easy:
+
+```bash
+cd crates/rssa-desktop
+cargo test
+cargo clippy --all-targets -- -D warnings
+```
+
+All four commands, in both places, must be clean. CI runs the same, plus a check that every diagram is
 well-formed XML and every documentation link resolves.
 
 Add a regression test for every fix, and **prove it bites**: reintroduce the

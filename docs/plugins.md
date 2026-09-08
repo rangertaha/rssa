@@ -11,7 +11,7 @@ the framework would work identically if you deleted it and wrote your own.
 
 `[downloaders.x] enabled = false` (or `[exporters.x]`) takes the plugin out of
 service: a feed cannot be created naming it, discovery will not infer it, and a
-source that already names it is not fetched with it. It used to mean only "drop
+URI that already names it is not fetched with it. It used to mean only "drop
 this plugin's options" — the disabled plugin still ran, with an empty config —
 so `jsonapi`, off in the shipped defaults with its `items_path` and API key
 sitting beneath it, ran on `rssa feed create … -d jsonapi` without either, and
@@ -69,16 +69,16 @@ pub struct FetchCtx {
 }
 
 pub struct Target<'a> {
-    pub source: &'a Source,    // carries etag / last_modified to send
+    pub uri: &'a Uri,          // carries etag / last_modified to send
     pub url: &'a Url,
 }
 
 pub struct Fetched {
     pub items: Vec<RawItem>,
-    pub discovered: Vec<Url>,      // becomes child sources — this is what `feed scan` does
+    pub discovered: Vec<Url>,      // becomes child URIs — this is what `feed scan` does
     pub cache: CacheHints,         // ETag / Last-Modified for the next fetch
     pub not_modified: bool,        // set on a 304; the run is recorded as Unchanged
-    pub title: Option<String>,     // the feed's own name; adopted if the source has none
+    pub title: Option<String>,     // the feed's own name; adopted if the URI has none
 }
 ```
 
@@ -99,7 +99,7 @@ poll re-downloads the whole body.
 
 ## Failing well
 
-Which constructor you use decides how hard a failing source is retried:
+Which constructor you use decides how hard a failing URI is retried:
 
 ```rust
 Err(Error::transient(NAME, e))  // a timeout, a 5xx, a DNS blip — retry soon

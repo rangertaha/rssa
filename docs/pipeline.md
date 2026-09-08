@@ -36,7 +36,7 @@ Stages run in the order `[pipeline].stages` lists. The default order is not
 arbitrary:
 
 1. **`fields`** — apply the URI's own extraction rules, pulling each field's
-   real value out of the HTML the feed put it in. Nothing to do for a source
+   real value out of the HTML the feed put it in. Nothing to do for a URI
    with no rules, which is most of them.
 2. **`normalize`** — canonicalize the URL (strip `utm_*` and friends, lowercase
    the host, drop the fragment and trailing slash), strip markup, decode
@@ -123,7 +123,7 @@ An item whose language could not be determined is **kept**, not dropped.
 Filtering it out would silently discard exactly the short headlines that are
 most likely to be in the language being asked for.
 
-## `fields`: extraction rules, per source
+## `fields`: extraction rules, per URI
 
 A feed's `<description>` is often a slab of HTML with the real summary somewhere
 inside it, next to a share widget and a tracking pixel; a `<title>` sometimes

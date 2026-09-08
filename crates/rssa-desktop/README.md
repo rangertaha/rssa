@@ -95,10 +95,17 @@ cargo test
 The crate is deliberately outside the root workspace (see the `exclude` in the
 top-level `Cargo.toml`, which keeps the GTK/WebKit system dependencies off the
 daemon's build), so **`cargo test --workspace` at the root does not run these**.
-They have to be run here.
+They have to be run here, and forgetting is easy.
 
-The command bodies live as methods on `Running` rather than in the
-`#[tauri::command]` functions, because a command can only be called by a webview
-— nothing in a test can construct a `State`. The tests start the real engine on
-a temporary directory and drive those methods, so what they exercise is what the
-buttons do.
+> **There are currently none.** They were removed with the rest of the suite
+> during the entity-graph refactor (`da18720`). What was there is worth
+> restoring, and the seam that made it possible should be preserved when it is:
+> the command bodies live as methods on `Running` rather than inside the
+> `#[tauri::command]` functions, because a command can only be called by a
+> webview and nothing in a test can construct a `State`. The tests started a
+> real engine on a temporary directory and drove those methods, so what they
+> exercised was what the buttons do.
+>
+> One of them is worth rewriting first: it reproduced the crash where launching
+> the app while `rssa server` was running died with `LOCK is already locked by
+> another process` and no window at all.

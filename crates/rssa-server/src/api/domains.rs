@@ -35,6 +35,11 @@ pub async fn create(
 #[derive(Debug, Deserialize, Default)]
 pub struct UpdateRequest {
     pub enabled: Option<bool>,
+    /// The language this site publishes in, as a BCP-47 tag: `en`, `fr`,
+    /// `pt-BR`. `null` clears it back to unknown, which is deliberately not the
+    /// same as English.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<Option<String>>,
 }
 
 pub async fn update(
@@ -63,6 +68,19 @@ pub async fn update(
     // masking `enabled` behind the domain's flag on read, the way
     // `Uri::status()` masks the stored status. Both are real designs; this
     // is neither, and `docs/api.md` says so rather than pretending otherwise.
+    // A site's language is a fact about the site, and knowing it before
+    // anything has been fetched is what makes "news in French" a filter rather
+    // than a full-text guess. Applied before `enabled`, so a request carrying
+    // both returns a record with both already on it.
+    if let Some(lang) = request.lang {
+        domain = state
+            .engine
+            .store
+            .domains()
+            .set_language(&domain.id, lang.as_deref())
+            .await?;
+    }
+
     if let Some(enabled) = request.enabled {
         domain = state
             .engine

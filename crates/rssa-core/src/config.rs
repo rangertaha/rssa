@@ -659,13 +659,6 @@ impl Config {
             .unwrap_or_default()
     }
 
-    pub fn exporter_config(&self, name: &str) -> crate::plugin::PluginConfig {
-        self.exporters
-            .get(name)
-            .map(|s| s.plugin_config())
-            .unwrap_or_default()
-    }
-
     pub fn stage_config(&self, name: &str) -> crate::plugin::PluginConfig {
         self.pipeline
             .options

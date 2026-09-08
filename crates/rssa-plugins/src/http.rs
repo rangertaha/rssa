@@ -426,9 +426,6 @@ pub struct FakeHttpClient {
 
 #[derive(Default)]
 struct FakeState {
-    /// Transient failures still owed per URL, so a test can make a fetch blip
-    /// once and then succeed — the shape caching has to survive.
-    failures: std::collections::HashMap<String, usize>,
     requests: Vec<(Url, HttpRequest)>,
 }
 
@@ -444,30 +441,6 @@ impl FakeHttpClient {
     /// Make every request take `delay`, so concurrent callers overlap.
     pub fn slow(mut self, delay: Duration) -> Self {
         self.delay = Some(delay);
-        self
-    }
-
-    /// Owe `count` transient failures for `url` from now on.
-    ///
-    /// The builder form takes `self` by value, which is no use once the client
-    /// is behind an `Arc` — and "a host that answered, then stopped answering"
-    /// is exactly the sequence caching has to survive.
-    pub fn fail_next(&self, url: &str, count: usize) {
-        self.state
-            .lock()
-            .expect("the fake client's lock is never poisoned")
-            .failures
-            .insert(url.to_string(), count);
-    }
-
-    /// Fail the next `count` requests for `url` transiently, as a timeout or a
-    /// 5xx would, before serving whatever else is configured.
-    pub fn failing_transiently(self, url: &str, count: usize) -> Self {
-        self.state
-            .lock()
-            .expect("the fake client's lock is never poisoned")
-            .failures
-            .insert(url.to_string(), count);
         self
     }
 
@@ -489,15 +462,6 @@ impl FakeHttpClient {
             .iter()
             .filter(|(u, _)| u.as_str() == url)
             .count()
-    }
-
-    /// Forget every request recorded so far.
-    pub fn reset_requests(&self) {
-        self.state
-            .lock()
-            .expect("the fake client's lock is never poisoned")
-            .requests
-            .clear();
     }
 
     pub fn with(mut self, url: &str, body: impl Into<Vec<u8>>, content_type: &str) -> Self {
@@ -565,22 +529,6 @@ impl FakeHttpClient {
         );
         self
     }
-
-    pub fn with_not_modified(mut self, url: &str) -> Self {
-        let parsed = Url::parse(url).expect("valid test URL");
-        self.responses.insert(
-            url.to_string(),
-            HttpResponse {
-                status: 304,
-                body: Vec::new(),
-                etag: None,
-                last_modified: None,
-                content_type: None,
-                final_url: parsed,
-            },
-        );
-        self
-    }
 }
 
 impl Default for FakeHttpClient {
@@ -601,16 +549,6 @@ impl HttpClient for FakeHttpClient {
                 .lock()
                 .expect("the fake client's lock is never poisoned");
             state.requests.push((url.clone(), req.clone()));
-
-            if let Some(owed) = state.failures.get_mut(url.as_str()) {
-                if *owed > 0 {
-                    *owed -= 1;
-                    return Err(Error::transient(
-                        "http",
-                        anyhow::anyhow!("{url}: simulated network failure"),
-                    ));
-                }
-            }
         }
 
         let response = self

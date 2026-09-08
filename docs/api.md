@@ -74,11 +74,20 @@ not leave the scraper's selectors behind for the plugin loader to keep reading,
 and `{"config": {}}` has to be a way to clear a feed's config rather than a
 no-op. Send the whole config you want, not the delta.
 
-`PATCH /api/v1/domains/{id} {"enabled": …}` is a **site-wide switch, not an
-undo**. It writes the flag to every feed beneath the domain, so enabling a site
+`PATCH /api/v1/domains/{id}` takes `enabled` and `lang`.
+
+`lang` is a BCP-47 tag — `en`, `fr`, `pt-BR` — recording what the site
+publishes in. `null` clears it back to unknown, which is deliberately not the
+same as English: a global news service that cannot tell those apart files every
+unlabelled site as English. It is a fact about the *site*, and having it before
+anything is fetched is what makes "news in French" a filter rather than a
+full-text guess. Articles still carry their own detected language, because a
+site can print a wire story in another one.
+
+`enabled` is a **site-wide switch, not an undo**. It writes the flag to every feed beneath the domain, so enabling a site
 enables all of them — including any you had disabled individually beforehand.
 The per-feed state is not remembered across a site-wide disable, and restoring
-it would mean recording, per source, whether the site or the operator turned it
+it would mean recording, per URI, whether the site or the operator turned it
 off. If you keep a feed disabled inside an otherwise-active site, re-check it
 after a domain disable/enable cycle.
 
@@ -113,13 +122,13 @@ wrapping it in a status code.
 move without polling.
 
 ```
-data: {"event":"run_started","run_id":"…","source":"…","url":"…","trigger":"schedule","at":"…"}
+data: {"event":"run_started","run_id":"…","uri":"…","url":"…","trigger":"schedule","at":"…"}
 data: {"event":"run_finished","run_id":"…","status":"ok","stats":{"found":30,"stored":4},…}
 data: {"event":"items_stored","run_id":"…","items":["…"],…}
 data: {"event":"metrics","fetches_active":12,"queue_depth":47,"items_per_min":340.0,…}
-data: {"event":"job_dropped","source":"…","reason":"queue_full","at":"…"}
+data: {"event":"job_dropped","uri":"…","reason":"queue_full","at":"…"}
 data: {"event":"plugin_health","kind":"exporter","name":"nats","health":{"state":"degraded",…}}
-data: {"event":"source_updated","source":"…","at":"…"}
+data: {"event":"uri_updated","uri":"…","at":"…"}
 data: {"event":"lagged","missed":18,"at":"…"}
 ```
 

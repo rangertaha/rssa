@@ -445,7 +445,8 @@ impl BatchStats {
     /// This exists because `merged`, `duplicates` and `filtered` were faithfully
     /// maintained by four different stages and read by nothing at all — the
     /// same "computed and never consumed" shape that
-    /// `handoff_fields_have_consumers.rs` was written to catch. They are the
+    /// the deleted `handoff_fields_have_consumers.rs` was written to catch, and
+    /// which no guard currently covers. They are the
     /// answer to the only question anyone asks about a run whose feed had forty
     /// entries and stored three, so the fix was to show them rather than to
     /// delete them.

@@ -17,7 +17,6 @@ pub use engine::Engine;
 pub const DISCOVERED_DOWNLOADER: &str = "feed";
 
 use rssa_core::config::Config;
-use rssa_core::registry::Registry;
 use rssa_core::{Error, Result};
 use rssa_store::Store;
 use std::path::Path;
@@ -146,11 +145,6 @@ fn ensure_data_dir(url: &str) -> Result<()> {
         }
     }
     Ok(())
-}
-
-/// A registry with the built-ins, for embedders adding their own plugins.
-pub fn builtin_registry(store: Store) -> Result<Registry> {
-    rssa_plugins::registry(store)
 }
 
 /// Resolve when the process is asked to stop.

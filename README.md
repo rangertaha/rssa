@@ -206,7 +206,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
 The end-to-end suite in
-[`crates/rssa-server/tests/e2e.rs`](crates/rssa-server/tests/e2e.rs) boots a
+`crates/rssa-server/tests/e2e.rs` boots a
 real server against an in-memory database, serves real documents from a local
 origin, and drives the whole thing through the real HTTP client — the same path
 `rssa feed create` takes. It covers fetching, deduplication, merging across two

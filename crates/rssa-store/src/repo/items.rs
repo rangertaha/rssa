@@ -414,24 +414,6 @@ impl<'a> Items<'a> {
         Ok(())
     }
 
-    pub async fn set_topics(&self, id: &ItemId, topics: &[TopicId]) -> Result<()> {
-        let records: Vec<RecordId> = topics
-            .iter()
-            .map(|t| RecordId::new(table::TOPIC, t.0.as_str()))
-            .collect();
-        self.store
-            .db()
-            .query("UPDATE type::record($tb, $id) MERGE { topics: $topics }")
-            .bind(("tb", table::ITEM))
-            .bind(("id", id.0.clone()))
-            .bind(("topics", records))
-            .await
-            .map_err(|e| db_err("tagging an item", e))?
-            .check()
-            .map_err(|e| db_err("tagging an item", e))?;
-        Ok(())
-    }
-
     pub async fn count(&self) -> Result<u64> {
         let mut res = self
             .store

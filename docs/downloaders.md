@@ -21,7 +21,7 @@ discover_from_html = true
 `discover_from_html` handles the commonest mistake: `rssa feed create
 https://example.com` points at a *page*, not a feed. Rather than just failing,
 the downloader notices it received HTML and reports the feeds that page
-advertises, which then become child sources.
+advertises, which then become child URIs.
 
 The downloader sends `If-None-Match` and `If-Modified-Since` from the URI's
 stored validators, so an unchanged feed costs a 304 with no body. That is the
@@ -47,7 +47,7 @@ max_discovered   = 100
 pages, and turning one scan into a full crawl is not what anyone means by
 "scan".
 
-Selectors are usually set **per source**, since every site is different:
+Selectors are usually set **per URI**, since every site is different:
 
 ```bash
 curl -X PATCH "$RSSA_SERVER/api/v1/feeds/$(printf %s "https://example.com/blog" | jq -sRr @uri)" \
@@ -80,7 +80,7 @@ shapes, because APIs emit all of them.
 ## Discovery, and the URI chain
 
 A downloader returns discovered URIs alongside its items. The merge task turns
-them into **child sources** of the one they were found on, inheriting its
+them into **child URIs** of the one they were found on, inheriting its
 schedules, capped at 50 per run. That is what grows the `DOMAIN → URI → URI`
 chain, and what makes `rssa feed scan` do anything:
 
@@ -159,17 +159,17 @@ vendor media type needs.
 
 [`config/feeds.master.toml`](../config/feeds.master.toml) lists a real feed for
 each format rssa reads, with a local fixture in the same shape beside it. The
-end-to-end suite serves those fixtures over HTTP to a real daemon and asserts
-every one produces items with a title, a link and an identity —
-`crates/rssa/tests/feed_formats_end_to_end.rs`. An opt-in test in the same file
-checks the live URLs:
+The fixtures are kept in `crates/rssa/tests/fixtures/`, one per format,
+including a genuinely ISO-8859-1 document — a file that is only useful if it is
+really in the encoding it claims.
 
-```bash
-cargo test -p rssa --test feed_formats_end_to_end -- --ignored --nocapture
-```
-
-It reports per feed rather than failing on one, because a publisher having a bad
-afternoon is not a defect here; it fails only if nothing at all is reachable.
+> **The suite that read them was deleted** with the rest of the tests during the
+> entity-graph refactor (`da18720`). The fixtures and the feed list were kept
+> deliberately, because they are sample input rather than assertions and took
+> real effort to assemble. A format suite over them is worth rewriting against
+> the new model — including the opt-in live check, which should report per feed
+> rather than failing on one, since a publisher having a bad afternoon is not a
+> defect in rssa.
 
 ## Encodings
 
