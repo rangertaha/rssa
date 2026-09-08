@@ -94,6 +94,15 @@ impl Default for ExtractOptions {
     }
 }
 
+/// How much of a fetched page to keep for later rules.
+///
+/// The metadata every default rule reads — Open Graph, `link[rel=canonical]`,
+/// the JSON-LD block — lives in `<head>`, and 64k reaches well past the end of
+/// one on any page. Keeping the whole document instead would hold a batch's
+/// worth of full articles in memory for the sake of a few tags, which on a
+/// 200-item feed is the difference between megabytes and gigabytes.
+const MARKUP_CHARS: usize = 64 * 1024;
+
 pub struct Extract {
     options: ExtractOptions,
 }
@@ -256,6 +265,16 @@ impl Stage for Extract {
                 break;
             };
 
+            // The page's own markup, kept on the BATCH for the rules that run
+            // after this stage. It is what makes `extract` before `fields`
+            // do what the documentation always said it did: this stage keeps
+            // only the readable TEXT, which has no `<meta>`, no
+            // `link[rel=canonical]` and no JSON-LD left in it, so rules placed
+            // after it were being handed prose and matching nothing — silently,
+            // on every article.
+            //
+            // Capped, and never stored. See `Batch::markup`.
+            let markup: Option<String> = response.as_ref().map(|r| r.text().to_string());
             match response.and_then(|r| self.extract(&r.text())) {
                 Some(body) => {
                     consecutive_failures = 0;
@@ -285,6 +304,16 @@ impl Stage for Extract {
                 }
                 // A body we could not get is a poorer item, not a failed run.
                 None => consecutive_failures += 1,
+            }
+
+            // Recorded whether or not the readable text was usable: a page
+            // whose article container this stage could not find still carries
+            // the metadata a rule wants, in its head.
+            if let Some(markup) = markup {
+                let key = batch.objects[index].key.clone();
+                if !key.is_empty() {
+                    batch.markup.insert(key, truncate(&markup, MARKUP_CHARS));
+                }
             }
         }
 

@@ -335,6 +335,17 @@ all:
 | `published_at` | 28/37 |
 | `author` | 27/37 |
 
+**They fill gaps; they never overwrite.** A site's own rules run first and win
+outright — that is what a per-site rule is for — and the defaults then fill only
+what is still missing. The asymmetry is not politeness: on the default chain
+`fields` runs against the feed's `<content:encoded>`, an article fragment with
+no `<meta>` in it, and `h1` at priority 1 matches a subheading inside the body
+perfectly well. Allowed to overwrite, the defaults would silently replace a good
+feed title with that subheading on every feed shipping full content.
+
+Measured over 173 articles from five feeds, with `extract` before `fields`:
+**author rose from 35% to 76%**, and everything else sat between 94% and 100%.
+
 The priorities encode how much a source is worth trusting: `og:` at 30, other
 `<meta>` at 20, JSON-LD at 10, the page itself at 0. JSON-LD sits *below* the
 meta tags on purpose — it carries more and is more often wrong, since a
@@ -365,6 +376,13 @@ the fetched article instead — `extract` puts the page it fetched into `content
 [pipeline]
 stages = ["normalize", "fingerprint", "dedupe", "extract", "fields", "language"]
 ```
+
+`extract` keeps a copy of the page's markup on the batch for exactly this — it
+is not stored, exported or seen by a reader, and it is capped at 64k because
+every tag these rules read lives in `<head>`. Without it the arrangement looked
+right and did nothing: `extract` keeps only readable TEXT, so a rule placed
+after it was handed prose with no `<meta>`, no `link[rel=canonical]` and no
+JSON-LD in it, and matched nothing on every article, silently.
 
 That ordering costs the `fields` stage its place ahead of `normalize`, so it is
 the one arrangement where `normalize` runs on the feed's HTML rather than on the

@@ -18,7 +18,7 @@
 //! rather than one per site.
 
 use rssa_core::model::{ExtractRule, RuleKind};
-use rssa_plugins::stages::fields::{extract_for_test, validate};
+use rssa_plugins::stages::fields::{extract_for_test, extract_layered_for_test, validate};
 
 fn rule(kind: RuleKind, field: &str, value: &str, priority: i32) -> ExtractRule {
     ExtractRule {
@@ -413,5 +413,89 @@ fn a_page_with_nothing_but_a_headline_still_gives_a_title() {
     assert_eq!(
         found.get("title").map(String::as_str),
         Some("Just a headline")
+    );
+}
+
+#[test]
+fn a_site_rule_beats_the_default_for_the_same_property() {
+    // A rule written for a site exists to correct what the feed and the page
+    // say. It runs first and it overwrites.
+    let page = r#"<html><head>
+      <meta property="og:title" content="What the publisher told Facebook">
+    </head><body><h1 class="headline">What the site actually says</h1></body></html>"#;
+
+    let found = extract_layered_for_test(&[rule(RuleKind::Css, "title", "h1.headline", 0)], page);
+    assert_eq!(
+        found.get("title").map(String::as_str),
+        Some("What the site actually says"),
+        "a rule written for this site must beat the shipped default, whatever \
+         priorities either carries — they are different layers, not one chain"
+    );
+}
+
+#[test]
+fn the_defaults_still_fill_what_a_site_rule_does_not_cover() {
+    // The layer is a floor, not an alternative: one rule for `title` still
+    // leaves everything else to the defaults.
+    let page = r#"<html lang="de"><head>
+      <meta property="og:description" content="Eine Zusammenfassung.">
+      <link rel="canonical" href="https://example.de/artikel">
+    </head><body><h1 class="headline">Die Schlagzeile</h1></body></html>"#;
+
+    let found = extract_layered_for_test(&[rule(RuleKind::Css, "title", "h1.headline", 0)], page);
+    assert_eq!(
+        found.get("title").map(String::as_str),
+        Some("Die Schlagzeile")
+    );
+    assert_eq!(
+        found.get("summary").map(String::as_str),
+        Some("Eine Zusammenfassung.")
+    );
+    assert_eq!(found.get("lang").map(String::as_str), Some("de"));
+    assert_eq!(
+        found.get("url").map(String::as_str),
+        Some("https://example.de/artikel")
+    );
+}
+
+#[test]
+fn the_defaults_never_overwrite_what_the_feed_already_gave() {
+    // THE REGRESSION THIS PREVENTS, and it would have hit everybody.
+    //
+    // On the default stage chain `fields` runs against the feed's own
+    // `<content:encoded>` — an article fragment with no `<meta>` in it, so the
+    // Open Graph rules find nothing. But `h1` at priority 1 matches a
+    // subheading inside the article body perfectly well, and allowed to
+    // overwrite it would silently replace a good feed title with that
+    // subheading, on every feed that ships full content.
+    let fragment = "<div><h1>A subheading inside the body</h1><p>…</p></div>";
+
+    let mut object = rssa_core::model::Object {
+        id: None,
+        kind: "article".into(),
+        key: "k".into(),
+        uri: rssa_core::model::UriId::new("u"),
+        domain: rssa_core::model::DomainId::new("d"),
+        properties: std::collections::BTreeMap::from([(
+            "title".to_string(),
+            rssa_core::entity::PropertyValue::Text("The title the feed gave".into()),
+        )]),
+        property_source: Default::default(),
+        fetched_at: chrono::Utc::now(),
+        topics: Vec::new(),
+        provenance: Vec::new(),
+        read: false,
+        starred: false,
+        extra: Default::default(),
+    };
+
+    rssa_plugins::stages::fields::apply_rules(&[], fragment, &mut object);
+
+    assert_eq!(
+        object.text("title"),
+        Some("The title the feed gave"),
+        "the shipped defaults must fill gaps, never replace. The feed's title is \
+         what the publisher chose for syndication; an `<h1>` inside the body is \
+         whatever the layout happened to put there."
     );
 }

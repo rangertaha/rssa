@@ -78,21 +78,31 @@ impl Stage for Fields {
         let Some(source) = self.store.uris().get(&batch.uri).await? else {
             return Ok(batch);
         };
-        if source.extract_rules.is_empty() {
-            return Ok(batch);
-        }
+        // Taken out before the loop, because the loop borrows the objects
+        // mutably and the markup lives beside them on the batch.
+        let markup = std::mem::take(&mut batch.markup);
 
         for object in &mut batch.objects {
-            let document = object
-                .text("content")
+            // The fetched page's markup when a stage before this one kept some,
+            // else whatever the feed sent. `extract` keeps only readable TEXT,
+            // so without this a rule placed after it reads prose — no `<meta>`,
+            // no `link[rel=canonical]`, no JSON-LD — and matches nothing.
+            let document = markup
+                .get(&object.key)
+                .map(String::as_str)
+                .or_else(|| object.text("content"))
                 .or_else(|| object.text("summary"))
                 .unwrap_or_default()
                 .to_string();
             if document.trim().is_empty() {
                 continue;
             }
-            apply_all(&source.extract_rules, &document, object);
+            apply_rules(&source.extract_rules, &document, object);
         }
+
+        // Put it back: a stage does not consume what it did not produce, and a
+        // later one may want it.
+        batch.markup = markup;
 
         Ok(batch)
     }
@@ -112,7 +122,47 @@ impl Stage for Fields {
 /// page whose byline is where you expect never pays for the four fallbacks
 /// behind it. Under a crawl, where every rule is a document parse repeated
 /// across fifty pages, that is most of the work.
+/// Everything the `fields` stage does to one object: the site's own rules,
+/// then the shipped defaults beneath them.
+///
+/// **The stage calls this and so does the test helper**, so there is one
+/// description of the layering rather than a second one that drifts. It was
+/// nearly two: the obvious shape is for the stage to make both calls itself and
+/// for a test to imitate it, and then the thing under test is the imitation.
+pub fn apply_rules(site_rules: &[ExtractRule], document: &str, object: &mut Object) {
+    // The site's own rules overwrite: a rule written for a site exists
+    // precisely to correct what the feed said.
+    apply(site_rules, document, object, Overwrite::Yes);
+    // The defaults fill only what is still missing. Allowed to overwrite, `h1`
+    // would silently replace a good feed title with a subheading from inside
+    // `<content:encoded>` — see `rssa_core::microdata`.
+    apply(
+        &rssa_core::microdata::microdata(),
+        document,
+        object,
+        Overwrite::OnlyIfUnset,
+    );
+}
+
+/// One rule set, overwriting whatever it matches. The narrow entry point, for
+/// tests that are about the priority chain rather than the layering.
 fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
+    apply(rules, document, object, Overwrite::Yes)
+}
+
+/// Whether a rule set may replace a property that already has a value.
+///
+/// The distinction between a site's own rules and the shipped defaults. A rule
+/// written for a site exists precisely to correct what the feed said, so it
+/// overwrites. The defaults fill gaps only — see `rssa_core::microdata`.
+#[derive(Clone, Copy, PartialEq)]
+enum Overwrite {
+    Yes,
+    /// Only assign where the property is absent.
+    OnlyIfUnset,
+}
+
+fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: Overwrite) {
     // Narrowing rules are evaluated first and once. A parent exists to give its
     // children a smaller document, and that document is shared by all of them,
     // so there is nothing to short-circuit at this level — and evaluating a
@@ -130,6 +180,13 @@ fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
     }
 
     for (property, mut chain) in by_field {
+        // Asked before any rule in the chain runs, not after one matches: a
+        // fallback that cannot assign should not be evaluated at all, and on a
+        // full-content feed that is most of them.
+        if overwrite == Overwrite::OnlyIfUnset && object.text(property).is_some() {
+            continue;
+        }
+
         // Highest priority first; equal priorities keep declaration order, so a
         // rule set that sets none behaves as a plain ordered list.
         chain.sort_by(|a, b| b.priority.cmp(&a.priority).then(a.seq.cmp(&b.seq)));
@@ -156,6 +213,19 @@ fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
 /// `Batch` and a store around it. The stage itself goes through the same
 /// `apply_all`, so this is the real path and not a parallel one.
 pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<String, String> {
+    run_for_test(rules, document, false)
+}
+
+/// The same, through the layering the stage actually applies: these rules, then
+/// the shipped defaults filling what is left.
+pub fn extract_layered_for_test(
+    site_rules: &[ExtractRule],
+    document: &str,
+) -> HashMap<String, String> {
+    run_for_test(site_rules, document, true)
+}
+
+fn run_for_test(rules: &[ExtractRule], document: &str, layered: bool) -> HashMap<String, String> {
     let mut object = Object {
         id: None,
         kind: "article".to_string(),
@@ -171,7 +241,11 @@ pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<String
         starred: false,
         extra: Default::default(),
     };
-    apply_all(rules, document, &mut object);
+    if layered {
+        apply_rules(rules, document, &mut object);
+    } else {
+        apply_all(rules, document, &mut object);
+    }
 
     let mut out = HashMap::new();
     for (name, value) in &object.properties {

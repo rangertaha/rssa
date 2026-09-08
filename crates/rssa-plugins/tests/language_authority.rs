@@ -78,6 +78,7 @@ async fn run(objects: Vec<Object>) -> Vec<Object> {
         objects,
         stats: Default::default(),
         partial_error: None,
+        markup: Default::default(),
     };
     stage
         .process(&ctx, batch)

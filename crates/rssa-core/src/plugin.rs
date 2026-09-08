@@ -422,6 +422,23 @@ pub struct Batch {
     /// HTML page kept working produced a source that looked perfectly healthy
     /// for ever, with half of every fetch failing and nobody told.
     pub partial_error: Option<String>,
+    /// The **markup** a stage fetched, by object key, for later stages to read.
+    ///
+    /// A side channel within one batch, and deliberately not part of any
+    /// object: it is never stored, never exported and never seen by a reader.
+    ///
+    /// It exists because `extract` fetches an article and keeps only its
+    /// readable TEXT — which is what a reader wants and what search indexes,
+    /// and which has no tags left in it. Every rule that reads a page needs the
+    /// tags: `meta[property="og:title"]`, `link[rel="canonical"]`, the JSON-LD
+    /// in a `<script>`. So running `extract` before `fields` looked like it let
+    /// rules read the fetched page, and handed them prose instead. Nothing
+    /// failed; the rules simply matched nothing, on every article, for ever.
+    ///
+    /// Not `Object::extra`, which is persisted: an article's HTML is two orders
+    /// of magnitude larger than the object it describes, and storing it would
+    /// multiply the database by the thing the extractor exists to throw away.
+    pub markup: std::collections::BTreeMap<String, String>,
 }
 
 impl Batch {
@@ -436,6 +453,7 @@ impl Batch {
                 ..Default::default()
             },
             partial_error: None,
+            markup: Default::default(),
         }
     }
 
