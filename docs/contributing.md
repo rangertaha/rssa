@@ -48,14 +48,33 @@ covers all of it, so audit a guard the way you audit the code it guards.
 | [`rule_priority.rs`](../crates/rssa-plugins/tests/rule_priority.rs) | A rule chain that stops short-circuiting, or a validation regex that stops being honoured. |
 | [`http_cache.rs`](../crates/rssa-plugins/tests/http_cache.rs) | A cache that stores diligently and never serves a hit. Every assertion counts requests reaching the transport, because the returned bytes are identical either way. |
 | [`queries_use_their_indexes.rs`](../crates/rssa-store/tests/queries_use_their_indexes.rs) | A query that stopped using the index it was written for. Asserts on `EXPLAIN`, because an unindexed query returns exactly the right answer and only gets slower as the table grows. |
+| [`the_catalog_gate_is_the_only_door.rs`](../crates/rssa-store/tests/the_catalog_gate_is_the_only_door.rs) | A second way to write an object or an edge. `TypedObject`/`ValidEdge` make an invalid one unconstructable; a raw `CREATE object` or `->link->` elsewhere reopens the door and looks like ordinary SQL in review. |
+| [`plugin_methods_have_callers.rs`](../crates/rssa-core/tests/plugin_methods_have_callers.rs) | A plugin trait method nothing invokes. `Exporter::flush` was declared, documented, implemented and never called, so SIGTERM discarded the buffer. |
+| [`the_shipped_config_is_usable.rs`](../crates/rssa-core/tests/the_shipped_config_is_usable.rs) | A `config.default.toml` the daemon refuses to start on, disagrees with `Config::default()`, or whose commented examples name keys that no longer exist. It is written verbatim on first run. |
 
 > **The earlier guard set was deleted with the rest of the suite** during the
 > entity-graph refactor (`da18720`), because it was written against `Item`,
-> `ItemField` and the embedded-rules model that the refactor removes. The four
-> above are its replacements so far. Three that have not yet been rewritten and
-> should be, because each retired a class that is still live:
-> `events_have_publishers`, `plugin_methods_have_callers`, and the config-template
-> check that caught a shipped default the daemon would refuse to start on.
+> `ItemField` and the embedded-rules model that the refactor removed. Every one
+> of them has now been rewritten against the new model, and the table above has
+> grown four more that the refactor itself made necessary.
+
+**Three ways a guard passes without guarding anything**, all found by
+reintroducing the defect rather than by reading the test:
+
+- **It matches its own source.** `plugin_methods_have_callers` walks every `.rs`
+  file looking for the calls listed in its own table, so it found itself and
+  passed for ever. Exclude the guard's own file.
+- **It matches the prose.** Every one of these things is *explained* somewhere,
+  usually with the offending statement written out, so a scanner that reads
+  comments passes on the documentation of the missing feature. Strip comments
+  first.
+- **It matches something unrelated.** Searching for `.flush(` finds
+  `stdout().flush()` and a NATS client's flush, neither of which is an
+  `Exporter`. Pin the receiver, not the method name.
+
+Reintroduce the defect, watch the test fail **with the message you wrote**, then
+restore from a file copy — never `git checkout <file>`, which silently takes any
+other uncommitted work in that file with it.
 
 Rust cannot catch any of them: a `pub` variant, field or default-bodied trait
 method in a library crate counts as used by definition.
