@@ -49,11 +49,25 @@ pub struct Daemon {
 impl Daemon {
     /// Start `rssa server` on an ephemeral port and wait until it says so.
     pub fn start() -> Daemon {
-        Self::with_config("")
+        Self::build("", "")
+    }
+
+    /// Start it with a bearer token configured.
+    ///
+    /// Separate from [`with_config`](Self::with_config) because the token lives
+    /// inside `[server]`, which the generated config already opens — appending
+    /// a second `[server]` table is a TOML error, and the daemon's message for
+    /// that is about loading the configuration rather than about the test.
+    pub fn with_token(token: &str) -> Daemon {
+        Self::build(&format!("token = \"{token}\"\n"), "")
     }
 
     /// Start it with `extra` appended to the generated config file.
     pub fn with_config(extra: &str) -> Daemon {
+        Self::build("", extra)
+    }
+
+    fn build(server_keys: &str, extra: &str) -> Daemon {
         let dir = std::env::temp_dir().join(format!(
             "rssa-e2e-{}-{}",
             std::process::id(),
@@ -70,7 +84,7 @@ impl Daemon {
         std::fs::write(
             &config_file,
             format!(
-                "[server]\nlisten = \"127.0.0.1:0\"\n\n\
+                "[server]\nlisten = \"127.0.0.1:0\"\n{server_keys}\n\
                  [database]\nurl = \"surrealkv://{}/db\"\n\n{extra}",
                 dir.display()
             ),
@@ -335,46 +349,72 @@ impl Drop for Mcp {
 /// which is all reqwest needs.
 pub struct Origin {
     pub addr: String,
-    hits: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// Every request line and header block it has answered, newest last.
+    requests: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl Origin {
+    /// A publisher that answers everything.
     pub fn start() -> Origin {
+        Self::with_robots("")
+    }
+
+    /// A publisher whose `robots.txt` is `robots`.
+    ///
+    /// Empty means it serves none, which the standard says allows everything.
+    pub fn with_robots(robots: &'static str) -> Origin {
         let listener =
             std::net::TcpListener::bind("127.0.0.1:0").expect("an ephemeral port for the origin");
         let addr = listener
             .local_addr()
             .expect("the bound address")
             .to_string();
-        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counter = hits.clone();
+        let requests = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = requests.clone();
 
         std::thread::spawn(move || {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
-                counter.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
 
-                // The request line is all we need to route on.
+                // Read the request line and its headers: a test that wants to
+                // know whether a conditional request was sent has to see them.
                 let mut reader =
                     BufReader::new(stream.try_clone().expect("cloning the connection"));
                 let mut request = String::new();
-                if reader.read_line(&mut request).is_err() {
+                loop {
+                    let mut line = String::new();
+                    match reader.read_line(&mut line) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            let blank = line.trim().is_empty();
+                            request.push_str(&line);
+                            if blank {
+                                break;
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                if request.is_empty() {
                     continue;
                 }
-                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
 
-                let (content_type, body) = document(&path);
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let path = request.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let conditional = request
+                    .to_ascii_lowercase()
+                    .contains(&format!("if-none-match: \"{ETAG}\""));
+
+                if let Ok(mut log) = seen.lock() {
+                    log.push(request.clone());
+                }
+
+                let response = respond(&path, robots, conditional);
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             }
         });
 
-        Origin { addr, hits }
+        Origin { addr, requests }
     }
 
     pub fn url(&self, path: &str) -> String {
@@ -383,17 +423,84 @@ impl Origin {
 
     /// How many requests it has answered, for tests about fetching at all.
     pub fn hits(&self) -> usize {
-        self.hits.load(std::sync::atomic::Ordering::SeqCst)
+        self.requests.lock().map(|r| r.len()).unwrap_or(0)
     }
+
+    /// How many of them asked for `path`.
+    pub fn hits_on(&self, path: &str) -> usize {
+        self.requests
+            .lock()
+            .map(|r| {
+                r.iter()
+                    .filter(|req| req.split_whitespace().nth(1).is_some_and(|p| p == path))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    /// Whether any request carried a header, case-insensitively.
+    pub fn saw_header(&self, header: &str) -> bool {
+        let needle = header.to_ascii_lowercase();
+        self.requests
+            .lock()
+            .map(|r| {
+                r.iter()
+                    .any(|req| req.to_ascii_lowercase().contains(&needle))
+            })
+            .unwrap_or(false)
+    }
+}
+
+/// The ETag the feed carries, so a conditional request can be recognised.
+const ETAG: &str = "feed-v1";
+
+/// One HTTP response, headers and all.
+fn respond(path: &str, robots: &str, conditional: bool) -> String {
+    if path == "/robots.txt" {
+        return with_body("200 OK", "text/plain", robots.to_string(), false);
+    }
+
+    // The feed is the one document with validators, because conditional
+    // fetching is the thing worth testing about it.
+    if path == "/feed.xml" {
+        if conditional {
+            return "HTTP/1.1 304 Not Modified\r\nConnection: close\r\n\r\n".to_string();
+        }
+        let (content_type, body) = document(path);
+        return with_body("200 OK", content_type, body, true);
+    }
+
+    match path {
+        "/missing.xml" => with_body("404 Not Found", "text/plain", "gone".into(), false),
+        "/broken.xml" => with_body(
+            "500 Internal Server Error",
+            "text/plain",
+            "boom".into(),
+            false,
+        ),
+        _ => {
+            let (content_type, body) = document(path);
+            with_body("200 OK", content_type, body, false)
+        }
+    }
+}
+
+fn with_body(status: &str, content_type: &str, body: String, validators: bool) -> String {
+    let etag = if validators {
+        format!("ETag: \"{ETAG}\"\r\n")
+    } else {
+        String::new()
+    };
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n{etag}\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
 }
 
 /// What the origin serves, by path.
 fn document(path: &str) -> (&'static str, String) {
     match path {
-        // No robots.txt: the standard says that allows everything, and the
-        // daemon's own robots handling is tested in `rssa-plugins`.
-        "/robots.txt" => ("text/plain", String::new()),
-
         // A feed whose fields are HTML, so extraction rules have something to
         // do — and whose titles are distinctive enough to search for.
         "/feed.xml" => (
