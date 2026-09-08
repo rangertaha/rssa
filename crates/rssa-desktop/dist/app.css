@@ -1,0 +1,62 @@
+:root {
+    color-scheme: light dark;
+    --bg: #f7f7f8;
+    --panel: #ffffff;
+    --ink: #14161a;
+    --muted: #6b7280;
+    --line: #e4e5e9;
+    --ok: #0f7b3f;
+    --bad: #b3261e;
+    --accent: #2f5fd0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14181f;
+      --panel: #1b202a;
+      --ink: #e7e9ee;
+      --muted: #9aa3b2;
+      --line: #2a313d;
+      --ok: #56d38a;
+      --bad: #ff8a80;
+      --accent: #9ecbff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font: 14px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  header {
+    display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap;
+    padding: 14px 18px; border-bottom: 1px solid var(--line); background: var(--panel);
+  }
+  h1 { font-size: 15px; margin: 0; letter-spacing: .02em; }
+  .counts { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); }
+  .dot.bad { background: var(--bad); }
+  main { padding: 18px; display: grid; gap: 18px; }
+  form { display: flex; gap: 8px; }
+  input[type=url] {
+    flex: 1; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--panel); color: inherit; font: inherit;
+  }
+  button {
+    padding: 8px 14px; border: 1px solid var(--line); border-radius: 6px;
+    background: var(--panel); color: inherit; font: inherit; cursor: pointer;
+  }
+  button:hover { border-color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; background: var(--panel);
+          border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+  th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  th { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--muted); }
+  tr:last-child td { border-bottom: 0; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .state { font-size: 12px; }
+  .state.err { color: var(--bad); }
+  .row-actions button { padding: 3px 8px; font-size: 12px; }
+  .empty, .problem { color: var(--muted); padding: 10px 2px; }
+  .problem { color: var(--bad); }
+  a { color: var(--accent); }
+  .item { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+  .item:last-child { border-bottom: 0; }
+  .item .when { color: var(--muted); font-size: 12px; }

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "rssa",
+  "version": "0.1.1",
+  "identifier": "dev.rangertaha.rssa",
+  "build": {
+    "frontendDist": "dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "rssa",
+        "width": 900,
+        "height": 640,
+        "minWidth": 520,
+        "minHeight": 380,
+        "resizable": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'"
+    },
+    "withGlobalTauri": true
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ],
+    "category": "News",
+    "shortDescription": "A news aggregator that runs in the background",
+    "longDescription": "rssa fetches the feeds you track on a schedule and keeps them in a local database. This app runs the aggregator in the background and shows what it is doing."
+  }
+}

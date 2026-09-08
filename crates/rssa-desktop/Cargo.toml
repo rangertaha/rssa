@@ -1,0 +1,38 @@
+# Its own workspace: see the `exclude` in the root manifest for why.
+[workspace]
+
+[package]
+name = "rssa-desktop"
+description = "Desktop front end for rssa: runs the aggregator in the background"
+version = "0.1.1"
+edition = "2021"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+repository = "https://github.com/rangertaha/rssa"
+authors = ["Rangertaha"]
+publish = false
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+rssa-core = { path = "../rssa-core" }
+rssa-server = { path = "../rssa-server" }
+rssa-client = { path = "../rssa-client" }
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+tokio-util = "0.7"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+tauri = { version = "2", features = ["tray-icon"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[features]
+# Tauri's own convention: `cargo tauri build` sets this.
+custom-protocol = ["tauri/custom-protocol"]

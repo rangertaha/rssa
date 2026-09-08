@@ -1,0 +1,86 @@
+# rssa desktop
+
+The aggregator, running in the background, with a window to watch it.
+
+```bash
+cd crates/rssa-desktop
+cargo tauri dev        # run it
+cargo tauri build      # bundle it
+```
+
+It is **not** part of the root workspace, and `cargo test --workspace` at the
+top of the repository does not build it. That is deliberate: it needs GTK and
+WebKitGTK development libraries, and making the daemon's own test suite depend
+on a desktop toolchain would be a poor trade for one optional front end. See the
+`exclude` in the root `Cargo.toml`.
+
+On Debian and Ubuntu the libraries are:
+
+```bash
+sudo apt install libwebkit2gtk-4.1-dev libsoup-3.0-dev libgtk-3-dev \
+                 libayatana-appindicator3-dev librsvg2-dev
+```
+
+## What it does
+
+One process. The engine — scheduler, downloaders, pipeline, exporters — runs on
+a task inside the app, and the window is a client of the same HTTP API the CLI
+and the MCP server use.
+
+Tauri's usual answer for "run a background program" is a sidecar: ship the
+`rssa` binary alongside the app and spawn it. That means two binaries to
+install, a port to agree between them, a child to notice the death of and to
+kill on the way out. None of it is necessary here, because `rssa-server` is a
+library: `Server::bind` returns a value and `serve` is a future. The app binds a
+loopback port the kernel chooses, spawns the future, and cancels it on exit.
+
+It reads and writes through `rssa_client` rather than reaching into the store,
+so there is one way to get at the data rather than two to keep correct.
+
+## The same installation as the daemon
+
+It loads the config the same way `rssa server` does, so the feeds you add in the
+window are the feeds `rssa feed list` shows. Do not run both at once against one
+database — the store admits a single writer, which is the whole reason the
+daemon owns it.
+
+## In the background
+
+Closing the window hides it; the engine keeps fetching. Quit from the tray icon.
+A feed on `@hourly` that only polls while you are looking at it is not an
+aggregator.
+
+## The window
+
+`dist/` is plain HTML, CSS and JavaScript — no npm, no bundler, no build step.
+That is a deliberate choice for a window this small: the frontend is three files
+you can open in an editor, and `cargo build` is the whole toolchain.
+
+Two consequences are worth knowing before editing it, because both fail
+silently — the window renders, and simply never calls Rust:
+
+- **`withGlobalTauri` is on** in `tauri.conf.json`. Without a bundler there is
+  no `import` of `@tauri-apps/api`, so the API has to arrive as the
+  `window.__TAURI__` global, and Tauri v2 does not inject it unless asked.
+- **The CSP is `default-src 'self'`**, which blocks inline `<script>` and
+  `<style>`. That is why the CSS and JS are files rather than tags in the head.
+  Adding an inline handler will stop the window working without an error you
+  can see from Rust.
+
+## Tests
+
+```sh
+cd crates/rssa-desktop
+cargo test
+```
+
+The crate is deliberately outside the root workspace (see the `exclude` in the
+top-level `Cargo.toml`, which keeps the GTK/WebKit system dependencies off the
+daemon's build), so **`cargo test --workspace` at the root does not run these**.
+They have to be run here.
+
+The command bodies live as methods on `Running` rather than in the
+`#[tauri::command]` functions, because a command can only be called by a webview
+— nothing in a test can construct a `State`. The tests start the real engine on
+a temporary directory and drive those methods, so what they exercise is what the
+buttons do.

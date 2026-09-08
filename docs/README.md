@@ -35,6 +35,7 @@ and every enabled exporter receives the result.
 | [HTTP API](api.md) | Endpoints and the live event stream |
 | [TUI](tui.md) | Screen layout and key bindings |
 | [MCP](mcp.md) | Serving the aggregator to AI agents, and the tool list |
+| [Desktop app](../crates/rssa-desktop/README.md) | Running the engine in the background, with a window |
 | [Extending rssa](contributing.md) | The standards this project keeps, the guards, and how to add a plugin |
 
 ## Quick start

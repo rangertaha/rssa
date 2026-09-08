@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>rssa</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <header>
+    <h1><span class="dot" id="dot"></span> rssa</h1>
+    <span class="counts" id="counts">starting…</span>
+    <span class="counts" id="address"></span>
+  </header>
+
+  <main>
+    <form id="add">
+      <input type="url" id="url" placeholder="https://example.com/feed.xml" required>
+      <button type="submit">Track feed</button>
+    </form>
+    <p class="problem" id="problem" hidden></p>
+
+    <section>
+      <table>
+        <thead>
+          <tr><th>Feed</th><th>Schedule</th><th class="num">Items</th><th>State</th><th></th></tr>
+        </thead>
+        <tbody id="feeds"><tr><td colspan="5" class="empty">Loading…</td></tr></tbody>
+      </table>
+    </section>
+
+    <section>
+      <table>
+        <thead><tr><th>Latest</th></tr></thead>
+        <tbody><tr><td id="items"><div class="empty">Loading…</div></td></tr></tbody>
+      </table>
+    </section>
+  </main>
+
+<script src="app.js"></script>
+</body>
+</html>

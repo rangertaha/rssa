@@ -83,6 +83,9 @@ rssa plugin list
 # TUI API client
 rssa
 
+# Desktop app: the same engine, in the background, with a window.
+# See crates/rssa-desktop/README.md — it is built separately.
+
 # Serve the aggregator to an AI agent over MCP, on stdin/stdout.
 rssa mcp
 rssa mcp --read-only     # only the tools that read

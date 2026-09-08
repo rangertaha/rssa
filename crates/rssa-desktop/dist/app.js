@@ -1,0 +1,115 @@
+const invoke = window.__TAURI__.core.invoke;
+const $ = (id) => document.getElementById(id);
+
+function problem(message) {
+  const box = $("problem");
+  box.textContent = message ?? "";
+  box.hidden = !message;
+}
+
+async function refresh() {
+  try {
+    const s = await invoke("status");
+    $("counts").textContent =
+      `${s.feeds} feed${s.feeds === 1 ? "" : "s"} · ${s.items} item${s.items === 1 ? "" : "s"}` +
+      (s.unhealthy ? ` · ${s.unhealthy} failing` : "");
+    $("address").textContent = s.error ? "" : `listening on ${s.address}`;
+    $("dot").className = "dot" + (s.error || s.unhealthy ? " bad" : "");
+    problem(s.error);
+
+    drawFeeds(await invoke("feeds"));
+    drawItems(await invoke("items"));
+  } catch (e) {
+    problem(String(e));
+  }
+}
+
+function drawFeeds(feeds) {
+  const body = $("feeds");
+  body.textContent = "";
+  if (!feeds.length) {
+    const tr = body.insertRow();
+    const td = tr.insertCell();
+    td.colSpan = 5;
+    td.className = "empty";
+    td.textContent = "No feeds yet. Add one above.";
+    return;
+  }
+
+  for (const f of feeds) {
+    const tr = body.insertRow();
+    tr.insertCell().textContent = f.title ?? f.url;
+    tr.insertCell().textContent = (f.schedules ?? []).join(", ");
+    const items = tr.insertCell();
+    items.className = "num";
+    items.textContent = f.item_count;
+
+    const state = tr.insertCell();
+    state.className = "state" + (f.status === "ok" || f.status === "new" ? "" : " err");
+    state.textContent = f.last_error ? `${f.status} — ${f.last_error}` : f.status;
+
+    const actions = tr.insertCell();
+    actions.className = "row-actions";
+    actions.append(
+      button("Fetch", () => act("fetch_now", f.url)),
+      " ",
+      button("Remove", () => act("remove_feed", f.url)),
+    );
+  }
+}
+
+function drawItems(items) {
+  const box = $("items");
+  box.textContent = "";
+  if (!items.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty";
+    empty.textContent = "Nothing fetched yet.";
+    box.append(empty);
+    return;
+  }
+
+  for (const i of items.slice(0, 25)) {
+    const row = document.createElement("div");
+    row.className = "item";
+    const link = document.createElement("a");
+    link.href = i.url;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.textContent = i.title;
+    const when = document.createElement("div");
+    when.className = "when";
+    when.textContent = new Date(i.published_at ?? i.fetched_at).toLocaleString();
+    row.append(link, when);
+    box.append(row);
+  }
+}
+
+function button(label, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.textContent = label;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+async function act(command, url) {
+  try {
+    problem(null);
+    await invoke(command, { url });
+    await refresh();
+  } catch (e) {
+    problem(String(e));
+  }
+}
+
+$("add").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  await act("add_feed", $("url").value);
+  $("url").value = "";
+});
+
+refresh();
+// The engine keeps working whether or not anyone is looking; this is just the
+// window catching up with it.
+setInterval(refresh, 5000);

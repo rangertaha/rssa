@@ -1,0 +1,5 @@
+# Its own workspace, so its own build directory.
+/target/
+
+# Written by `tauri-build` on every build from `tauri.conf.json`.
+/gen/schemas/

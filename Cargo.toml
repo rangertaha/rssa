@@ -9,6 +9,20 @@ members = [
     "crates/rssa",
 ]
 
+# The desktop app is a workspace of its own, deliberately.
+#
+# It needs GTK and WebKitGTK development libraries. `cargo test --workspace` —
+# which is what CI runs, and what every contributor types — would then fail on
+# any machine without them, for the sake of one optional front end. Excluding it
+# is the only arrangement that keeps that true, because `--workspace` overrides
+# `default-members`.
+#
+# It is built explicitly, and it says so in its own README:
+#
+#     cargo build --manifest-path crates/rssa-desktop/Cargo.toml
+#     cargo tauri dev
+exclude = ["crates/rssa-desktop"]
+
 [workspace.package]
 version = "0.1.1"
 edition = "2021"
