@@ -3,12 +3,40 @@
 use super::format;
 use anyhow::Result;
 use clap::Subcommand;
-use rssa_client::Client;
+use rssa_client::{Client, DomainQuery};
 
 #[derive(Debug, Subcommand)]
 pub enum DomainCommand {
-    /// List domains with their feed and item totals.
-    List,
+    /// List domains with their feed and object totals.
+    ///
+    /// A shipped installation knows about thousands of sites, most of them
+    /// with no feed yet, so this is limited by default and the filters are
+    /// how you find one.
+    List {
+        /// Only sites carrying this tag.
+        ///
+        /// `no-feed` is every site rssa knows about and has no feed for — the
+        /// queue worth running `rssa domain scan` against. `country:gbr` and
+        /// friends come from the shipped seed.
+        #[arg(long, value_name = "TAG")]
+        tag: Option<String>,
+
+        /// Only hosts containing this text.
+        #[arg(long, short = 'q', value_name = "TEXT")]
+        query: Option<String>,
+
+        /// Only sites that are on, or only those that are off.
+        #[arg(long)]
+        enabled: Option<bool>,
+
+        /// How many to show. Zero shows every match.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+
+        /// How many to skip.
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+    },
 
     /// Discover the feeds and URIs beneath a domain.
     ///
@@ -35,14 +63,39 @@ pub enum DomainCommand {
 
 pub async fn run(client: &Client, command: DomainCommand, json: bool) -> Result<()> {
     match command {
-        DomainCommand::List => {
+        DomainCommand::List {
+            tag,
+            query,
+            enabled,
+            limit,
+            offset,
+        } => {
+            let narrowed = tag.is_some() || query.is_some() || enabled.is_some();
             // Two calls because the totals are per-feed facts: the domains
             // record supplies the hosts, the feed list supplies the counts.
-            let domains = client.domains().await?;
+            let domains = client
+                .domains_filtered(&DomainQuery {
+                    tag,
+                    q: query,
+                    enabled,
+                    limit,
+                    offset,
+                })
+                .await?;
             if json {
                 format::print_json(&domains)?;
             } else {
-                format::print_domains(&domains, &client.feeds().await?);
+                let shown = domains.len();
+                format::print_domains(&domains, &client.feeds().await?, narrowed);
+                // Said out loud, because a page that happens to be full looks
+                // exactly like a complete list — and with sixteen thousand
+                // sites the difference matters.
+                if limit > 0 && shown == limit {
+                    println!(
+                        "\n(showing {shown}; there are probably more — \
+                         raise --limit, or narrow with --tag / -q)"
+                    );
+                }
             }
         }
 

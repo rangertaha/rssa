@@ -10,7 +10,7 @@ mod topics;
 mod uris;
 
 pub use catalog::CatalogRepo;
-pub use domains::{DomainKey, Domains};
+pub use domains::{DomainFilter, DomainKey, Domains};
 pub use links::{Link, Links};
 pub use objects::{ObjectFilter, Objects, SearchHit, Stored};
 pub use runs::Runs;

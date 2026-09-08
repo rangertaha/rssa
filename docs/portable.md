@@ -124,7 +124,21 @@ fails on every poll for ever, charging the publisher's backoff curve for a
 mistake of ours.
 
 It reads a country-keyed JSON directory, OPML, or a bare list of URLs, chosen by
-extension.
+extension. `--from` is repeatable, and several directories merge into one export
+deduplicated by feed URL — a wire service appears in every list that has one.
+
+`--sites` is different in kind. It takes a list of URLs and keeps only their
+**hosts**, as domains with no feed, tagged `no-feed`. A list of nine hundred
+thousand article URLs describes sixteen thousand publishers, and it is the
+publishers that are worth knowing: the URLs themselves are individual stories,
+and polling one on a schedule would fetch the same unchanging page for ever.
+Those domains are the queue `rssa domain scan` works through.
+
+```
+rssa domain list --tag no-feed          # sites with no feed yet
+rssa domain list -q guardian            # find one by name
+rssa domain scan guardian.co.uk         # turn it into feeds
+```
 
 **`--verify` fetches each feed once and drops the ones that do not parse.** It
 is slow and it is the point: a directory is a snapshot of somebody else's

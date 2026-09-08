@@ -459,9 +459,13 @@ fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<[String; 4]> {
         .collect()
 }
 
-pub fn print_domains(domains: &[Domain], feeds: &[Feed]) {
+/// `filtered` is whether the caller narrowed the list — see [`print_empty`].
+pub fn print_domains(domains: &[Domain], feeds: &[Feed], filtered: bool) {
     if domains.is_empty() {
-        println!("No domains. Discover one with `rssa domain scan <host>`.");
+        print_empty(
+            filtered,
+            "No domains. Discover one with `rssa domain scan <host>`.",
+        );
         return;
     }
 

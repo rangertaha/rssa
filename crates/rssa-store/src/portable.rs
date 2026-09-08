@@ -673,10 +673,33 @@ impl Store {
             .map_err(|e| rssa_core::Error::Invalid(format!("`{}` is not a host: {e}", d.host)))?;
         let key = crate::repo::DomainKey::of(&url)?;
 
-        let existed = self.domains().by_host(&key).await?.is_some();
-        let domain = self.domains().ensure(&key).await?;
+        // The common case first, in ONE statement: a seed is thousands of
+        // domains that do not exist yet, and doing it as a read plus three
+        // writes made a fresh install spend minutes waiting for the disk.
+        if self
+            .domains()
+            .create_full(
+                &key,
+                d.title.as_deref(),
+                d.lang.as_deref(),
+                &d.tags,
+                d.enabled,
+            )
+            .await?
+            .is_some()
+        {
+            return Ok(true);
+        }
 
-        if d.lang != domain.lang {
+        // It was already there. Now the reads are worth paying for, because
+        // each setter is a write and most re-imports change nothing.
+        let Some(domain) = self.domains().by_host(&key).await? else {
+            return Err(rssa_core::Error::store(format!(
+                "domain `{key}` vanished between two statements"
+            )));
+        };
+
+        if d.lang.is_some() && d.lang != domain.lang {
             self.domains()
                 .set_language(&domain.id, d.lang.as_deref())
                 .await?;
@@ -686,12 +709,11 @@ impl Store {
         }
         // Tags were exported and not imported: a seed's `country:gbr` survived
         // the write to the file and vanished on the way back in, silently, on
-        // every one of 722 domains. Only written when they differ, so a
-        // re-import of an unchanged list is still a read.
+        // every one of 722 domains.
         if !d.tags.is_empty() && d.tags != domain.tags {
             self.domains().set_tags(&domain.id, &d.tags).await?;
         }
-        Ok(!existed)
+        Ok(false)
     }
 
     /// Returns whether the URI was created.

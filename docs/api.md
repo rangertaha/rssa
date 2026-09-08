@@ -15,7 +15,7 @@ GET    /api/v1/plugins                     what this build has installed
 GET    /api/v1/stats                       live counters
 GET    /api/v1/events                      SSE event stream
 
-GET    /api/v1/domains                     POST /api/v1/domains
+GET    /api/v1/domains?tag=&q=&enabled=&limit=&offset=   POST /api/v1/domains
 GET|PATCH|DELETE /api/v1/domains/{id}      PATCH {enabled} switches the whole
                                            site; DELETE takes the feeds too
 POST   /api/v1/domains/{id}/scan           discovery

@@ -196,6 +196,19 @@ fn health_ok() -> Health {
     Health::Ok
 }
 
+/// Filters for listing domains.
+#[derive(Debug, Clone, Default)]
+pub struct DomainQuery {
+    /// A tag every returned domain must carry — `no-feed`, `country:gbr`.
+    pub tag: Option<String>,
+    /// A substring of the host.
+    pub q: Option<String>,
+    pub enabled: Option<bool>,
+    /// Zero means every match.
+    pub limit: usize,
+    pub offset: usize,
+}
+
 /// Filters for listing objects.
 #[derive(Debug, Clone, Default)]
 pub struct ObjectQuery {
@@ -342,7 +355,32 @@ impl Client {
     // ----------------------------------------------------------- domains
 
     pub async fn domains(&self) -> Result<Vec<Domain>> {
-        self.get("/api/v1/domains", &[]).await
+        self.domains_filtered(&DomainQuery::default()).await
+    }
+
+    /// Domains, narrowed by the server.
+    ///
+    /// A shipped installation knows about sixteen thousand sites, most with no
+    /// feed yet, so the unfiltered list is not something to print — and not
+    /// something to fetch in order to throw away either.
+    pub async fn domains_filtered(&self, query: &DomainQuery) -> Result<Vec<Domain>> {
+        let mut params = Vec::new();
+        if let Some(tag) = &query.tag {
+            params.push(("tag", tag.clone()));
+        }
+        if let Some(q) = &query.q {
+            params.push(("q", q.clone()));
+        }
+        if let Some(enabled) = query.enabled {
+            params.push(("enabled", enabled.to_string()));
+        }
+        if query.limit > 0 {
+            params.push(("limit", query.limit.to_string()));
+        }
+        if query.offset > 0 {
+            params.push(("offset", query.offset.to_string()));
+        }
+        self.get("/api/v1/domains", &params).await
     }
 
     /// Switch a domain and every feed beneath it on or off.

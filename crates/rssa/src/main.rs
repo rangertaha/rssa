@@ -134,15 +134,7 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
             Ok(())
         }
 
-        Command::Seed {
-            from,
-            out,
-            enabled,
-            limit,
-            schedule,
-            verify,
-            concurrency,
-        } => cli::seed::run(from, out, enabled, limit, schedule, verify, concurrency).await,
+        Command::Seed(args) => cli::seed::run(args).await,
 
         Command::Import { file } => {
             let jsonl = if file == "-" {

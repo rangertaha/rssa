@@ -5,7 +5,7 @@ use crate::repo::{atomic, db_err};
 use crate::Store;
 use rssa_core::model::{Domain, DomainId, UriId};
 use rssa_core::{Error, Result};
-use surrealdb::types::{Datetime, RecordId};
+use surrealdb::types::{Datetime, RecordId, SurrealValue};
 use url::Url;
 
 /// The key a `domain` record is identified by, derived from a URL.
@@ -59,6 +59,19 @@ impl std::fmt::Display for DomainKey {
     }
 }
 
+/// How to narrow a domain listing.
+#[derive(Debug, Default, Clone)]
+pub struct DomainFilter {
+    /// A tag every returned domain must carry — `no-feed`, `country:gbr`.
+    pub tag: Option<String>,
+    /// A substring of the host.
+    pub query: Option<String>,
+    pub enabled: Option<bool>,
+    /// Zero means every match.
+    pub limit: usize,
+    pub offset: usize,
+}
+
 pub struct Domains<'a> {
     store: &'a Store,
 }
@@ -69,14 +82,112 @@ impl<'a> Domains<'a> {
     }
 
     pub async fn list(&self) -> Result<Vec<Domain>> {
+        self.list_filtered(&DomainFilter::default()).await
+    }
+
+    /// Domains, narrowed.
+    ///
+    /// It exists because a shipped installation knows about **sixteen thousand
+    /// sites**, most of them with no feed yet, and an unfiltered list of those
+    /// is not something anybody can read. Narrowing on the server rather than
+    /// in the client is not ceremony: the alternative is fetching every row on
+    /// every invocation of `rssa domain list` in order to throw most of them
+    /// away.
+    ///
+    /// Each condition is a separate conjunct rather than a `($p = NONE OR …)`
+    /// guard, for the reason set out in `docs/data-model.md`: SurrealDB only
+    /// considers an index when the whole WHERE is a conjunction.
+    pub async fn list_filtered(&self, filter: &DomainFilter) -> Result<Vec<Domain>> {
+        let mut wheres: Vec<&str> = Vec::new();
+        if filter.tag.is_some() {
+            wheres.push("$tag IN tags");
+        }
+        if filter.query.is_some() {
+            wheres.push("string::contains(host, $q)");
+        }
+        if let Some(enabled) = filter.enabled {
+            wheres.push(if enabled {
+                "enabled = true"
+            } else {
+                "enabled = false"
+            });
+        }
+
+        let sql = format!(
+            "SELECT * FROM domain{} ORDER BY host LIMIT $limit START $offset",
+            if wheres.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", wheres.join(" AND "))
+            }
+        );
+
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM domain ORDER BY host")
+            .query(sql)
+            .bind(("tag", filter.tag.clone()))
+            .bind(("q", filter.query.clone().unwrap_or_default().to_lowercase()))
+            .bind((
+                "limit",
+                // Zero means "no limit" to a caller and "no rows" to the
+                // database, which is the wrong way round for a default.
+                if filter.limit == 0 {
+                    i64::MAX
+                } else {
+                    filter.limit as i64
+                },
+            ))
+            .bind(("offset", filter.offset as i64))
             .await
             .map_err(|e| db_err("listing domains", e))?;
         let rows: Vec<DomainRow> = res.take(0).map_err(|e| db_err("listing domains", e))?;
         Ok(rows.into_iter().map(Domain::from).collect())
+    }
+
+    /// How many domains match, ignoring paging.
+    ///
+    /// Separate from the page, because "showing 50 of 15,935" is the only thing
+    /// that tells a reader their filter did anything.
+    pub async fn count(&self, filter: &DomainFilter) -> Result<u64> {
+        let mut wheres: Vec<&str> = Vec::new();
+        if filter.tag.is_some() {
+            wheres.push("$tag IN tags");
+        }
+        if filter.query.is_some() {
+            wheres.push("string::contains(host, $q)");
+        }
+        if let Some(enabled) = filter.enabled {
+            wheres.push(if enabled {
+                "enabled = true"
+            } else {
+                "enabled = false"
+            });
+        }
+        let sql = format!(
+            "SELECT count() AS n FROM domain{} GROUP ALL",
+            if wheres.is_empty() {
+                String::new()
+            } else {
+                format!(" WHERE {}", wheres.join(" AND "))
+            }
+        );
+
+        #[derive(SurrealValue)]
+        struct CountRow {
+            n: i64,
+        }
+
+        let mut res = self
+            .store
+            .db()
+            .query(sql)
+            .bind(("tag", filter.tag.clone()))
+            .bind(("q", filter.query.clone().unwrap_or_default().to_lowercase()))
+            .await
+            .map_err(|e| db_err("counting domains", e))?;
+        let row: Option<CountRow> = res.take(0).map_err(|e| db_err("counting domains", e))?;
+        Ok(row.map(|r| r.n.max(0) as u64).unwrap_or(0))
     }
 
     pub async fn get(&self, id: &DomainId) -> Result<Option<Domain>> {
@@ -133,6 +244,55 @@ impl<'a> Domains<'a> {
         };
         row.map(Domain::from)
             .ok_or_else(|| rssa_core::Error::store("creating a domain returned no record"))
+    }
+
+    /// Create a domain with everything it should carry, in ONE statement.
+    ///
+    /// [`Self::ensure`] plus the three setters an import called afterwards.
+    /// That path was a read and then three writes per domain, and a seed is
+    /// sixteen thousand domains against a store that fsyncs every commit — four
+    /// round trips each is four minutes of a user's first launch spent mostly
+    /// waiting for the disk.
+    ///
+    /// Returns `None` when the domain already exists, so a caller can tell a
+    /// create from an update without asking again.
+    pub async fn create_full(
+        &self,
+        key: &DomainKey,
+        title: Option<&str>,
+        lang: Option<&str>,
+        tags: &[String],
+        enabled: bool,
+    ) -> Result<Option<Domain>> {
+        let mut q = self
+            .store
+            .db()
+            .query(
+                "CREATE domain SET host = $host, title = $title, enabled = $enabled,
+                 tags = $tags, lang = $lang, created_at = $now",
+            )
+            .bind(("host", key.0.clone()))
+            .bind(("title", title.map(str::to_string)))
+            .bind(("lang", lang.map(str::to_string)))
+            .bind(("tags", tags.to_vec()))
+            .bind(("enabled", enabled))
+            .bind(("now", Datetime::from(chrono::Utc::now())))
+            .await
+            .map_err(|e| db_err("creating a domain", e))?;
+
+        // The unique index on `host` decides it, not a read beforehand: two
+        // importers, or an import racing the crawl, would both see it missing.
+        let errs = q.take_errors();
+        if let Some((_, e)) = errs.into_iter().next() {
+            let msg = e.to_string();
+            if crate::repo::is_unique_violation(&msg) {
+                return Ok(None);
+            }
+            return Err(db_err("creating a domain", msg));
+        }
+
+        let row: Option<DomainRow> = q.take(0).map_err(|e| db_err("creating a domain", e))?;
+        Ok(row.map(Domain::from))
     }
 
     /// Switch a whole origin on or off, returning the record as it now stands.

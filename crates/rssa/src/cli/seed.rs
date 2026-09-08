@@ -30,6 +30,7 @@
 //! ships that proportion as tracked feeds.
 
 use anyhow::{Context, Result};
+use clap::Args;
 use rssa_core::portable::{DomainRecord, Header, Record, UriRecord};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -48,26 +49,106 @@ struct Entry {
     country: Option<String>,
 }
 
-pub async fn run(
-    from: PathBuf,
-    out: Option<PathBuf>,
-    enabled: bool,
-    limit: Option<usize>,
-    schedule: String,
-    verify: bool,
-    concurrency: usize,
-) -> Result<()> {
-    let entries = read(&from)?;
-    eprintln!(
-        "{}: {} feed url(s) across {} publication(s)",
-        from.display(),
-        entries.len(),
-        entries
-            .iter()
-            .map(|e| e.name.as_str())
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-    );
+/// What to ingest, and how.
+///
+/// A struct rather than eight positional arguments: clap fills it, `main`
+/// passes it whole, and the next flag is a named field instead of a ninth
+/// thing to get in the right order.
+#[derive(Debug, Args)]
+pub struct SeedArgs {
+    /// A feed directory to ingest. Repeatable.
+    ///
+    /// Several sources merge into one export, deduplicated by feed URL: a wire
+    /// service appears in every directory that lists it, and `uri.url` is
+    /// UNIQUE, so a duplicate would be refused on import and counted as
+    /// skipped. Dropping it here means the report says what actually happened.
+    #[arg(long, value_name = "FILE")]
+    pub from: Vec<PathBuf>,
+
+    /// A list of URLs whose HOSTS are news sites — article URLs, a crawl log,
+    /// anything.
+    ///
+    /// Their hosts become domains with no feed, tagged `no-feed`, which is what
+    /// `rssa domain scan` turns into feeds. The URLs themselves are individual
+    /// stories: polling one on a schedule would fetch the same unchanging page
+    /// for ever.
+    #[arg(long, value_name = "FILE")]
+    pub sites: Option<PathBuf>,
+
+    /// Write here instead of standard output.
+    #[arg(long, short, value_name = "FILE")]
+    pub out: Option<PathBuf>,
+
+    /// Enable the seeded feeds. Off by default: thousands of feeds scheduled on
+    /// first launch would fire thousands of requests before the user has chosen
+    /// anything.
+    #[arg(long)]
+    pub enabled: bool,
+
+    /// Take only the first N feeds, for a smaller seed.
+    #[arg(long, value_name = "N")]
+    pub limit: Option<usize>,
+
+    /// Schedule to give each feed.
+    #[arg(long, default_value = "@hourly")]
+    pub schedule: String,
+
+    /// Fetch each feed once and drop the ones that do not parse.
+    ///
+    /// Slow, and the point: a directory is a snapshot of somebody else's
+    /// research, and a proportion of any such list is dead.
+    #[arg(long)]
+    pub verify: bool,
+
+    /// How many feeds to verify at once.
+    #[arg(long, default_value_t = 16)]
+    pub concurrency: usize,
+}
+
+pub async fn run(args: SeedArgs) -> Result<()> {
+    let SeedArgs {
+        from,
+        sites,
+        out,
+        enabled,
+        limit,
+        schedule,
+        verify,
+        concurrency,
+    } = args;
+    let mut entries = Vec::new();
+    for path in &from {
+        let found = read(path)?;
+        eprintln!(
+            "{}: {} feed url(s) across {} publication(s)",
+            path.display(),
+            found.len(),
+            found
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<std::collections::BTreeSet<_>>()
+                .len()
+        );
+        entries.extend(found);
+    }
+
+    // Sites, which are not feeds. A list of article URLs identifies the
+    // publishers rssa should know about; the URLs themselves are individual
+    // stories and polling one on a schedule would fetch the same page for ever.
+    // So they become DOMAINS with no URI, which is what `rssa domain scan`
+    // exists to turn into feeds.
+    let known_sites = match &sites {
+        Some(path) => {
+            let hosts = read_hosts(path)?;
+            eprintln!("{}: {} unique host(s)", path.display(), hosts.len());
+            hosts
+        }
+        None => Vec::new(),
+    };
+
+    if from.is_empty() && sites.is_none() {
+        anyhow::bail!("nothing to read: pass --from, --sites, or both");
+    }
 
     let mut entries = dedupe(entries);
     if let Some(limit) = limit {
@@ -77,11 +158,15 @@ pub async fn run(
     let entries = if verify {
         self::verify(entries, concurrency).await?
     } else {
-        eprintln!("not verified — pass --verify to fetch each feed once and drop the dead ones");
+        if !entries.is_empty() {
+            eprintln!(
+                "not verified — pass --verify to fetch each feed once and drop the dead ones"
+            );
+        }
         entries
     };
 
-    let records = to_records(&entries, enabled, &schedule);
+    let records = to_records(&entries, &known_sites, enabled, &schedule);
 
     let mut sink: Box<dyn Write> = match &out {
         Some(path) => Box::new(
@@ -115,6 +200,32 @@ pub async fn run(
         eprintln!("apply it with: rssa import {}", path.display());
     }
     Ok(())
+}
+
+/// Every distinct host in a list of URLs, in order.
+///
+/// Deliberately lossy: a list of nine hundred thousand article URLs describes
+/// sixteen thousand publishers, and it is the publishers that are worth
+/// knowing. Keeping the URLs would add a million URIs that each fetch one
+/// unchanging page for ever.
+fn read_hosts(path: &Path) -> Result<Vec<String>> {
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
+
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let Ok(url) = Url::parse(line) else { continue };
+        let Some(host) = host_of(&url) else { continue };
+        if seen.insert(host.clone()) {
+            out.push(host);
+        }
+    }
+    Ok(out)
 }
 
 /// Read whichever directory format the file is in.
@@ -298,7 +409,12 @@ async fn verify(entries: Vec<Entry>, concurrency: usize) -> Result<Vec<Entry>> {
 }
 
 /// Build the export, domains before their URIs.
-fn to_records(entries: &[Entry], enabled: bool, schedule: &str) -> Vec<Record> {
+fn to_records(
+    entries: &[Entry],
+    known_sites: &[String],
+    enabled: bool,
+    schedule: &str,
+) -> Vec<Record> {
     // A domain per feed HOST, not per publication website. `uri.domain` is a
     // record link and the store derives it from the URL, so a publication whose
     // feed lives on `feeds.example.com` belongs to that host — filing it under
@@ -343,6 +459,23 @@ fn to_records(entries: &[Entry], enabled: bool, schedule: &str) -> Vec<Record> {
             rules: Vec::new(),
             // Disabled unless asked. See the module header.
             enabled,
+        });
+    }
+
+    // Sites with no feed. Added after the feeds' own domains so that a host
+    // appearing in both keeps the language and country its feed gave it —
+    // `or_insert_with` leaves an existing entry alone.
+    for host in known_sites {
+        domains.entry(host.clone()).or_insert_with(|| DomainRecord {
+            host: host.clone(),
+            title: None,
+            lang: None,
+            // Says what it is: a publisher rssa knows about and has no feed
+            // for. `rssa domain list --tag no-feed` is the queue of sites worth
+            // scanning, and without the tag they are indistinguishable from a
+            // site whose feeds were all deleted.
+            tags: vec!["no-feed".into()],
+            enabled: true,
         });
     }
 

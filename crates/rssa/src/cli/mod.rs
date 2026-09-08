@@ -117,40 +117,7 @@ pub enum Command {
     ///
     /// Reads a country-keyed JSON directory, an OPML file, or a bare list of
     /// URLs, chosen by extension.
-    Seed {
-        /// The directory to ingest.
-        #[arg(long, value_name = "FILE")]
-        from: PathBuf,
-
-        /// Write here instead of standard output.
-        #[arg(long, short, value_name = "FILE")]
-        out: Option<PathBuf>,
-
-        /// Enable the seeded feeds. Off by default: two thousand feeds
-        /// scheduled on first launch would fire thousands of requests before
-        /// the user has chosen anything.
-        #[arg(long)]
-        enabled: bool,
-
-        /// Take only the first N feeds, for a smaller seed.
-        #[arg(long, value_name = "N")]
-        limit: Option<usize>,
-
-        /// Schedule to give each feed.
-        #[arg(long, default_value = "@hourly")]
-        schedule: String,
-
-        /// Fetch each feed once and drop the ones that do not parse.
-        ///
-        /// Slow, and the point: a directory is a snapshot of somebody else's
-        /// research, and a proportion of any such list is dead.
-        #[arg(long)]
-        verify: bool,
-
-        /// How many feeds to verify at once.
-        #[arg(long, default_value_t = 16)]
-        concurrency: usize,
-    },
+    Seed(seed::SeedArgs),
 
     /// Apply a portable export.
     ///

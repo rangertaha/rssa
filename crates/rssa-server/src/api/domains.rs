@@ -1,7 +1,7 @@
 //! Domain endpoints, including `rssa feed scan`'s discovery.
 
 use super::{ApiError, ApiResult, AppState};
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::Json;
 use rssa_core::bus::{Event, SchedulerCmd};
 use rssa_core::model::{Domain, DomainId};
@@ -10,8 +10,38 @@ use rssa_store::repo::DomainKey;
 use serde::Deserialize;
 use url::Url;
 
-pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<Domain>>> {
-    Ok(Json(state.engine.store.domains().list().await?))
+/// `GET /api/v1/domains?tag=&q=&enabled=&limit=&offset=`
+#[derive(Debug, Deserialize, Default)]
+pub struct ListQuery {
+    /// A tag every returned domain must carry — `no-feed`, `country:gbr`.
+    pub tag: Option<String>,
+    /// A substring of the host.
+    pub q: Option<String>,
+    pub enabled: Option<bool>,
+    /// Zero, or absent, means every match.
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+pub async fn list(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> ApiResult<Json<Vec<Domain>>> {
+    // Narrowed on the server, because a shipped installation knows about
+    // sixteen thousand sites and the alternative is sending all of them on
+    // every `rssa domain list` so the client can throw most away.
+    let filter = rssa_store::repo::DomainFilter {
+        tag: query.tag,
+        query: query.q,
+        enabled: query.enabled,
+        limit: query.limit,
+        offset: query.offset,
+    };
+    Ok(Json(
+        state.engine.store.domains().list_filtered(&filter).await?,
+    ))
 }
 
 pub async fn get(State(state): State<AppState>, Path(id): Path<String>) -> ApiResult<Json<Domain>> {
