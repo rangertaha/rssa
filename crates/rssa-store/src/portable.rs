@@ -76,6 +76,7 @@ impl Store {
                     label: r.label.clone(),
                     from_types: r.from_types.clone(),
                     to_types: r.to_types.clone(),
+                    from_property: r.from_property.clone(),
                     properties: r.properties.iter().map(property_record).collect(),
                 }))?;
             }
@@ -353,6 +354,7 @@ impl Store {
                         label: r.label.clone(),
                         from_types: r.from_types.clone(),
                         to_types: r.to_types.clone(),
+                        from_property: r.from_property.clone(),
                         properties: r
                             .properties
                             .iter()

@@ -122,6 +122,52 @@ capital and covers a continent.
 > objects are one table; it cannot say "an object whose kind is place", because
 > kinds are rows.
 
+### Promotion: the properties that are really objects
+
+An article arrives with `author = "Paul Adams"`. That is a string in a column,
+and a string is not in the graph — "everything by Paul Adams" is a text search,
+and the same byline on a second article is an unrelated string that happens to
+match. **Promotion** turns it into a `person` object and an `authored_by` edge,
+and reaches the *same* person object both times, because the key comes from the
+name.
+
+It is declared on the relationship, by `relation_type.from_property`:
+
+| Relationship | From | Into | Key from |
+|---|---|---|---|
+| `authored_by` | `article.author` | `person` | `person.identity` = `full_name` |
+| `published_by` | `article.publisher` | `organization` | `organization.identity` = `name` |
+
+That one field is the whole declaration. There is no table in the pipeline to
+keep in step — which is the point, because a table is how you get a relationship
+nothing ever builds with nothing to say so. Declaring a promoting relationship
+over the API gets promotion for it, with no release.
+
+`Catalog::validate` therefore enforces what it promises: exactly one target
+type, identified by exactly one property. `place` deliberately fails that test —
+its identity is `name` **and** `country`, since there is a Springfield in most
+of them — and that is a real constraint rather than a limitation, which is why
+promotion makes people and organizations and not places.
+
+**Where it runs, and why not in a pipeline stage.** `link` is `ENFORCED`, so
+both endpoints must already be rows. The article becomes a row in the store
+exporter, at the end of the lane, and not a moment earlier; a stage could only
+record an intention for something later to carry out. So it runs from the
+exporter, on the id that insert returned, through `Objects` and `Links` like
+everything else — `TypedObject` and `ValidEdge` stay the only way in.
+
+It is allowed on the crawl's budget because its worst case is statable: one
+`CREATE` and one `RELATE` per promoting relationship per object, no network and
+no model call. Contrast `mentions`, which comes out of the article's text and is
+therefore a **job**, never something the engine waits on.
+
+**What it will not do.** It does not *merge*: two spellings of one byline stay
+two people, and `same_as` exists for claiming they are one, with a confidence
+and an asserter, reversibly. And it does not *split*: `"Josh Baker, Sara
+Obeidat"` becomes one person with a comma in their name, because rssa was given
+one string and cannot know whether that comma separates two people or sits
+inside one name — splitting on punctuation invents people.
+
 ## Filters are written, not guarded
 
 A query names only the conditions the caller gave. `Objects::list` and

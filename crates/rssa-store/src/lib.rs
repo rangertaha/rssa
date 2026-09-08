@@ -165,6 +165,14 @@ impl Store {
         repo::Objects { store: self }
     }
 
+    /// Deterministic promotion — the properties that are really other objects.
+    ///
+    /// See `repo::promote` for why this is called from the store exporter
+    /// rather than from a pipeline stage.
+    pub fn promotions(&self) -> repo::Promotions<'_> {
+        repo::Promotions { store: self }
+    }
+
     pub fn links(&self) -> repo::Links<'_> {
         repo::Links { store: self }
     }

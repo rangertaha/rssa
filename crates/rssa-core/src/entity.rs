@@ -199,6 +199,26 @@ impl TypeDef {
     }
 }
 
+/// One promotion the catalog declares: a source property, a target type, and
+/// the edge between them.
+///
+/// Read off [`RelationDef::from_property`] by [`Catalog::promotions`]. It is a
+/// view rather than a stored thing, so it cannot drift from the relationship it
+/// describes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Promotion<'a> {
+    /// The edge to create, e.g. `authored_by`.
+    pub relation: &'a str,
+    /// Object kinds this applies to, e.g. `article`.
+    pub from_types: &'a [String],
+    /// The property on the source object holding the value, e.g. `author`.
+    pub from_property: &'a str,
+    /// The type to create, e.g. `person`.
+    pub to_kind: &'a str,
+    /// That type's single identity property, e.g. `full_name`.
+    pub to_property: &'a str,
+}
+
 /// A declared kind of edge, and what it may connect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelationDef {
@@ -209,6 +229,33 @@ pub struct RelationDef {
     /// with no endpoints connects nothing, which `validate` refuses.
     pub from_types: Vec<String>,
     pub to_types: Vec<String>,
+    /// The property on the SOURCE object that this edge is built from.
+    ///
+    /// This is what makes deterministic promotion declarative rather than a
+    /// list somebody maintains in code. `authored_by` sets it to `author`, and
+    /// that one field says the whole thing: an article whose `author` reads
+    /// "Paul Adams" becomes a `person` named Paul Adams and an edge to it.
+    ///
+    /// # Why it lives on the relationship
+    ///
+    /// The alternative was a table in the pipeline — property, relation, target
+    /// type, target property — which is correctness by remembering: adding a
+    /// relationship and forgetting the table entry gives an edge nothing ever
+    /// creates, and nothing fails. Here, the relationship IS the declaration,
+    /// and the catalog is already editable at runtime, so an agent that
+    /// declares a relationship gets promotion for it without a release.
+    ///
+    /// # What it promises, and what `validate` therefore enforces
+    ///
+    /// The target must be unambiguous — exactly one `to_type` — and that type
+    /// must identify itself from exactly one property, since a single string is
+    /// all a source property has to give. `place` deliberately fails that test:
+    /// its identity is `name` AND `country`, because there is a Springfield in
+    /// most of them, and a bare place name is not an identity. That is a real
+    /// constraint rather than an implementation limit, and it is why promotion
+    /// makes people and organizations and not places.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_property: Option<String>,
     /// Relationships carry properties too, declared exactly as a type's are.
     #[serde(default)]
     pub properties: Vec<PropertyDef>,
@@ -299,6 +346,64 @@ impl TypedObject {
 
     pub fn properties(&self) -> &BTreeMap<String, PropertyValue> {
         &self.properties
+    }
+
+    /// The key an object composes from its declared identity.
+    ///
+    /// `None` for a type with no `identity`, which is what an article has: its
+    /// key is a content fingerprint, and the rules for it — guid scoping, URL
+    /// normalisation — are more than "concatenate these". Every other type in
+    /// the default catalog identifies itself by what it is called.
+    ///
+    /// This is the first reader `identity` has ever had. It was declared,
+    /// validated, stored, exported and imported, and nothing composed anything
+    /// from it — the shape `plugin_methods_have_callers.rs` exists to catch,
+    /// sitting in the middle of the catalog.
+    ///
+    /// # What goes into the hash
+    ///
+    /// The type name first, then each identity property in DECLARED order with
+    /// its name beside its value, separated by a unit separator. Three things
+    /// that each matter:
+    ///
+    /// - **The kind.** `key` is UNIQUE across the whole `object` table, so a
+    ///   person called Reuters and an organization called Reuters would be one
+    ///   row, and the second would silently vanish as a duplicate.
+    /// - **Declared order, not sorted.** `identity` is an ordered list and
+    ///   `property.position` exists to keep it that way; sorting here would
+    ///   make the key depend on spelling rather than on declaration.
+    /// - **Delimited parts.** A two-property identity of ("ab", "c") and
+    ///   ("a", "bc") must not hash the same — that is two different places
+    ///   filed as one object. Both the `\x1f` separator and the property names
+    ///   do that work, and either alone is sufficient, which is worth knowing
+    ///   before removing one: dropping the separator or the names in a tidy-up
+    ///   leaves every test passing, and dropping the second one silently
+    ///   merges records. `\x1f` rather than a printable character because a
+    ///   printable one turns up inside real values.
+    ///
+    /// Values are trimmed and lowercased, because "Paul Adams" and "paul
+    /// adams " are one byline written twice, and the whole point of promotion
+    /// is that the same person from two articles is one object.
+    pub fn identity_key(&self, catalog: &Catalog) -> Option<String> {
+        let def = catalog.get_type(&self.kind)?;
+        if def.identity.is_empty() {
+            return None;
+        }
+
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(self.kind.as_bytes());
+        for name in &def.identity {
+            hasher.update(b"\x1f");
+            hasher.update(name.as_bytes());
+            hasher.update(b"=");
+            // A missing identity property contributes its name and nothing
+            // else, rather than being skipped: skipping would make ("a", "")
+            // and ("", "a") the same object.
+            if let Some(PropertyValue::Text(value)) = self.properties.get(name) {
+                hasher.update(value.trim().to_lowercase().as_bytes());
+            }
+        }
+        Some(hasher.finalize().to_hex().to_string())
     }
 }
 
@@ -431,9 +536,87 @@ impl Catalog {
                     r.name, p.name
                 )));
             }
+
+            // A promoting relationship promises something the pipeline will
+            // act on for every object it stores, so it is checked here rather
+            // than discovered as an edge that never appears.
+            if let Some(from_property) = &r.from_property {
+                for name in &r.from_types {
+                    let Some(t) = self.get_type(name) else {
+                        continue;
+                    };
+                    if t.property(from_property).is_none() {
+                        return Err(CatalogError::Invalid(format!(
+                            "`{}` promotes from `{name}.{from_property}`, which \
+                             `{name}` does not declare",
+                            r.name
+                        )));
+                    }
+                }
+
+                if r.to_types.len() != 1 {
+                    return Err(CatalogError::Invalid(format!(
+                        "`{}` promotes from `{from_property}` but may end at {} \
+                         types ({}). Promotion has one string to work with and \
+                         no way to choose, so the target must be unambiguous",
+                        r.name,
+                        r.to_types.len(),
+                        r.to_types.join(", ")
+                    )));
+                }
+
+                let target = &r.to_types[0];
+                let Some(t) = self.get_type(target) else {
+                    continue;
+                };
+                if t.identity.len() != 1 {
+                    return Err(CatalogError::Invalid(format!(
+                        "`{}` promotes into `{target}`, which identifies itself \
+                         from {} properties ({}). A source property is one \
+                         string and cannot fill more than one",
+                        r.name,
+                        t.identity.len(),
+                        if t.identity.is_empty() {
+                            "none".to_string()
+                        } else {
+                            t.identity.join(", ")
+                        }
+                    )));
+                }
+            }
         }
 
         Ok(())
+    }
+
+    /// Every relationship that promotes, with what it promotes from and into.
+    ///
+    /// Derived from the catalog rather than listed anywhere, so declaring a
+    /// promoting relationship is the whole of adding a promotion — there is no
+    /// second place to remember. Returned in declaration order, which is the
+    /// order the edges are made in and therefore the order two promotions
+    /// touching one object resolve in.
+    ///
+    /// Only well-formed ones. `validate` refuses the rest outright, and this is
+    /// also called against catalogs read back from a database that may predate
+    /// the check, where skipping a malformed relationship is better than
+    /// panicking during a crawl.
+    pub fn promotions(&self) -> Vec<Promotion<'_>> {
+        self.relations
+            .iter()
+            .filter_map(|r| {
+                let from_property = r.from_property.as_deref()?;
+                let to_kind = (r.to_types.len() == 1).then(|| r.to_types[0].as_str())?;
+                let identity = self.get_type(to_kind)?.identity.first()?;
+                Some(Promotion {
+                    relation: &r.name,
+                    from_types: &r.from_types,
+                    from_property,
+                    to_kind,
+                    to_property: identity,
+                })
+            })
+            .collect()
     }
 
     /// Build an object of `kind`, checking every property against the type.
@@ -648,6 +831,13 @@ pub fn default_catalog() -> Catalog {
                 // identifies a source by and nothing else in the pipeline
                 // picks it up.
                 prop("icon", K::Url, None),
+                // What the page says published it — `og:site_name`, or the
+                // JSON-LD `publisher.name`. Promoted into an `organization`
+                // and a `published_by` edge, which is the whole reason it is
+                // worth extracting: as a bare string it repeats the domain,
+                // and as an object it is the thing a publisher's whole output
+                // hangs off.
+                prop("publisher", K::String, None),
                 // The publisher's own identifier for the entry. Unbound — it is
                 // never searched, only compared — but declared, because the
                 // fingerprint scopes on it and a property nothing declares is a
@@ -705,6 +895,10 @@ pub fn default_catalog() -> Catalog {
             label: Some("mentions".into()),
             from_types: vec!["article".into()],
             to_types: vec!["person".into(), "organization".into(), "place".into()],
+            // Not promoted. Who an article MENTIONS is not on the page as a
+            // field; it comes out of the text, which is a model call and
+            // therefore a job rather than anything the pipeline may wait on.
+            from_property: None,
             properties: vec![prop("confidence", K::Float, None)],
         },
         RelationDef {
@@ -712,6 +906,11 @@ pub fn default_catalog() -> Catalog {
             label: Some("authored by".into()),
             from_types: vec!["article".into()],
             to_types: vec!["person".into()],
+            // The byline. An article's `author` is a string until this edge
+            // exists, and a string is not in the graph: "everything by Paul
+            // Adams" is a text search over a column rather than a traversal,
+            // and two spellings of one byline are two unrelated searches.
+            from_property: Some("author".into()),
             properties: vec![],
         },
         RelationDef {
@@ -719,6 +918,11 @@ pub fn default_catalog() -> Catalog {
             label: Some("published by".into()),
             from_types: vec!["article".into()],
             to_types: vec!["organization".into()],
+            // Distinct from the article's DOMAIN, which is a host. A publisher
+            // spans hosts — bbc.co.uk and bbc.com — and a host carries several
+            // publishers, so "who published this" and "where was it fetched"
+            // are two different questions that a domain can only answer one of.
+            from_property: Some("publisher".into()),
             properties: vec![],
         },
         RelationDef {
@@ -726,6 +930,9 @@ pub fn default_catalog() -> Catalog {
             label: Some("works for".into()),
             from_types: vec!["person".into()],
             to_types: vec!["organization".into()],
+            // A person's employer is not a property of a person as extracted;
+            // it is an inference across articles. A job, not the pipeline.
+            from_property: None,
             properties: vec![prop("title", K::String, None)],
         },
         // Sameness is an edge, never a merge. Two extractions of one author stay
@@ -736,6 +943,7 @@ pub fn default_catalog() -> Catalog {
             label: Some("same as".into()),
             from_types: vec!["person".into(), "organization".into(), "place".into()],
             to_types: vec!["person".into(), "organization".into(), "place".into()],
+            from_property: None,
             properties: vec![
                 prop("confidence", K::Float, None),
                 prop("asserted_by", K::String, None),
@@ -745,4 +953,143 @@ pub fn default_catalog() -> Catalog {
     ];
 
     Catalog::new(types, relations)
+}
+
+#[cfg(test)]
+mod identity_keys {
+    use super::*;
+
+    fn kind(name: &str, identity: &[&str], properties: &[&str]) -> TypeDef {
+        TypeDef {
+            name: name.into(),
+            label: None,
+            description: None,
+            identity: identity.iter().map(|s| s.to_string()).collect(),
+            properties: properties
+                .iter()
+                .map(|p| PropertyDef {
+                    name: p.to_string(),
+                    kind: PropertyKind::String,
+                    required: false,
+                    many: false,
+                    column: None,
+                })
+                .collect(),
+        }
+    }
+
+    fn key(catalog: &Catalog, of: &str, values: &[(&str, &str)]) -> Option<String> {
+        catalog
+            .object(
+                of,
+                values
+                    .iter()
+                    .map(|(k, v)| (k.to_string(), PropertyValue::Text(v.to_string())))
+                    .collect(),
+            )
+            .expect("a valid object")
+            .identity_key(catalog)
+    }
+
+    #[test]
+    fn two_types_identified_by_the_same_property_do_not_collide() {
+        // `object.key` is UNIQUE across the WHOLE table, not per kind. Two
+        // types identified by `name` are ordinary — an agent may declare
+        // `brand` and `product` in one afternoon — and without the kind in the
+        // hash the second write is a duplicate: the object silently does not
+        // exist, and the edge pointing at it goes to the first one.
+        let catalog = Catalog::new(
+            vec![
+                kind("brand", &["name"], &["name"]),
+                kind("product", &["name"], &["name"]),
+            ],
+            vec![],
+        );
+        let brand = key(&catalog, "brand", &[("name", "Aurora")]);
+        let product = key(&catalog, "product", &[("name", "Aurora")]);
+        assert!(brand.is_some() && product.is_some());
+        assert_ne!(brand, product);
+    }
+
+    #[test]
+    fn the_boundary_between_two_identity_properties_is_marked() {
+        // Without a separator, ("ab", "c") and ("a", "bc") are one key — two
+        // different places filed as the same object.
+        let catalog = Catalog::new(
+            vec![kind("place", &["name", "country"], &["name", "country"])],
+            vec![],
+        );
+        assert_ne!(
+            key(&catalog, "place", &[("name", "ab"), ("country", "c")]),
+            key(&catalog, "place", &[("name", "a"), ("country", "bc")])
+        );
+    }
+
+    #[test]
+    fn a_missing_identity_property_is_not_the_same_as_an_empty_one_elsewhere() {
+        let catalog = Catalog::new(
+            vec![kind("place", &["name", "country"], &["name", "country"])],
+            vec![],
+        );
+        assert_ne!(
+            key(&catalog, "place", &[("name", "Springfield")]),
+            key(&catalog, "place", &[("country", "Springfield")])
+        );
+    }
+
+    #[test]
+    fn the_key_ignores_case_and_surrounding_space() {
+        // The property promotion depends on: one byline written two ways is one
+        // person. A feed and a page routinely differ by exactly this much.
+        let catalog = Catalog::new(vec![kind("person", &["full_name"], &["full_name"])], vec![]);
+        assert_eq!(
+            key(&catalog, "person", &[("full_name", "Paul Adams")]),
+            key(&catalog, "person", &[("full_name", "  paul adams ")])
+        );
+    }
+
+    #[test]
+    fn a_property_outside_the_identity_does_not_change_the_key() {
+        // Otherwise a writer whose `role` differs between two articles is two
+        // people, and the identity declaration means nothing.
+        let catalog = Catalog::new(
+            vec![kind("person", &["full_name"], &["full_name", "role"])],
+            vec![],
+        );
+        assert_eq!(
+            key(&catalog, "person", &[("full_name", "Paul Adams")]),
+            key(
+                &catalog,
+                "person",
+                &[
+                    ("full_name", "Paul Adams"),
+                    ("role", "Diplomatic correspondent")
+                ]
+            )
+        );
+    }
+
+    #[test]
+    fn a_type_with_no_identity_has_no_key() {
+        // An article's key is a content fingerprint — guid scoping, URL
+        // normalisation — which is more than "concatenate these", so it must
+        // not get a composed one by accident.
+        let catalog = default_catalog();
+        assert_eq!(
+            catalog
+                .object(
+                    "article",
+                    BTreeMap::from([
+                        ("title".to_string(), PropertyValue::Text("A story".into())),
+                        (
+                            "url".to_string(),
+                            PropertyValue::Text("https://example.com/a".into())
+                        ),
+                    ])
+                )
+                .expect("valid")
+                .identity_key(&catalog),
+            None
+        );
+    }
 }

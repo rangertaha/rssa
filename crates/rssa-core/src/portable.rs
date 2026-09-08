@@ -259,6 +259,13 @@ pub struct RelationRecord {
     pub label: Option<String>,
     pub from_types: Vec<String>,
     pub to_types: Vec<String>,
+    /// The source property this edge is promoted from, when it is.
+    ///
+    /// Part of the relationship's definition, so an export that dropped it
+    /// would restore a catalog that validates, looks right in every listing,
+    /// and quietly stops building the edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_property: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub properties: Vec<PropertyRecord>,
 }

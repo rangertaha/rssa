@@ -43,6 +43,7 @@ struct RelationRow {
     label: Option<String>,
     from_types: Vec<RecordId>,
     to_types: Vec<RecordId>,
+    from_property: Option<String>,
 }
 
 #[derive(Debug, Clone, SurrealValue)]
@@ -131,6 +132,7 @@ impl CatalogRepo<'_> {
                 label: r.label.clone(),
                 from_types: r.from_types.iter().filter_map(name_of).collect(),
                 to_types: r.to_types.iter().filter_map(name_of).collect(),
+                from_property: r.from_property.clone(),
                 properties: properties_of(&r.id),
             })
             .collect();
@@ -204,12 +206,14 @@ impl CatalogRepo<'_> {
                 .query(
                     "UPSERT type::record($tb, $id) SET
                        name = $name, label = $label,
-                       from_types = $from, to_types = $to",
+                       from_types = $from, to_types = $to,
+                       from_property = $from_property",
                 )
                 .bind(("tb", table::RELATION_TYPE))
                 .bind(("id", r.name.clone()))
                 .bind(("name", r.name.clone()))
                 .bind(("label", r.label.clone()))
+                .bind(("from_property", r.from_property.clone()))
                 .bind((
                     "from",
                     r.from_types

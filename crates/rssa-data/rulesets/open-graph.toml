@@ -140,3 +140,20 @@ field = "categories"
 type = "attr"
 value = 'meta[property="article:tag"]@content'
 priority = 30
+
+# ------------------------------------------------------------------ publisher
+#
+# `og:site_name` is "the name which should be displayed for the overall site" —
+# on 55% of the sample, which is more than any author tag by a wide margin.
+#
+# It is worth extracting because of what happens to it afterwards: `publisher`
+# is promoted into an `organization` object and a `published_by` edge, so it
+# stops being a string that repeats on every article and becomes the thing a
+# publisher's whole output hangs off. Distinct from the article's DOMAIN, which
+# is a host — a publisher spans hosts (bbc.co.uk and bbc.com) and a host carries
+# several publishers.
+[[rules]]
+field = "publisher"
+type = "attr"
+value = 'meta[property="og:site_name"]@content'
+priority = 30

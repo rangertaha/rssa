@@ -88,7 +88,56 @@ impl Exporter for StoreExporter {
                 )
                 .await
             {
-                Ok(Some(_)) => report.exported += 1,
+                Ok(Some(id)) => {
+                    report.exported += 1;
+
+                    // Deterministic promotion, HERE and not in a stage: a
+                    // `link` is ENFORCED, so both endpoints must be rows, and
+                    // the article becomes one on the line above and not a
+                    // moment earlier. See `rssa_store::repo::promote`.
+                    //
+                    // Only on a real insert. `Ok(None)` is the unique index
+                    // settling a race between two runs of one URI, and that
+                    // article was promoted when it was first stored — doing it
+                    // again would be two lookups and two no-op relates per
+                    // duplicate, on the crawl's budget, to reach the state it
+                    // is already in.
+                    let promoted = self
+                        .store
+                        .promotions()
+                        .apply(
+                            &id,
+                            &object.kind,
+                            &object.properties,
+                            &rssa_store::repo::Stored {
+                                uri: &object.uri,
+                                domain: &object.domain,
+                                key: &object.key,
+                                provenance: &object.provenance,
+                                property_source: &object.property_source,
+                                extra: &object.extra,
+                            },
+                        )
+                        .await;
+
+                    // Logged, never counted as a failure. The article is
+                    // stored; a byline that could not be turned into a person
+                    // has cost the graph an edge and cost the reader nothing,
+                    // and failing the run over it would drive the publisher up
+                    // the backoff curve for a catalog problem of ours.
+                    for why in &promoted.refused {
+                        tracing::warn!(key = %object.key, "a promotion was refused: {why}");
+                    }
+                    if promoted.edges_created > 0 || promoted.objects_created > 0 {
+                        tracing::debug!(
+                            key = %object.key,
+                            objects = promoted.objects_created,
+                            reused = promoted.objects_reused,
+                            edges = promoted.edges_created,
+                            "promoted"
+                        );
+                    }
+                }
                 Ok(None) => report.duplicates += 1,
                 Err(e) => {
                     tracing::warn!(key = %object.key, "storing an object failed: {e}");

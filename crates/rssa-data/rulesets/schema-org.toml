@@ -354,3 +354,28 @@ field = "categories"
 type = "jsonld"
 value = "*Posting/articleSection"
 priority = 10
+
+# ------------------------------------------------------------------ publisher
+#
+# `publisher` is an Organization — usually a `NewsMediaOrganization`, which is
+# the only place most pages name themselves in a machine-readable way at all.
+# Below `og:site_name` because the JSON-LD form is more often a stale copy
+# baked in at publish time.
+
+[[rules]]
+field = "publisher"
+type = "jsonld"
+value = "*NewsArticle/publisher.name"
+priority = 10
+
+[[rules]]
+field = "publisher"
+type = "jsonld"
+value = "*Article/publisher.name"
+priority = 10
+
+[[rules]]
+field = "publisher"
+type = "jsonld"
+value = "*Posting/publisher.name"
+priority = 10
