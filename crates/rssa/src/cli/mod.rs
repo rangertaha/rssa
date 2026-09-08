@@ -9,6 +9,7 @@ pub mod domain;
 pub mod feed;
 pub mod format;
 pub mod object;
+pub mod seed;
 pub mod topic;
 
 use clap::{Parser, Subcommand};
@@ -104,6 +105,51 @@ pub enum Command {
         /// Include the edges between objects. Implies --objects.
         #[arg(long)]
         links: bool,
+    },
+
+    /// Build a portable export from a published feed directory.
+    ///
+    /// The shipped list of news sites is DATA, ingested from a real directory
+    /// rather than written from memory: a generated URL that 404s is worse than
+    /// an empty database, because it looks tracked and fails on every poll for
+    /// ever. The output is an ordinary export, so `rssa import` applies it
+    /// through the one code path there is.
+    ///
+    /// Reads a country-keyed JSON directory, an OPML file, or a bare list of
+    /// URLs, chosen by extension.
+    Seed {
+        /// The directory to ingest.
+        #[arg(long, value_name = "FILE")]
+        from: PathBuf,
+
+        /// Write here instead of standard output.
+        #[arg(long, short, value_name = "FILE")]
+        out: Option<PathBuf>,
+
+        /// Enable the seeded feeds. Off by default: two thousand feeds
+        /// scheduled on first launch would fire thousands of requests before
+        /// the user has chosen anything.
+        #[arg(long)]
+        enabled: bool,
+
+        /// Take only the first N feeds, for a smaller seed.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+
+        /// Schedule to give each feed.
+        #[arg(long, default_value = "@hourly")]
+        schedule: String,
+
+        /// Fetch each feed once and drop the ones that do not parse.
+        ///
+        /// Slow, and the point: a directory is a snapshot of somebody else's
+        /// research, and a proportion of any such list is dead.
+        #[arg(long)]
+        verify: bool,
+
+        /// How many feeds to verify at once.
+        #[arg(long, default_value_t = 16)]
+        concurrency: usize,
     },
 
     /// Apply a portable export.

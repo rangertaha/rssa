@@ -38,6 +38,26 @@ const STREAM_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// indistinguishable from a quiet engine.
 const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// How long an import may take.
+///
+/// The one endpoint whose duration is a function of what the CALLER sent. Every
+/// other request is a query the server answers in milliseconds, so 30 seconds
+/// there means something is wrong; an import of two thousand sites is 3,500
+/// records, each its own transaction against a store that fsyncs every commit,
+/// and a minute or two is simply what that costs.
+///
+/// The 30-second default was worse than a slow import. The server keeps going —
+/// the work commits — but the client has already given up, so THE REPORT IS
+/// LOST: the caller never learns how many domains were created, which records
+/// were skipped and why, or even whether it finished. It looks like a failure
+/// and is not, and re-running is the natural response to that, which doubles
+/// the wait for no change.
+///
+/// Bounded rather than absent because this is still a request-response call: a
+/// wedged server should eventually say so rather than hanging a terminal for
+/// ever.
+const IMPORT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// The daemon is not running, or is not reachable at this address.
@@ -512,13 +532,18 @@ impl Client {
 
     /// Apply an export. Returns what changed.
     pub async fn import(&self, jsonl: &str) -> Result<rssa_core::portable::ImportReport> {
-        self.send(
-            self.http
-                .post(format!("{}/api/v1/import", self.base))
-                .header("content-type", "application/x-ndjson")
-                .body(jsonl.to_string()),
-        )
-        .await
+        // The ordinary client with a per-request override, which reqwest lets
+        // take precedence over the client's own. NOT `stream_http`: that one
+        // has a 60-second READ timeout, and an import sends nothing back until
+        // it has finished — so it would fail at 60 seconds for the same reason
+        // and with a less honest message. See `IMPORT_TIMEOUT`.
+        let request = self
+            .http
+            .post(format!("{}/api/v1/import", self.base))
+            .header("content-type", "application/x-ndjson")
+            .timeout(IMPORT_TIMEOUT)
+            .body(jsonl.to_string());
+        self.send_with_timeout(request, IMPORT_TIMEOUT).await
     }
 
     /// Subscribe to the live event stream. This is what drives the TUI.

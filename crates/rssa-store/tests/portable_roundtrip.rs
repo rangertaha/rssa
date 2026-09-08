@@ -714,3 +714,97 @@ async fn the_breakdown_accounts_for_everything_the_total_counts() {
         "and objects must appear in it by name"
     );
 }
+
+// ------------------------------------------------- what a seed carries
+//
+// These two were exported faithfully, written to the file, and dropped on the
+// way back in — found by seeding a real directory of 934 publications and 722
+// domains and finding not one title and not one tag in the database. Nothing
+// failed: both columns are nullable, and a feed usually supplies a title on its
+// first fetch, so the loss only shows on a list of feeds that have never run —
+// which is exactly what a seed is.
+
+#[tokio::test]
+async fn a_uris_title_survives_into_an_empty_store() {
+    let source = store().await;
+    let url = Url::parse("https://example.com/feed.xml").expect("url");
+    let uri = source
+        .uris()
+        .create(
+            &rssa_core::model::FetchableUrl::of(&url).expect("fetchable"),
+            vec!["feed".into()],
+            vec!["@hourly".into()],
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("creating a uri");
+    source
+        .uris()
+        .update(
+            &uri.id,
+            rssa_store::repo::UriUpdate {
+                title: Some("The Example Herald".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("naming it");
+
+    let destination = store().await;
+    destination
+        .import(export(&source, Selection::all()).await)
+        .await
+        .expect("importing");
+
+    let landed = destination
+        .uris()
+        .by_url(&url)
+        .await
+        .expect("looking up")
+        .expect("the feed");
+    assert_eq!(
+        landed.title.as_deref(),
+        Some("The Example Herald"),
+        "`Uris::create` takes no title, so an import that does not apply one \
+         afterwards creates the URI and discards its name. A seed of two \
+         thousand publications then lists two thousand hostnames."
+    );
+}
+
+#[tokio::test]
+async fn a_domains_tags_survive() {
+    let source = populated().await;
+    let url = Url::parse("https://example.com/feed.xml").expect("url");
+    let domain = source
+        .domains()
+        .by_host(&rssa_store::repo::DomainKey::of(&url).expect("key"))
+        .await
+        .expect("looking up")
+        .expect("the domain");
+    source
+        .domains()
+        .set_tags(&domain.id, &["country:gbr".into(), "wire".into()])
+        .await
+        .expect("tagging");
+
+    let destination = store().await;
+    destination
+        .import(export(&source, Selection::all()).await)
+        .await
+        .expect("importing");
+
+    let landed = destination
+        .domains()
+        .by_host(&rssa_store::repo::DomainKey::of(&url).expect("key"))
+        .await
+        .expect("looking up")
+        .expect("the domain");
+    assert_eq!(
+        landed.tags,
+        vec!["country:gbr".to_string(), "wire".to_string()],
+        "tags were exported and never imported. They are how a seed says what a \
+         site IS — which country it publishes from, which list it came off — and \
+         losing them makes the seed's whole classification invisible."
+    );
+}

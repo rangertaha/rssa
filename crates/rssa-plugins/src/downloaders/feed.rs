@@ -81,10 +81,7 @@ impl Downloader for FeedDownloader {
 
         // The base URI lets feed-rs resolve relative links and generate stable
         // ids for feeds that supply none.
-        let parsed = feed_rs::parser::Builder::new()
-            .base_uri(Some(response.final_url.as_str()))
-            .build()
-            .parse(response.body.as_slice());
+        let parsed = parse(response.body.as_slice(), &response.final_url);
 
         let feed = match parsed {
             Ok(feed) => feed,
@@ -331,4 +328,24 @@ impl DownloaderFactory for FeedFactory {
             options: cfg.get()?,
         }))
     }
+}
+
+/// Parse a document as a feed, resolving relative links against `base`.
+///
+/// The base URI is what lets feed-rs resolve relative `<link>`s and generate
+/// stable ids for feeds that supply none, so it is not optional.
+///
+/// Public so that `rssa seed --verify` can ask **the same question this
+/// downloader asks** — "can rssa read this?" — rather than carrying its own
+/// parser. A verifier that answered with a different library would bless feeds
+/// the daemon then fails on, which is precisely the outcome verification exists
+/// to prevent.
+pub fn parse(
+    body: &[u8],
+    base: &Url,
+) -> Result<feed_rs::model::Feed, feed_rs::parser::ParseFeedError> {
+    feed_rs::parser::Builder::new()
+        .base_uri(Some(base.as_str()))
+        .build()
+        .parse(body)
 }

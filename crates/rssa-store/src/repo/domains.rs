@@ -166,6 +166,30 @@ impl<'a> Domains<'a> {
             .ok_or_else(|| Error::NotFound(format!("domain {id}")))
     }
 
+    /// Replace a domain's tags.
+    ///
+    /// Whole-list replacement rather than a union: tags are how a seed says
+    /// what a site *is* — `country:gbr`, a section, a curator's label — and
+    /// "merge two tag lists" has no answer a user could predict when they meant
+    /// to remove one.
+    pub async fn set_tags(&self, id: &DomainId, tags: &[String]) -> Result<Domain> {
+        let mut res = self
+            .store
+            .db()
+            .query("UPDATE type::record($tb, $id) SET tags = $tags")
+            .bind(("tb", table::DOMAIN))
+            .bind(("id", id.0.clone()))
+            .bind(("tags", tags.to_vec()))
+            .await
+            .map_err(|e| db_err("setting a domain's tags", e))?;
+
+        let row: Option<DomainRow> = res
+            .take(0)
+            .map_err(|e| db_err("setting a domain's tags", e))?;
+        row.map(Domain::from)
+            .ok_or_else(|| Error::NotFound(format!("domain {id}")))
+    }
+
     pub async fn set_enabled(&self, id: &DomainId, enabled: bool) -> Result<Domain> {
         let mut res = self
             .store

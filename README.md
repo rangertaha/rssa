@@ -69,6 +69,9 @@ rssa object unread <id>
 rssa object star   <id>
 rssa object unstar <id>
 
+rssa seed --from feeds.json --verify -o seed.jsonl
+rssa import seed.jsonl
+
 rssa topic list
 rssa topic create 'sports'
 rssa topic create 'sports' -d 'matches, results, transfers'

@@ -106,6 +106,45 @@ Keyset paging is also the only kind that survives the engine inserting while an
 export runs. An offset scan silently skips or repeats rows when the table
 changes underneath it, and reports having exported everything either way.
 
+## Seeding from a published directory
+
+```
+rssa seed --from <file> [--verify] [-o seed.jsonl]
+rssa import seed.jsonl
+```
+
+`seed` is a **generator**, not a second importer: it reads a feed directory and
+writes an ordinary portable export, so a seed is reviewable as a diff,
+versionable as data, and applied through the one import path there is.
+
+The list has to be *ingested*, never written from memory. Two thousand domains
+with live feed URLs cannot come from anyone's recollection, and a generated URL
+that 404s is worse than an empty database — it looks like a tracked feed and
+fails on every poll for ever, charging the publisher's backoff curve for a
+mistake of ours.
+
+It reads a country-keyed JSON directory, OPML, or a bare list of URLs, chosen by
+extension.
+
+**`--verify` fetches each feed once and drops the ones that do not parse.** It
+is slow and it is the point: a directory is a snapshot of somebody else's
+research, and a proportion of any such list is dead. On a real directory of 987
+feeds, 80 of them — 8% — did not fetch or did not parse. Verification uses the
+feed downloader's own parser, so "verified" means "the daemon can read it"
+rather than "some other library could".
+
+**Everything is seeded disabled.** Two thousand feeds scheduled on first launch
+would fire thousands of requests before the user has chosen anything, and the
+per-host limiter does not help when every host is different. Enabling is the
+deliberate act: `rssa feed update <url> --enable`, or `--enabled` at seed time.
+
+An import of that size takes a minute or two — every record is its own
+transaction against a store that fsyncs each commit — so the client allows this
+one call far longer than the thirty seconds every other request gets. The
+default was worse than a slow import: the server kept going and committed the
+work while the caller gave up, so the report was lost and re-running looked like
+the obvious response.
+
 ## Next
 
 - [Data model](data-model.md) — what the natural keys are keys *of*

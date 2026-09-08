@@ -684,6 +684,13 @@ impl Store {
         if d.enabled != domain.enabled {
             self.domains().set_enabled(&domain.id, d.enabled).await?;
         }
+        // Tags were exported and not imported: a seed's `country:gbr` survived
+        // the write to the file and vanished on the way back in, silently, on
+        // every one of 722 domains. Only written when they differ, so a
+        // re-import of an unchanged list is still a read.
+        if !d.tags.is_empty() && d.tags != domain.tags {
+            self.domains().set_tags(&domain.id, &d.tags).await?;
+        }
         Ok(!existed)
     }
 
@@ -734,12 +741,24 @@ impl Store {
         if !u.rules.is_empty() {
             self.uris().set_extract_rules(&created.id, &u.rules).await?;
         }
-        if !u.enabled {
+
+        // `Uris::create` takes no title and no enabled flag — a new URI adopts
+        // its domain's switch and learns its title from the feed it fetches —
+        // so both are applied here, in one update rather than two.
+        //
+        // The title was being dropped entirely: `create` ignored it and the
+        // code returned before any update, so a seed of 934 publications
+        // imported 934 URIs and NOT ONE NAME. Nothing failed; the column is
+        // nullable and a feed usually supplies a title on its first fetch, so
+        // the loss only shows on a list of feeds that have never run.
+        let needs_title = u.title.is_some();
+        if needs_title || !u.enabled {
             self.uris()
                 .update(
                     &created.id,
                     crate::repo::UriUpdate {
-                        enabled: Some(false),
+                        title: u.title.clone(),
+                        enabled: (!u.enabled).then_some(false),
                         ..Default::default()
                     },
                 )
