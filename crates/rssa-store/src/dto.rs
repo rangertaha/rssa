@@ -19,6 +19,8 @@ pub mod table {
     pub const TOPIC: &str = "topic";
     pub const RUN: &str = "run";
     pub const SUBSCRIPTION: &str = "subscription";
+    pub const ENTITY_TYPE: &str = "entity_type";
+    pub const RELATION_TYPE: &str = "relation_type";
 }
 
 /// The bare key of a record id, as the model stores it.

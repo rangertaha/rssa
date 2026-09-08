@@ -60,6 +60,14 @@ impl Store {
 
         let store = Store { db };
         store.migrate().await?;
+
+        // After the schema, before anyone reads it. Seeding is a first-run
+        // action: it writes only into an empty catalog, so it never fights an
+        // operator who has since edited a type.
+        if store.catalog().seed_default().await? {
+            tracing::info!("seeded the default entity catalog");
+        }
+
         Ok(store)
     }
 
@@ -90,6 +98,11 @@ impl Store {
 
     pub fn runs(&self) -> repo::Runs<'_> {
         repo::Runs::new(self)
+    }
+
+    /// The entity catalog: types, relationships and their properties.
+    pub fn catalog(&self) -> repo::CatalogRepo<'_> {
+        repo::CatalogRepo { store: self }
     }
 
     pub fn subscriptions(&self) -> repo::Subscriptions<'_> {

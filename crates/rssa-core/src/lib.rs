@@ -17,6 +17,7 @@ pub mod entity;
 pub mod error;
 pub mod model;
 pub mod plugin;
+pub mod portable;
 pub mod registry;
 pub mod schedule;
 

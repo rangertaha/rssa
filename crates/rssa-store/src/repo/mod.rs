@@ -1,5 +1,6 @@
 //! Repositories — the only place SurrealQL is written.
 
+mod catalog;
 mod domains;
 mod items;
 mod runs;
@@ -7,6 +8,7 @@ mod subscriptions;
 mod topics;
 mod uris;
 
+pub use catalog::CatalogRepo;
 pub use domains::{DomainKey, Domains};
 pub use items::{ItemFilter, Items, SearchHit};
 pub use runs::Runs;
