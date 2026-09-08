@@ -18,6 +18,22 @@ static META: PluginMeta = PluginMeta {
 #[serde(default, deny_unknown_fields)]
 pub struct LanguageOptions {
     /// Below this confidence the detection is discarded rather than guessed at.
+    ///
+    /// The default is **0.9, which is `whatlang`'s own bar**: its
+    /// `Info::is_reliable()` is exactly `confidence > 0.9`, so anything under it
+    /// is an answer the library itself does not stand behind.
+    ///
+    /// It used to be 0.5, and the gap between the two is not theoretical. A
+    /// real crawl of an Icelandic newspaper labelled 48 articles **Welsh** and
+    /// 19 **Tagalog** — one of them scoring 0.751, comfortably past 0.5 and
+    /// nowhere near reliable. Icelandic is not one of the 69 languages
+    /// `whatlang` knows, so those were not unlucky detections: for text in any
+    /// of the hundred-odd languages outside its set, confidence measures which
+    /// wrong answer fits best and nothing else.
+    ///
+    /// Raising it costs recall — on that crawl, 14% of the labels — and a
+    /// wrong label costs more than a missing one, because a missing language is
+    /// visibly unknown while a wrong one is what `only` filters on.
     pub min_confidence: f64,
     /// Detection needs a reasonable amount of text; a five-word headline is not
     /// enough to tell Danish from Norwegian.
@@ -35,7 +51,7 @@ pub struct LanguageOptions {
 impl Default for LanguageOptions {
     fn default() -> Self {
         Self {
-            min_confidence: 0.5,
+            min_confidence: 0.9,
             min_chars: 40,
             only: Vec::new(),
         }
@@ -133,6 +149,29 @@ pub fn to_iso_639_3(code: &str) -> String {
     }
 }
 
+/// The two-letter spelling of a language code, where one exists.
+///
+/// **What gets stored.** Every other language in the system is BCP-47 — a
+/// feed's own `<language>`, an HTTP `Content-Language`, `domain.lang`, and what
+/// anybody types — while `whatlang` speaks only ISO 639-3. Writing the
+/// detector's spelling straight through meant a corpus where most objects said
+/// `en` and the detected ones said `eng`, which is one property with two
+/// alphabets: a grouping is wrong, a filter written by hand misses half, and
+/// nothing reports it.
+///
+/// Filtering was never affected — the allow-list normalises both sides
+/// before comparing — which is exactly why this would have gone unnoticed.
+///
+/// A code with no two-letter form is left as it is. Some languages genuinely
+/// have none, and mangling one is worse than a longer string.
+pub fn to_iso_639_1(code: &str) -> String {
+    let code = code.trim().to_ascii_lowercase();
+    match ISO_639_1_TO_3.iter().find(|(_, three)| *three == code) {
+        Some((two, _)) => (*two).to_string(),
+        None => code,
+    }
+}
+
 pub struct Language {
     options: LanguageOptions,
     /// `options.only`, reduced to ISO 639-3 once at build time rather than per
@@ -168,7 +207,9 @@ impl Language {
         if info.confidence() < self.options.min_confidence {
             return None;
         }
-        Some(info.lang().code().to_string())
+        // Stored as BCP-47, like every other language in the system. See
+        // `to_iso_639_1`.
+        Some(to_iso_639_1(info.lang().code()))
     }
 }
 

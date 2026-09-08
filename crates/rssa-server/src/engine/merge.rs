@@ -230,7 +230,33 @@ pub async fn run(
             .iter()
             .map(|(_, items)| items.len() as u64)
             .sum();
-        let items = merge(contributions, &source, &domain);
+        let mut items = merge(contributions, &source, &domain);
+
+        // The site's own language, when it has one, before the pipeline runs.
+        //
+        // `whatlang` detects 69 languages and there are rather more than 69.
+        // Icelandic is not among them, so an Icelandic article is not
+        // *sometimes* misdetected — it is GUARANTEED to be labelled as one of
+        // the 69, with a confidence score that measures only which wrong answer
+        // fits best. A real crawl of `visir.is` filed 48 articles as Welsh and
+        // 19 as Tagalog, every one of them Icelandic, and nothing anywhere
+        // reported a problem. For a *global* news service that is systematic
+        // rather than unlucky.
+        //
+        // So the order of authority is: what the feed itself declared, then
+        // what the site is known to publish in, then detection. Each is more
+        // specific evidence than the next, and detection is the fallback for a
+        // site nobody has told us about — which is what it is genuinely good
+        // at. The `language` stage skips an object that already has a `lang`,
+        // so setting it here is all this takes.
+        //
+        // Read per batch rather than cached: a lane holding its own copy of
+        // derived state is a shape this codebase has retired once already, and
+        // one point read against a domain the ingest path just wrote is
+        // nothing beside the fetch it followed.
+        if !items.is_empty() {
+            apply_site_language(&store, &domain, &mut items).await;
+        }
         let merged_count = found.saturating_sub(items.len() as u64);
 
         // Nothing to process: report the run and move on without troubling the
@@ -474,6 +500,34 @@ async fn register_discovered(
             Err(rssa_core::Error::Invalid(_)) => {}
             Err(e) => tracing::warn!(%url, "could not register a discovered URI: {e}"),
         }
+    }
+}
+
+/// Stamp the site's declared language on anything that does not have one.
+///
+/// Failures are logged and dropped. A domain that could not be read means the
+/// `language` stage detects as it did before, which is the previous behaviour
+/// rather than a new one — the wrong thing to fail a whole batch over.
+async fn apply_site_language(store: &rssa_store::Store, domain: &DomainId, objects: &mut [Object]) {
+    let lang = match store.domains().get(domain).await {
+        Ok(Some(domain)) => domain.lang,
+        Ok(None) => None,
+        Err(e) => {
+            tracing::debug!(%domain, "could not read the site's language: {e}");
+            None
+        }
+    };
+    let Some(lang) = lang.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()) else {
+        return;
+    };
+
+    for object in objects {
+        // A feed that declared its own language keeps it. That is the most
+        // specific evidence there is: the publisher said so, about this feed.
+        if object.text("lang").is_some() {
+            continue;
+        }
+        object.set_text("lang", lang.clone());
     }
 }
 

@@ -111,10 +111,26 @@ guessed one:
 
 ```toml
 [pipeline.options.language]
-min_confidence = 0.5
+min_confidence = 0.9
 min_chars      = 40
 only           = ["en", "de"]   # empty keeps everything
 ```
+
+**0.9 is the detector's own bar**, not a taste: `whatlang::Info::is_reliable()`
+is exactly `confidence > 0.9`, so anything below it is an answer the library
+does not stand behind.
+
+It matters because the detector knows **69 languages** and the world has rather
+more. Icelandic is not among them, so Icelandic text does not detect *badly* —
+it detects as one of the 69, every time, and the confidence measures which wrong
+answer fits best. A real crawl of an Icelandic newspaper filed 48 articles as
+Welsh and 19 as Tagalog, one of them scoring 0.751: past the old 0.5 default and
+nowhere near reliable.
+
+The higher bar costs recall — 14% of labels on that crawl — and that is the
+right trade. A missing language is visibly unknown; a wrong one is what `only`
+filters on, so it silently excludes exactly the articles it was set up to
+include.
 
 `only` accepts **either** ISO 639-1 (`"en"`) or the ISO 639-3 codes detection
 actually reports (`"eng"`); they are normalised before being compared, so
@@ -123,6 +139,24 @@ whichever you reach for is the one that works.
 An object whose language could not be determined is **kept**, not dropped.
 Filtering it out would silently discard exactly the short headlines that are
 most likely to be in the language being asked for.
+
+### A site's own language outranks detection
+
+Detection is the *last* resort, not the first. The order of authority is:
+
+1. **What the feed declared** — the publisher saying so, about this feed.
+2. **What the site is known to publish in** — `domain.lang`, from a seed
+   directory or an operator.
+3. **Detection.**
+
+Each is more specific evidence than the next. The first two are applied in the
+[merge lane](engine.md), which can read the store; the `language` stage skips
+anything that already carries a `lang`, which is what makes the layering work
+with no coordination between them.
+
+This is what actually fixes the Icelandic case rather than only reducing it: a
+site whose language is outside the detector's set can never be detected
+correctly at any threshold, and it does not have to be — the site already said.
 
 ## `fields`: extraction rules, per URI
 
