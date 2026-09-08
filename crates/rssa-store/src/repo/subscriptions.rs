@@ -16,6 +16,7 @@ pub struct SubscriptionRow {
     pub secret: String,
     pub state: String,
     pub lease_expires_at: Option<Datetime>,
+    pub requested_at: Option<Datetime>,
     pub last_delivery_at: Option<Datetime>,
     pub deliveries: i64,
     pub last_error: Option<String>,
@@ -35,6 +36,7 @@ impl From<SubscriptionRow> for Subscription {
             // the least harm — it means "do not rely on push for this feed".
             state: SubscriptionState::parse(&r.state).unwrap_or(SubscriptionState::Failed),
             lease_expires_at: from_opt_dt(r.lease_expires_at),
+            requested_at: from_opt_dt(r.requested_at),
             last_delivery_at: from_opt_dt(r.last_delivery_at),
             deliveries: r.deliveries.max(0) as u64,
             last_error: r.last_error,
@@ -92,6 +94,88 @@ impl Subscriptions<'_> {
         Ok(row.map(Subscription::from))
     }
 
+    /// Note a hub a fetch discovered, without asking it anything.
+    ///
+    /// Idempotent by URI: a feed polled hourly declares the same hub every time,
+    /// and this is called on each fetch. An existing subscription in any state
+    /// is left exactly as it is — including `failed`, which must not be retried
+    /// on a timer just because the feed still advertises the hub it refused us
+    /// from.
+    ///
+    /// The exception is a hub or topic that CHANGED. That is a different
+    /// subscription: the old one will stop delivering and the new one has to be
+    /// asked for, so the row is reset to `discovered` and the sweep picks it up.
+    ///
+    /// Returns whether there is now something for the sweep to send.
+    pub async fn discovered(
+        &self,
+        id: &SubscriptionId,
+        uri: &UriId,
+        hub: &str,
+        topic: &str,
+        secret: &str,
+    ) -> Result<bool> {
+        if let Some(existing) = self.by_uri(uri).await? {
+            if existing.hub == hub && existing.topic == topic {
+                return Ok(existing.state == SubscriptionState::Discovered);
+            }
+            // The publisher moved. Start again rather than renewing a lease
+            // against an address that no longer serves this feed.
+            self.store
+                .db()
+                .query(
+                    "UPDATE type::record($tb, $id) SET
+                       hub = $hub, topic = $topic, state = 'discovered',
+                       lease_expires_at = NONE, requested_at = NONE, last_error = NONE",
+                )
+                .bind(("tb", table::SUBSCRIPTION))
+                .bind(("id", existing.id.0.clone()))
+                .bind(("hub", hub.to_string()))
+                .bind(("topic", topic.to_string()))
+                .await
+                .map_err(|e| db_err("recording a moved hub", e))?
+                .check()
+                .map_err(|e| db_err("recording a moved hub", e))?;
+            return Ok(true);
+        }
+
+        self.create(id, uri, hub, topic, secret).await?;
+        Ok(true)
+    }
+
+    /// Every subscription in a state, for the sweep.
+    pub async fn in_state(&self, state: SubscriptionState) -> Result<Vec<Subscription>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM subscription WHERE state = $state")
+            .bind(("state", state.as_str().to_string()))
+            .await
+            .map_err(|e| db_err("listing subscriptions", e))?;
+        let rows: Vec<SubscriptionRow> = res
+            .take(0)
+            .map_err(|e| db_err("listing subscriptions", e))?;
+        Ok(rows.into_iter().map(Subscription::from).collect())
+    }
+
+    /// Note that a subscribe request has been sent and the hub has not answered.
+    pub async fn requested(&self, id: &SubscriptionId) -> Result<()> {
+        self.store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) SET
+                   state = 'pending', requested_at = $now, last_error = NONE",
+            )
+            .bind(("tb", table::SUBSCRIPTION))
+            .bind(("id", id.0.clone()))
+            .bind(("now", Datetime::from(chrono::Utc::now())))
+            .await
+            .map_err(|e| db_err("recording a subscribe request", e))?
+            .check()
+            .map_err(|e| db_err("recording a subscribe request", e))?;
+        Ok(())
+    }
+
     /// Record a subscription we are about to send, with the id the callback URL
     /// will carry.
     ///
@@ -113,7 +197,7 @@ impl Subscriptions<'_> {
             .query(
                 "CREATE type::record($tb, $id) SET
                    uri = type::record($utb, $uid), hub = $hub, topic = $topic,
-                   secret = $secret, state = 'pending', deliveries = 0,
+                   secret = $secret, state = 'discovered', deliveries = 0,
                    created_at = $now",
             )
             .bind(("tb", table::SUBSCRIPTION))

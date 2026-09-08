@@ -181,6 +181,9 @@ impl Downloader for JsonApiDownloader {
             },
             not_modified: false,
             title: None,
+            // A JSON endpoint is somebody's private API, not a syndicated feed.
+            // There is no hub convention for it and nothing to discover.
+            push: None,
         })
     }
 }

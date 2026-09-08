@@ -69,6 +69,11 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "objects_not_items",
         sql: include_str!("../../../migrations/0010_objects_not_items.surql"),
     },
+    Migration {
+        version: 11,
+        name: "websub_discovered",
+        sql: include_str!("../../../migrations/0011_websub_discovered.surql"),
+    },
 ];
 
 #[derive(Debug, SurrealValue)]

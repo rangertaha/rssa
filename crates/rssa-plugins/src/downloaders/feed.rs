@@ -126,12 +126,24 @@ impl Downloader for FeedDownloader {
             items.push(entry_to_raw_item(entry, &response.final_url));
         }
 
+        // Discovery, not subscription: this reports what the feed declares and
+        // the websub task decides what to do about it. Reading it here is not an
+        // optimisation — the document and the `Link:` headers exist in this
+        // function and nowhere else, and re-fetching a feed to look for a hub
+        // would double the request volume the feature exists to reduce.
+        let push = crate::websub::discover(&response.text(), &response.links, &response.final_url)
+            .map(|e| rssa_core::model::PushEndpoints {
+                hub: e.hub.to_string(),
+                topic: e.topic.to_string(),
+            });
+
         Ok(Fetched {
             items,
             discovered: Vec::new(),
             cache,
             not_modified: false,
             title: feed.title.map(|t| t.content),
+            push,
         })
     }
 

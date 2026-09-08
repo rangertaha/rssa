@@ -137,3 +137,117 @@ pub fn discover(document: &str, link_headers: &[String], base: &Url) -> Option<E
     let topic = header_topic.or(doc_topic)?;
     Some(Endpoints { hub, topic })
 }
+
+// ------------------------------------------------------------------ sending
+//
+// Subscribing is a form POST to somebody else's hub. It gets its own client
+// rather than the shared `HttpClientRef` for two reasons, and both are worth
+// stating because "use the shared stack" is otherwise the right instinct:
+//
+// The shared client is `get`-only by design — it exists to enforce a crawler's
+// obligations (robots.txt on every hop, no redirect following, a body cap,
+// conditional headers), and none of those describe a POST to an API endpoint. A
+// hub is not a page being crawled; `robots.txt` says nothing about it and
+// asking would be a request per subscribe for an answer that cannot apply.
+//
+// The webhook exporter set the precedent for exactly this shape, including
+// `redirect::Policy::none()`: a hub that answers a 3xx has moved, and following
+// it would send our callback URL and shared secret to a host the feed never
+// named.
+
+use rssa_core::{Error, Result};
+use std::time::Duration;
+
+const NAME: &str = "websub";
+
+/// What to ask a hub for.
+pub struct Subscribe<'a> {
+    pub hub: &'a str,
+    /// The feed's canonical URL — the hub matches on this.
+    pub topic: &'a str,
+    /// Where the hub should call back. Must be reachable from the internet.
+    pub callback: &'a str,
+    /// Shared secret for the delivery HMAC. Never logged.
+    pub secret: &'a str,
+    /// How many seconds of lease to ask for. A hub may grant less.
+    pub lease_seconds: u64,
+}
+
+/// Ask a hub to start, or renew, a subscription.
+///
+/// **Renewal is the same request.** WebSub has no distinct renew verb: sending
+/// `subscribe` again for a topic already subscribed extends the lease, and the
+/// hub re-verifies through the callback exactly as it did the first time. So
+/// there is one function, and the sweep's renewal path is a second call to it.
+///
+/// A 2xx means the hub **accepted the request**, not that the subscription is
+/// live. Verification arrives separately, at the callback, possibly seconds
+/// later — which is the whole reason `pending` is a state rather than a moment.
+pub async fn subscribe(request: Subscribe<'_>) -> Result<()> {
+    send("subscribe", request).await
+}
+
+/// Ask a hub to stop delivering.
+///
+/// Called when a feed stops advertising a hub, or is deleted. Best-effort: a
+/// hub that refuses leaves deliveries arriving for a subscription rssa no longer
+/// wants, and those are already discarded at the callback.
+pub async fn unsubscribe(request: Subscribe<'_>) -> Result<()> {
+    send("unsubscribe", request).await
+}
+
+async fn send(mode: &str, request: Subscribe<'_>) -> Result<()> {
+    let client = reqwest::Client::builder()
+        .user_agent(rssa_core::config::HttpConfig::default().user_agent)
+        .timeout(Duration::from_secs(20))
+        // A hub that answers a 3xx has moved. Following it would hand the
+        // callback URL and the shared secret to a host the feed never named.
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("building the client: {e}")))?;
+
+    // Encoded through `url`, which is already a dependency, rather than pulling
+    // in reqwest's form feature for five fields.
+    let body = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("hub.mode", mode)
+        .append_pair("hub.topic", request.topic)
+        .append_pair("hub.callback", request.callback)
+        .append_pair("hub.secret", request.secret)
+        .append_pair("hub.lease_seconds", &request.lease_seconds.to_string())
+        .finish();
+
+    let response = client
+        .post(request.hub)
+        .header(
+            reqwest::header::CONTENT_TYPE,
+            "application/x-www-form-urlencoded",
+        )
+        .body(body)
+        .send()
+        .await
+        // Transient: a hub that is down comes back, and a subscription that
+        // failed to send is retried by the next sweep rather than abandoned.
+        .map_err(|e| Error::transient(NAME, anyhow::anyhow!("{mode} to {}: {e}", request.hub)))?;
+
+    let status = response.status();
+    if status.is_success() {
+        return Ok(());
+    }
+
+    // The body carries the hub's own explanation, and it is the only thing that
+    // tells "this topic has no hub here" from "you are rate limited". Truncated,
+    // because it lands in `subscription.last_error` and is shown in a table.
+    let body = response.text().await.unwrap_or_default();
+    let detail: String = body.trim().chars().take(200).collect();
+
+    if status.is_server_error() || status.as_u16() == 429 {
+        return Err(Error::transient(
+            NAME,
+            anyhow::anyhow!("{mode} to {}: {status} {detail}", request.hub),
+        ));
+    }
+    Err(Error::plugin(
+        NAME,
+        anyhow::anyhow!("{mode} to {}: {status} {detail}", request.hub),
+    ))
+}

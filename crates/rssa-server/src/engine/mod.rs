@@ -16,6 +16,7 @@ pub mod merge;
 pub mod pipeline;
 pub mod retention;
 pub mod scheduler;
+pub mod websub;
 
 use rssa_core::bus::{self, Channels, EventBus, Metrics, SchedulerCmd};
 use rssa_core::config::Config;
@@ -165,6 +166,7 @@ impl Engine {
             channels.events.clone(),
             store.clone(),
             merge::discovery_downloader_enabled(&config),
+            config.websub.is_usable(),
         ));
 
         tasks.spawn(pipeline::run(
@@ -211,6 +213,12 @@ impl Engine {
             jobs_capacity: config.engine.fetch_jobs,
             jobs: channels.jobs.clone(),
         };
+
+        tasks.spawn(websub::run(
+            store.clone(),
+            config.websub.clone(),
+            cancel.clone(),
+        ));
 
         tasks.spawn(retention::run(
             store.clone(),

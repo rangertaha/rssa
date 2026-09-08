@@ -53,7 +53,7 @@
 //! from `config.toml` as `[exporters.echo] enabled = true`.
 
 use crate::error::{Error, Result};
-use crate::model::{Object, RawItem, Uri, UriId};
+use crate::model::{Object, PushEndpoints, RawItem, Uri, UriId};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -201,6 +201,14 @@ pub struct HttpResponse {
     pub etag: Option<String>,
     pub last_modified: Option<String>,
     pub content_type: Option<String>,
+    /// Every `Link:` header, verbatim, one per entry.
+    ///
+    /// Carried because a `Link:` header **outranks** the same relation declared
+    /// in the document: a publisher moving hubs updates the header long before a
+    /// cached document catches up, and WebSub discovery reads both. Kept raw
+    /// rather than parsed here, so `rssa-core` does not grow a link-header
+    /// parser for one consumer.
+    pub links: Vec<String>,
     /// The URL actually fetched, after redirects.
     ///
     /// For a **3xx** response this is where the redirect points, already
@@ -337,6 +345,14 @@ pub struct Fetched {
     pub not_modified: bool,
     /// A better title for the source, when the feed supplies one.
     pub title: Option<String>,
+    /// The WebSub hub this feed declares, if it declares one.
+    ///
+    /// Reported rather than acted on. A downloader has the document and the
+    /// response headers, so it is the only thing that can see this — but the
+    /// download lane runs on the path between a schedule firing and an article
+    /// being stored, and a subscribe request to a third party's hub does not
+    /// belong there. It is written down and the websub task acts on it later.
+    pub push: Option<PushEndpoints>,
 }
 
 impl Fetched {

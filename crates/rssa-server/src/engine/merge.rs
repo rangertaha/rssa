@@ -73,6 +73,10 @@ pub async fn run(
     // Whether discovery may track what it finds — see
     // `discovery_downloader_enabled`.
     discovery_enabled: bool,
+    // Whether push is usable. When it is not, a declared hub is not written
+    // down at all: a `subscription` row nothing will ever act on is a record
+    // that reads as "we are subscribed to this" and means nothing.
+    websub_enabled: bool,
 ) {
     let mut pending: HashMap<Uuid, Pending> = HashMap::new();
 
@@ -148,6 +152,17 @@ pub async fn run(
                         tracing::debug!(source = %result.uri, "could not store validators: {e}");
                     }
                 }
+                // A hub the feed declares is written down and nothing more.
+                // Subscribing means a POST to a third party, and this lane sits
+                // between a schedule firing and an article being stored — the
+                // one place in the system that must not wait on somebody else's
+                // server. The websub task picks the row up on its own cadence.
+                if let Some(push) = &fetched.push {
+                    if websub_enabled {
+                        record_hub(&store, &result.uri, push).await;
+                    }
+                }
+
                 // URIs the downloader found beneath this one become child
                 // sources, which is what grows the DOMAIN -> URI -> URI chain
                 // and makes `rssa feed scan` do anything.
@@ -356,6 +371,41 @@ const MAX_DISCOVERED_PER_RUN: usize = 50;
 /// so walked past the check the API applies, creating sources that could never
 /// be fetched — and, before the fault was corrected, marked them failing for it
 /// before anyone had asked them for anything.
+/// Note a discovered hub against its URI.
+///
+/// Failures are logged and dropped. A hub that could not be written down means
+/// this feed keeps being polled, which is exactly what it was doing before — the
+/// wrong thing to fail a fetch over.
+async fn record_hub(
+    store: &rssa_store::Store,
+    uri: &rssa_core::model::UriId,
+    push: &rssa_core::model::PushEndpoints,
+) {
+    // The callback id travels in a URL that anonymous third parties hold, so it
+    // is 128 bits of randomness rather than anything derived from the feed. The
+    // secret is separate and never leaves the database.
+    let id = rssa_core::model::SubscriptionId::new(
+        uuid::Uuid::new_v4().simple().to_string() + &uuid::Uuid::new_v4().simple().to_string(),
+    );
+    let secret =
+        uuid::Uuid::new_v4().simple().to_string() + &uuid::Uuid::new_v4().simple().to_string();
+
+    match store
+        .subscriptions()
+        .discovered(&id, uri, &push.hub, &push.topic, &secret)
+        .await
+    {
+        Ok(true) => tracing::info!(
+            source = %uri,
+            hub = %push.hub,
+            topic = %push.topic,
+            "a hub was discovered; a subscribe will be sent"
+        ),
+        Ok(false) => {}
+        Err(e) => tracing::debug!(source = %uri, "could not record the hub: {e}"),
+    }
+}
+
 pub fn discovery_downloader_enabled(config: &rssa_core::config::Config) -> bool {
     config.downloader_enabled(crate::DISCOVERED_DOWNLOADER)
 }

@@ -100,6 +100,8 @@ pub struct UriRow {
     pub object_count: i64,
     pub created_at: Datetime,
     pub updated_at: Datetime,
+    /// Projected from `subscription`, not a column — see `SELECT_URI`.
+    pub push_active: bool,
 }
 
 impl TryFrom<UriRow> for Uri {
@@ -108,6 +110,7 @@ impl TryFrom<UriRow> for Uri {
     fn try_from(r: UriRow) -> Result<Self> {
         let url = parse_url(&r.url, "source")?;
         Ok(Uri {
+            push_active: r.push_active,
             id: UriId::new(key_of(&r.id)),
             domain: DomainId::new(key_of(&r.domain)),
             parent: r.parent.as_ref().map(|p| UriId::new(key_of(p))),

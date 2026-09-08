@@ -53,6 +53,36 @@ impl UriUpdate {
     }
 }
 
+/// The projection every URI read uses.
+///
+/// `push_active` is **derived on every read**, not stored on the row. A feed
+/// with a live WebSub subscription is not polled, so this decides whether the
+/// scheduler fetches it at all — and a cached copy of that answer is the
+/// "derived state, silently stale" shape this codebase has retired once
+/// already. If it were a column, a subscription that lapsed while the daemon
+/// was stopped would leave a feed permanently unpolled and permanently green.
+///
+/// It is index-backed: `subscription_uri` is unique on `uri`, so this is a point
+/// lookup per row rather than a scan.
+///
+/// Asked for by name because `SELECT *` alone comes back without it and `UriRow`
+/// fails to decode — which is what stops a new read quietly reporting every feed
+/// as unsubscribed.
+const SELECT_URI: &str = "SELECT *, \
+     array::len((SELECT VALUE id FROM subscription \
+                 WHERE uri = $parent.id AND state = 'active')) > 0 AS push_active";
+
+/// The same projection on a `CREATE` or `UPDATE`'s `RETURN`.
+///
+/// Separate from [`SELECT_URI`] only because the subquery reaches the row being
+/// written through `id` rather than `$parent.id`. A write that returns a `Uri`
+/// has to carry it: the value ends up in a PATCH response, and reporting a
+/// subscribed feed as unsubscribed there would be the API contradicting the
+/// list it was read from.
+const RETURN_URI: &str = "RETURN *, \
+     array::len((SELECT VALUE id FROM subscription \
+                 WHERE uri = $this.id AND state = 'active')) > 0 AS push_active";
+
 pub struct Uris<'a> {
     store: &'a Store,
 }
@@ -65,7 +95,7 @@ impl<'a> Uris<'a> {
     /// Every URI, including disabled ones. The scheduler loads this at
     /// startup and filters itself.
     pub async fn list(&self) -> Result<Vec<Uri>> {
-        self.query_uris("SELECT * FROM uri ORDER BY url", vec![])
+        self.query_uris(&format!("{SELECT_URI} FROM uri ORDER BY url"), vec![])
             .await
     }
 
@@ -73,7 +103,9 @@ impl<'a> Uris<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM uri WHERE domain = type::record($tb, $id) ORDER BY url")
+            .query(format!(
+                "{SELECT_URI} FROM uri WHERE domain = type::record($tb, $id) ORDER BY url"
+            ))
             .bind(("tb", table::DOMAIN))
             .bind(("id", domain.0.clone()))
             .await
@@ -87,7 +119,9 @@ impl<'a> Uris<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM uri WHERE parent = type::record($tb, $id) ORDER BY url")
+            .query(format!(
+                "{SELECT_URI} FROM uri WHERE parent = type::record($tb, $id) ORDER BY url"
+            ))
             .bind(("tb", table::URI))
             .bind(("id", parent.0.clone()))
             .await
@@ -100,7 +134,7 @@ impl<'a> Uris<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM type::record($tb, $id)")
+            .query(format!("{SELECT_URI} FROM type::record($tb, $id)"))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .await
@@ -114,7 +148,7 @@ impl<'a> Uris<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM uri WHERE url = $url LIMIT 1")
+            .query(format!("{SELECT_URI} FROM uri WHERE url = $url LIMIT 1"))
             .bind(("url", url.to_string()))
             .await
             .map_err(|e| db_err("fetching a URI by url", e))?;
@@ -171,7 +205,7 @@ impl<'a> Uris<'a> {
         let mut q = self
             .store
             .db()
-            .query(
+            .query(format!(
                 "CREATE uri SET
                      domain = type::record($dtb, $did),
                      parent = IF $pid = NONE THEN NONE ELSE type::record($stb, $pid) END,
@@ -182,8 +216,9 @@ impl<'a> Uris<'a> {
                      etag = NONE, last_modified = NONE,
                      last_run = NONE, next_run = NONE, last_error = NONE,
                      failure_count = 0, backoff_until = NONE, object_count = 0,
-                     created_at = $now, updated_at = $now",
-            )
+                     created_at = $now, updated_at = $now
+                     {RETURN_URI}"
+            ))
             .bind(("dtb", table::DOMAIN))
             .bind(("did", domain.id.0.clone()))
             // A feed inherits its domain's switch. `enabled = true` was
@@ -251,7 +286,7 @@ impl<'a> Uris<'a> {
         let mut res = self
             .store
             .db()
-            .query(
+            .query(format!(
                 "UPDATE type::record($tb, $id) SET
                      schedules   = IF $schedules   = NONE THEN schedules   ELSE $schedules   END,
                      downloaders = IF $downloaders = NONE THEN downloaders ELSE $downloaders END,
@@ -261,8 +296,9 @@ impl<'a> Uris<'a> {
                                    ELSE $title END,
                      config      = IF $config      = NONE THEN config      ELSE $config      END,
                      parent      = IF $set_parent THEN $parent ELSE parent END,
-                     updated_at  = $now",
-            )
+                     updated_at  = $now
+                     {RETURN_URI}"
+            ))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .bind(("schedules", update.schedules))
@@ -420,7 +456,9 @@ impl<'a> Uris<'a> {
         let mut res = self
             .store
             .db()
-            .query("UPDATE type::record($tb, $id) MERGE { extract_rules: $rules }")
+            .query(format!(
+                "UPDATE type::record($tb, $id) MERGE {{ extract_rules: $rules }} {RETURN_URI}"
+            ))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .bind(("rules", value))
@@ -455,15 +493,15 @@ impl<'a> Uris<'a> {
         let mut res = self
             .store
             .db()
-            .query(
-                "UPDATE type::record($tb, $id) MERGE {
+            .query(format!(
+                "UPDATE type::record($tb, $id) MERGE {{
                      status: $status,
                      failure_count: failure_count + 1,
                      last_error: $error,
                      last_run: $now,
                      updated_at: $now
-                 }",
-            )
+                 }} {RETURN_URI}"
+            ))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .bind(("status", status_str(UriStatus::Error)))

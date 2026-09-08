@@ -32,6 +32,7 @@ and every enabled exporter receives the result.
 | [Scheduler](scheduler.md) | Several schedules per feed, jitter, backoff |
 | [Data model](data-model.md) | Tables, indexes, and what they guarantee |
 | [Configuration](config.md) | `config.toml`, and where it is found |
+| [WebSub](websub.md) | Push instead of polling: discovery, the state machine, renewal |
 | [Import and export](portable.md) | The portable format, natural keys, and what a selection drags in |
 | [HTTP API](api.md) | Endpoints and the live event stream |
 | [TUI](tui.md) | Screen layout and key bindings |

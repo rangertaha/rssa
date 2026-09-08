@@ -178,12 +178,22 @@ impl Downloader for HtmlDownloader {
         let (items, discovered) = self.scrape(&response.text(), &response.final_url);
         let title = page_title(&response.text());
 
+        // An HTML page can carry `<link rel="hub">` in its head, and some
+        // publishers put it there rather than in the feed. Costs one parse of a
+        // document already in memory.
+        let push = crate::websub::discover(&response.text(), &response.links, &response.final_url)
+            .map(|e| rssa_core::model::PushEndpoints {
+                hub: e.hub.to_string(),
+                topic: e.topic.to_string(),
+            });
+
         Ok(Fetched {
             items,
             discovered,
             cache,
             not_modified: false,
             title,
+            push,
         })
     }
 

@@ -135,6 +135,17 @@ impl HttpClient for ReqwestClient {
         let etag = header(reqwest::header::ETAG);
         let last_modified = header(reqwest::header::LAST_MODIFIED);
         let content_type = header(reqwest::header::CONTENT_TYPE);
+        // `get_all`, not `get`: a server may send several `Link:` headers, and
+        // taking only the first would drop `rel="self"` whenever it followed
+        // `rel="hub"` in a separate header — which produces a subscription the
+        // hub verifies and never delivers to.
+        let links: Vec<String> = response
+            .headers()
+            .get_all(reqwest::header::LINK)
+            .iter()
+            .filter_map(|v| v.to_str().ok())
+            .map(str::to_owned)
+            .collect();
         let final_url = response.url().clone();
 
         if status.as_u16() == 304 {
@@ -144,6 +155,7 @@ impl HttpClient for ReqwestClient {
                 etag,
                 last_modified,
                 content_type,
+                links,
                 final_url,
             });
         }
@@ -163,6 +175,7 @@ impl HttpClient for ReqwestClient {
                     etag,
                     last_modified,
                     content_type,
+                    links,
                     final_url: target,
                 }),
                 None => Err(Error::plugin(
@@ -207,6 +220,7 @@ impl HttpClient for ReqwestClient {
             etag,
             last_modified,
             content_type,
+            links,
             final_url,
         })
     }
@@ -474,6 +488,34 @@ impl FakeHttpClient {
                 etag: None,
                 last_modified: None,
                 content_type: Some(content_type.to_string()),
+                links: Vec::new(),
+                final_url: parsed,
+            },
+        );
+        self
+    }
+
+    /// Answer `url` with `Link:` headers as well as a body.
+    ///
+    /// WebSub discovery reads headers *and* the document, and the headers win.
+    /// Without this the fake could only exercise the losing half.
+    pub fn with_links(
+        mut self,
+        url: &str,
+        body: impl Into<Vec<u8>>,
+        content_type: &str,
+        links: &[&str],
+    ) -> Self {
+        let parsed = Url::parse(url).expect("valid test URL");
+        self.responses.insert(
+            url.to_string(),
+            HttpResponse {
+                status: 200,
+                body: body.into(),
+                etag: None,
+                last_modified: None,
+                content_type: Some(content_type.to_string()),
+                links: links.iter().map(|l| (*l).to_string()).collect(),
                 final_url: parsed,
             },
         );
@@ -495,6 +537,7 @@ impl FakeHttpClient {
                 etag: None,
                 last_modified: None,
                 content_type: None,
+                links: Vec::new(),
                 final_url: target,
             },
         );
@@ -524,6 +567,7 @@ impl FakeHttpClient {
                 etag: Some(etag.to_string()),
                 last_modified: None,
                 content_type: Some(content_type.to_string()),
+                links: Vec::new(),
                 final_url: parsed,
             },
         );

@@ -154,6 +154,7 @@ Diagram-first, in [`docs/`](docs/README.md):
 | [Scheduler](docs/scheduler.md) | Several schedules per feed, jitter, backoff |
 | [Data model](docs/data-model.md) | Tables, indexes, and what they guarantee |
 | [Configuration](docs/config.md) | `config.toml`, and where it is found |
+| [WebSub](docs/websub.md) | Push instead of polling, and why only a verified subscription stops one |
 | [Import and export](docs/portable.md) | The portable format, and why everything is keyed by natural identity |
 | [HTTP API](docs/api.md) | Endpoints and the live event stream |
 | [TUI](docs/tui.md) | Screen layout and key bindings |

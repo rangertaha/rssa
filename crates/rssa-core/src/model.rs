@@ -157,6 +157,17 @@ pub struct Uri {
     pub failure_count: u32,
     pub backoff_until: Option<DateTime<Utc>>,
     pub object_count: u64,
+    /// Whether a live WebSub subscription is delivering this feed.
+    ///
+    /// **Derived on every read**, not a column: a cached copy of it is the
+    /// "derived state, silently stale" shape this project has retired once
+    /// already, and the failure it produces here is the worst available — a
+    /// subscription that lapsed while the daemon was stopped would leave the
+    /// feed permanently unpolled and permanently reported healthy.
+    ///
+    /// Read by [`Self::is_runnable`], which is the only reason it exists.
+    #[serde(default)]
+    pub push_active: bool,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -193,8 +204,20 @@ impl Uri {
     }
 
     /// Whether the scheduler should consider this URI right now.
+    ///
+    /// A feed with a **live WebSub subscription is not polled**. That is the
+    /// whole return on push: latency falls from half the poll interval to a
+    /// couple of seconds *and* request volume falls with it, because the poll
+    /// stops. Keeping both would be paying for the feature twice.
+    ///
+    /// Only `Active` counts. A `pending` subscription may never be verified and
+    /// a `failed` one certainly will not deliver, so anything short of live
+    /// falls back to polling — the safe direction, because an unnecessary poll
+    /// costs a conditional GET and a missed one costs silence.
     pub fn is_runnable(&self, now: DateTime<Utc>) -> bool {
-        self.status() != UriStatus::Disabled && self.backoff_until.is_none_or(|until| now >= until)
+        self.status() != UriStatus::Disabled
+            && !self.push_active
+            && self.backoff_until.is_none_or(|until| now >= until)
     }
 }
 
@@ -509,6 +532,22 @@ pub enum MediaKind {
     Other,
 }
 
+/// Where a feed says its hub is, and what it publishes under.
+///
+/// Two URLs that must travel together. `hub` alone is unsubscribable and
+/// `topic` alone is meaningless, and the pair is what a downloader found in one
+/// document — so they are one value rather than two `Option`s that a caller
+/// could get out of step.
+///
+/// **The topic is the feed's own `rel="self"`, never the URL rssa fetched.** A
+/// hub matches on the topic it publishes; subscribing with our address is
+/// accepted, verified, and then delivers nothing, for ever.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PushEndpoints {
+    pub hub: String,
+    pub topic: String,
+}
+
 /// A WebSub subscription: a hub that pushes to us instead of us polling it.
 ///
 /// # Why this exists
@@ -545,6 +584,12 @@ pub struct Subscription {
     /// When the hub's lease lapses. A lapsed subscription does not fail loudly;
     /// it goes quiet, so this is renewed ahead of time rather than on error.
     pub lease_expires_at: Option<DateTime<Utc>>,
+    /// When the subscribe request was last sent.
+    ///
+    /// A hub that never verifies leaves a row in `pending` for ever; without
+    /// this there is no telling "asked ten seconds ago" from "asked last March",
+    /// so the sweep would either give up immediately or never.
+    pub requested_at: Option<DateTime<Utc>>,
     pub last_delivery_at: Option<DateTime<Utc>>,
     pub deliveries: u64,
     pub last_error: Option<String>,
@@ -555,6 +600,14 @@ pub struct Subscription {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum SubscriptionState {
+    /// A hub is known and nothing has been sent to it yet.
+    ///
+    /// Written by the fetch path, which has the document in hand, and picked up
+    /// by the websub task, which is allowed to make requests to third parties.
+    /// Distinct from [`Self::Pending`] because the two point at different
+    /// culprits: `pending` is a hub that has not answered, `discovered` is rssa
+    /// that has not asked.
+    Discovered,
     /// Subscribe sent; the hub has not verified yet.
     Pending,
     /// Verified. Deliveries expected.
@@ -568,6 +621,7 @@ pub enum SubscriptionState {
 impl SubscriptionState {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::Discovered => "discovered",
             Self::Pending => "pending",
             Self::Active => "active",
             Self::Failed => "failed",
@@ -577,6 +631,7 @@ impl SubscriptionState {
 
     pub fn parse(s: &str) -> Option<Self> {
         Some(match s {
+            "discovered" => Self::Discovered,
             "pending" => Self::Pending,
             "active" => Self::Active,
             "failed" => Self::Failed,
