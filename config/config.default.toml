@@ -219,7 +219,42 @@ interval = "6h"
 
 
 [log]
+# Turn logging off entirely — no file, no stderr, nothing. `level = "off"` is a
+# filter and still installs a subscriber; this is the switch.
+enabled = true
+
+# A bare level, or a per-target filter: "rssa_server=debug,rssa_plugins=info,warn".
 # error | warn | info | debug | trace
+#
+# $RSSA_LOG overrides this, so a one-off `RSSA_LOG=debug rssa server` needs no
+# edit to this file.
 level = "info"
+
 # text | json
 format = "text"
+
+# Also write to a file. Unset means stderr only.
+#
+# Stderr is ALWAYS written when logging is on, because that is where a service
+# manager collects from — systemd hands it to the journal, Docker to
+# `docker logs`. A daemon that logged only to a file of its own choosing would
+# be invisible to both. A file is what a machine running without either wants,
+# and it is additional rather than instead.
+#
+# "default" resolves to the standard location for how rssa is installed:
+#   system-wide   /var/log/rssa/rssa.log
+#   user install  $XDG_STATE_HOME/rssa/rssa.log   (~/.local/state/rssa/rssa.log)
+#
+# Logs live in the XDG *state* directory rather than the data directory, so
+# backing up the database does not sweep up a month of text.
+#
+# Any other value is taken as a path. A bare filename goes in the standard
+# directory; a path with directories in it is used as given.
+# file = "default"
+
+# never | hourly | daily. Only applies when `file` is set.
+#
+# A log that never rotates is the same defect as a database that never prunes:
+# it works for a month and then fills the disk. Use "never" only when something
+# else rotates it — logrotate, or a container with no persistent filesystem.
+rotation = "daily"

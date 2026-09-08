@@ -36,6 +36,9 @@ pub const RESERVED_ENV: &[&str] = &["CONFIG", "SERVER", "TOKEN", "LOG"];
 pub const SYSTEM_CONFIG_DIR: &str = "/etc/rssa";
 /// The system-wide data directory, holding the embedded database.
 pub const SYSTEM_DATA_DIR: &str = "/var/lib/rssa";
+
+/// Where a system-wide install writes logs.
+pub const SYSTEM_LOG_DIR: &str = "/var/log/rssa";
 pub const CONFIG_FILE: &str = "config.toml";
 
 /// The whole of `config.toml`.
@@ -407,17 +410,58 @@ pub fn default_true() -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct LogConfig {
+    /// Turn logging off entirely.
+    ///
+    /// Off means off: no file, no stderr, nothing. Useful when rssa is embedded
+    /// in something with its own subscriber, and honest about the fact that
+    /// `level = "off"` is a filter rather than a switch.
+    pub enabled: bool,
+    /// A tracing filter: a bare level (`info`), or per-target
+    /// (`rssa_server=debug,warn`). `RSSA_LOG` overrides it.
     pub level: String,
     pub format: LogFormat,
+    /// Also write to this file. Unset means stderr only.
+    ///
+    /// Stderr is always written, because that is where a service manager
+    /// collects logs from — systemd hands it to the journal, Docker to
+    /// `docker logs` — and a daemon that logged only to a file it chose would
+    /// be invisible to both. A file is what a machine without either wants, and
+    /// it is additional rather than instead.
+    ///
+    /// `path = "default"` resolves to the standard location for how rssa is
+    /// installed: `/var/log/rssa` system-wide, `$XDG_STATE_HOME/rssa`
+    /// (`~/.local/state/rssa`) for a user install — the XDG directory for state
+    /// that persists but is not configuration and not data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PathBuf>,
+    /// How often to start a new file, when logging to one.
+    ///
+    /// A log that never rotates is the same defect as a database that never
+    /// prunes: it works for a month and then fills the disk.
+    pub rotation: LogRotation,
 }
 
 impl Default for LogConfig {
     fn default() -> Self {
         Self {
+            enabled: true,
             level: "info".into(),
             format: LogFormat::Text,
+            file: None,
+            rotation: LogRotation::Daily,
         }
     }
+}
+
+/// How often a log file is rolled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LogRotation {
+    /// One file, never rolled. Fine when something else rotates it — logrotate,
+    /// or a container that never keeps a filesystem.
+    Never,
+    Hourly,
+    Daily,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -451,6 +495,13 @@ fn default_exporters() -> BTreeMap<String, PluginSection> {
 pub struct Paths {
     pub config_file: PathBuf,
     pub data_dir: PathBuf,
+    /// Where `log.file = "default"` resolves to.
+    ///
+    /// `/var/log/rssa` system-wide, `$XDG_STATE_HOME/rssa` for a user install.
+    /// Logs are *state*, not data: the XDG spec separates them, and putting
+    /// them in the data directory would mean a backup of the database swept up
+    /// a month of text nobody wanted.
+    pub log_dir: PathBuf,
     /// True when `/etc/rssa` was unavailable and the XDG location is in use.
     pub user_scoped: bool,
 }
@@ -660,6 +711,7 @@ fn paths_for(config_file: PathBuf) -> Paths {
     Paths {
         config_file,
         data_dir: default_data_dir(user_scoped),
+        log_dir: default_log_dir(user_scoped),
         user_scoped,
     }
 }
@@ -720,6 +772,7 @@ pub fn resolve_paths(explicit: Option<&Path>) -> Result<Paths> {
         return Ok(Paths {
             config_file: system,
             data_dir: default_data_dir(false),
+            log_dir: default_log_dir(false),
             user_scoped: false,
         });
     }
@@ -729,6 +782,7 @@ pub fn resolve_paths(explicit: Option<&Path>) -> Result<Paths> {
             return Ok(Paths {
                 config_file: candidate,
                 data_dir: default_data_dir(true),
+                log_dir: default_log_dir(true),
                 user_scoped: true,
             });
         }
@@ -749,6 +803,7 @@ fn create_default_config() -> Result<Paths> {
             return Ok(Paths {
                 config_file: path,
                 data_dir: default_data_dir(false),
+                log_dir: default_log_dir(false),
                 user_scoped: false,
             })
         }
@@ -770,6 +825,7 @@ fn create_default_config() -> Result<Paths> {
     Ok(Paths {
         config_file: path,
         data_dir: default_data_dir(true),
+        log_dir: default_log_dir(true),
         user_scoped: true,
     })
 }
@@ -806,6 +862,21 @@ fn user_config_dir() -> Option<PathBuf> {
 
 fn user_data_dir() -> Option<PathBuf> {
     directories::BaseDirs::new().map(|d| d.data_dir().join("rssa"))
+}
+
+/// Where logs go when `log.file = "default"`.
+///
+/// The XDG *state* directory for a user install, not the data directory. The
+/// spec keeps them apart precisely so that backing up your database does not
+/// sweep up a month of log text, and `directories` already knows where it is.
+pub fn default_log_dir(user_scoped: bool) -> PathBuf {
+    if user_scoped {
+        directories::BaseDirs::new()
+            .and_then(|d| d.state_dir().map(|p| p.join("rssa")))
+            .unwrap_or_else(|| PathBuf::from(SYSTEM_LOG_DIR))
+    } else {
+        PathBuf::from(SYSTEM_LOG_DIR)
+    }
 }
 
 /// The data directory matching the chosen config scope.

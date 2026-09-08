@@ -30,6 +30,7 @@ clap.workspace = true
 url.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+tracing-appender.workspace = true
 
 # `unstable-rendered-line-info` is `Paragraph::line_count`, which is how the
 # reader knows how far it can scroll. The alternative is re-implementing

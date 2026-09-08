@@ -11,7 +11,7 @@ use anyhow::{Context, Result};
 use clap::Parser;
 use cli::{Cli, Command, PluginCommand};
 use rssa_client::Client;
-use rssa_core::config::{Config, LogFormat};
+use rssa_core::config::{Config, LogFormat, LogRotation, Paths};
 
 fn main() -> Result<()> {
     restore_sigpipe();
@@ -174,7 +174,9 @@ async fn serve(
         config.validate().context("validating the configuration")?;
     }
 
-    init_logging(&config);
+    // Held for the life of the process: dropping it stops the file being
+    // flushed, and the last thing written is usually the reason for exiting.
+    let _log_guard = init_logging(&config, &paths);
 
     tracing::info!(
         config = %paths.config_file.display(),
@@ -232,16 +234,125 @@ async fn serve(
     Ok(())
 }
 
-fn init_logging(config: &Config) {
-    use tracing_subscriber::{fmt, EnvFilter};
+/// Start logging, and return the guard that keeps the file writer alive.
+///
+/// # Where logs go
+///
+/// **Always stderr**, when logging is on at all. That is where a service
+/// manager collects from — systemd hands it to the journal, Docker to
+/// `docker logs`, a terminal to your screen — and a daemon that logged only to
+/// a file of its own choosing would be invisible to every one of them.
+///
+/// **A file as well**, when `log.file` is set. That is what a machine running
+/// rssa without either wants. `"default"` resolves to the standard location for
+/// how rssa is installed: `/var/log/rssa` system-wide, or the XDG state
+/// directory (`~/.local/state/rssa`) for a user install.
+///
+/// # The guard
+///
+/// The file writer is non-blocking, so a slow disk cannot stall a lane. That
+/// costs a background thread and a buffer, and **the buffer is only flushed
+/// while the returned guard is alive** — dropping it at the end of this
+/// function would lose whatever had not been written yet, including, most of
+/// the time, the message explaining why the process is exiting.
+fn init_logging(
+    config: &Config,
+    paths: &Paths,
+) -> Option<tracing_appender::non_blocking::WorkerGuard> {
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    use tracing_subscriber::{fmt, EnvFilter, Layer};
 
-    let filter = EnvFilter::try_from_env("RSSA_LOG")
-        .or_else(|_| EnvFilter::try_new(&config.log.level))
-        .unwrap_or_else(|_| EnvFilter::new("info"));
+    if !config.log.enabled {
+        // Off means off. `level = "off"` is a filter and still installs a
+        // subscriber; this is the switch.
+        return None;
+    }
 
-    let builder = fmt().with_env_filter(filter);
-    match config.log.format {
-        LogFormat::Json => builder.json().init(),
-        LogFormat::Text => builder.init(),
+    // The environment wins over the file, so a one-off `RSSA_LOG=debug` needs
+    // no edit and no restart of anything but the process.
+    let filter = || {
+        EnvFilter::try_from_env("RSSA_LOG")
+            .or_else(|_| EnvFilter::try_new(&config.log.level))
+            .unwrap_or_else(|_| EnvFilter::new("info"))
+    };
+
+    let json = config.log.format == LogFormat::Json;
+    let stderr = if json {
+        fmt::layer()
+            .json()
+            .with_writer(std::io::stderr)
+            .with_filter(filter())
+            .boxed()
+    } else {
+        fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_filter(filter())
+            .boxed()
+    };
+
+    let Some(configured) = config.log.file.as_ref() else {
+        tracing_subscriber::registry().with(stderr).init();
+        return None;
+    };
+
+    let (dir, name) = log_destination(configured, paths);
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        // Not fatal. A daemon that refuses to start because it could not open a
+        // log file is worse than one that runs and says so on stderr, which is
+        // still being written.
+        tracing_subscriber::registry().with(stderr).init();
+        tracing::error!(dir = %dir.display(), "logging to stderr only: {e}");
+        return None;
+    }
+
+    let appender = match config.log.rotation {
+        LogRotation::Never => tracing_appender::rolling::never(&dir, &name),
+        LogRotation::Hourly => tracing_appender::rolling::hourly(&dir, &name),
+        LogRotation::Daily => tracing_appender::rolling::daily(&dir, &name),
+    };
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+
+    // No ANSI in a file: escape codes in a log someone greps months later are
+    // noise, and `less` renders them as gibberish.
+    let file = if json {
+        fmt::layer()
+            .json()
+            .with_writer(writer)
+            .with_filter(filter())
+            .boxed()
+    } else {
+        fmt::layer()
+            .with_ansi(false)
+            .with_writer(writer)
+            .with_filter(filter())
+            .boxed()
+    };
+
+    tracing_subscriber::registry()
+        .with(stderr)
+        .with(file)
+        .init();
+    tracing::info!(file = %dir.join(&name).display(), "also logging to file");
+    Some(guard)
+}
+
+/// Split `log.file` into the directory and file name the appender wants.
+///
+/// `"default"` is the spelling for "wherever this installation keeps logs",
+/// so a config file can ask for file logging without hard-coding a path that
+/// is wrong on the other kind of install.
+fn log_destination(configured: &std::path::Path, paths: &Paths) -> (std::path::PathBuf, String) {
+    if configured == std::path::Path::new("default") {
+        return (paths.log_dir.clone(), "rssa.log".to_string());
+    }
+    let dir = configured.parent().filter(|p| !p.as_os_str().is_empty());
+    let name = configured
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "rssa.log".to_string());
+    match dir {
+        Some(dir) => (dir.to_path_buf(), name),
+        None => (paths.log_dir.clone(), name),
     }
 }
