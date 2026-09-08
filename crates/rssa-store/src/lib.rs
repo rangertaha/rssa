@@ -94,6 +94,26 @@ impl Store {
         Store::connect("memory", &DatabaseConfig::default()).await
     }
 
+    /// The query plan for a statement, as `EXPLAIN` reports it.
+    ///
+    /// The only reason this is public: several of this crate's queries are
+    /// written the way they are *so that an index can serve them* — every
+    /// conjunct ANDed, no `($p = NONE OR …)` guards — and nothing about a
+    /// correct-looking result says whether that worked. A statement that fell
+    /// back to a full table scan returns exactly the same rows, and only gets
+    /// slower as the table grows. This is how a test can tell.
+    pub async fn explain(&self, statement: &str) -> Result<String> {
+        let mut res = self
+            .db
+            .query(format!("SELECT * FROM ONLY (EXPLAIN {statement})"))
+            .await
+            .map_err(|e| Error::store(format!("explaining a query: {e}")))?;
+        let plans: Vec<String> = res
+            .take(0)
+            .map_err(|e| Error::store(format!("explaining a query: {e}")))?;
+        Ok(plans.join("\n"))
+    }
+
     pub(crate) fn db(&self) -> &Surreal<Any> {
         &self.db
     }

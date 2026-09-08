@@ -134,7 +134,11 @@ the table, bodies and all, sorted the lot in memory and returned fifty, with
 indexes drive the scan, using them only to test each row it had already read.
 
 If you add a filter, add its clause to the `WHERE` the same way, and check that
-the index you expect to serve it exists below.
+the index you expect to serve it exists below. Nothing about a *result* says
+whether it worked — an unindexed query returns exactly the right rows and only
+gets slower — so
+[`queries_use_their_indexes.rs`](../crates/rssa-store/tests/queries_use_their_indexes.rs)
+asserts on the plan `Store::explain` reports.
 
 ## The two indexes that carry the weight
 

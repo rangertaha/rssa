@@ -47,6 +47,7 @@ covers all of it, so audit a guard the way you audit the code it guards.
 | [`schemafull_fields_are_defined.rs`](../crates/rssa-store/tests/schemafull_fields_are_defined.rs) | A row field with no `DEFINE FIELD`, **and** a defined column no repository ever writes. Two shapes of the same silent loss. Applies `REMOVE TABLE`/`REMOVE FIELD` in order, so a dropped table stops being demanded; exempts fields a read *projects* (`->tagged->topic AS topics`), read out of the repository's own SQL so deleting the projection un-exempts the field. |
 | [`rule_priority.rs`](../crates/rssa-plugins/tests/rule_priority.rs) | A rule chain that stops short-circuiting, or a validation regex that stops being honoured. |
 | [`http_cache.rs`](../crates/rssa-plugins/tests/http_cache.rs) | A cache that stores diligently and never serves a hit. Every assertion counts requests reaching the transport, because the returned bytes are identical either way. |
+| [`queries_use_their_indexes.rs`](../crates/rssa-store/tests/queries_use_their_indexes.rs) | A query that stopped using the index it was written for. Asserts on `EXPLAIN`, because an unindexed query returns exactly the right answer and only gets slower as the table grows. |
 
 > **The earlier guard set was deleted with the rest of the suite** during the
 > entity-graph refactor (`da18720`), because it was written against `Item`,
