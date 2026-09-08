@@ -27,7 +27,7 @@ pub struct Pool {
     global: Arc<Semaphore>,
     /// Per-host caps, created on demand.
     per_host: Arc<Mutex<HashMap<String, Arc<Semaphore>>>>,
-    /// Downloader options from the config, layered under each source's own.
+    /// Downloader options from the config, layered under each URI's own.
     downloader_configs: Arc<HashMap<String, PluginConfig>>,
     /// The downloaders the config allows to run. Separate from the options map
     /// because "no options" and "not allowed" were the same thing once, and a
@@ -70,7 +70,7 @@ impl Pool {
     async fn host_semaphore(&self, host: &str) -> Arc<Semaphore> {
         let mut map = self.per_host.lock().await;
 
-        // Bounded, because the keys are not ours: discovery creates sources
+        // Bounded, because the keys are not ours: discovery creates URIs
         // from hosts named in a publisher's markup, and this map only ever
         // grew — one entry per host, for the life of a process meant to run
         // for months. Entries nobody is holding are dropped when it fills; a
@@ -122,7 +122,7 @@ pub async fn run(
 
 /// Run every downloader a source names, concurrently, reporting each separately.
 async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: CancellationToken) {
-    let source = job.source.clone();
+    let source = job.uri.clone();
 
     let names: Vec<String> = if source.downloaders.is_empty() {
         pool.config.default_downloaders.clone()
@@ -137,7 +137,7 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
 
     channels.events.publish(Event::RunStarted {
         run_id: job.run_id,
-        source: source.id.clone(),
+        uri: source.id.clone(),
         url: source.url.to_string(),
         trigger: job.trigger,
         at: chrono::Utc::now(),
@@ -152,7 +152,7 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
     // Merge completes a run by counting reports against `expected`, so a task
     // that ends without sending one leaves that run in the pending map for
     // ever: no `RunFinished`, a `run` row stuck at `status = running` until
-    // retention removes it a month later, and the source's health never
+    // retention removes it a month later, and the URI's health never
     // updated. Two ways to end without reporting were reachable — a panic
     // inside a downloader (the `JoinSet` result was discarded with
     // `.is_some()`, so nothing even logged it), and an early `return` when a
@@ -185,7 +185,7 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
             let _host = host_sem.acquire_owned().await;
             let _global = pool.global.clone().acquire_owned().await;
             if _host.is_err() || _global.is_err() {
-                // Shutting down. Not the source's failure.
+                // Shutting down. Not the URI's failure.
                 return Err(Error::cancelled(&for_task));
             }
 
@@ -230,7 +230,7 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
             .results
             .send(DownloadResult {
                 run_id: job.run_id,
-                source: source.id.clone(),
+                uri: source.id.clone(),
                 domain: source.domain.clone(),
                 downloader: name,
                 expected,
@@ -244,7 +244,7 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
 async fn fetch_one(
     pool: &Pool,
     name: &str,
-    source: &Arc<rssa_core::model::Source>,
+    source: &Arc<rssa_core::model::Uri>,
     run_id: uuid::Uuid,
     cancel: CancellationToken,
 ) -> rssa_core::Result<rssa_core::plugin::Fetched> {
@@ -279,7 +279,7 @@ async fn fetch_one(
         )));
     }
 
-    // Global options for this downloader, with the source's own layered on top.
+    // Global options for this downloader, with the URI's own layered on top.
     let base = pool
         .downloader_configs
         .get(name)
@@ -298,7 +298,7 @@ async fn fetch_one(
         cancel: cancel.clone(),
     };
     let target = Target {
-        source,
+        uri: source,
         url: &source.url,
     };
 

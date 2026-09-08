@@ -3,7 +3,7 @@
 use crate::dto::{run_status_str, table, trigger_str, RunRow};
 use crate::repo::db_err;
 use crate::Store;
-use rssa_core::model::{Run, RunStatus, SourceId, Trigger};
+use rssa_core::model::{Run, RunStatus, Trigger, UriId};
 use rssa_core::Result;
 use surrealdb::types::Datetime;
 use surrealdb::types::RecordId;
@@ -18,16 +18,16 @@ impl<'a> Runs<'a> {
     }
 
     /// Open a run record when a fetch starts.
-    pub async fn start(&self, source: &SourceId, trigger: Trigger) -> Result<String> {
+    pub async fn start(&self, source: &UriId, trigger: Trigger) -> Result<String> {
         let mut res = self
             .store
             .db()
             .query(
-                "CREATE run SET source = type::record($tb, $id), trigger = $trigger,
+                "CREATE run SET uri = type::record($tb, $id), trigger = $trigger,
                  started_at = $now, finished_at = NONE, status = 'running',
                  items_found = 0, items_new = 0, error = NONE",
             )
-            .bind(("tb", table::SOURCE))
+            .bind(("tb", table::URI))
             .bind(("id", source.0.clone()))
             .bind(("trigger", trigger_str(trigger)))
             .bind(("now", Datetime::from(chrono::Utc::now())))
@@ -68,22 +68,22 @@ impl<'a> Runs<'a> {
         Ok(())
     }
 
-    /// Recent runs, newest first. Optionally for one source.
+    /// Recent runs, newest first. Optionally for one URI.
     ///
-    /// The `id` tiebreak makes the order total: several runs of one source can
+    /// The `id` tiebreak makes the order total: several runs of one URI can
     /// start in the same millisecond — a scan fires a fetch per discovered
     /// feed — and without it `LIMIT $limit` returns a different subset of the
     /// tied block on each call, so `rssa feed runs` could omit a run that
     /// exists and show one twice across two calls.
-    pub async fn recent(&self, source: Option<&SourceId>, limit: usize) -> Result<Vec<Run>> {
+    pub async fn recent(&self, source: Option<&UriId>, limit: usize) -> Result<Vec<Run>> {
         // The WHERE is written only when there is one — see `Items::list`.
         // `($src = NONE OR …)` is an OR, and SurrealDB considers indexes only
         // when every conjunct is ANDed, so `rssa feed runs <url>` scanned and
-        // sorted the whole `run` table with `run_source_started` sitting unused.
+        // sorted the whole `run` table with `run_uri_started` sitting unused.
         let sql = match source {
             Some(_) => {
                 "SELECT * FROM run
-                 WHERE source = type::record('source', $src)
+                 WHERE uri = type::record('uri', $src)
                  ORDER BY started_at DESC, id DESC LIMIT $limit"
             }
             None => {

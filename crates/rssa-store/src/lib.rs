@@ -76,8 +76,8 @@ impl Store {
         repo::Domains::new(self)
     }
 
-    pub fn sources(&self) -> repo::Sources<'_> {
-        repo::Sources::new(self)
+    pub fn uris(&self) -> repo::Uris<'_> {
+        repo::Uris::new(self)
     }
 
     pub fn items(&self) -> repo::Items<'_> {

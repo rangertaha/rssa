@@ -18,7 +18,7 @@ sitting beneath it, ran on `rssa feed create … -d jsonapi` without either, and
 the 401 that came back was charged to the publisher on every poll.
 
 Switching one off does not punish the feeds that already use it: the resulting
-failure is `Fault::Ours`, so it is reported on the run and left off the source's
+failure is `Fault::Ours`, so it is reported on the run and left off the URI's
 health and backoff. Scanning and discovery are refused outright when the
 downloader they pin their sources to is off, rather than creating feeds that
 could never be fetched.
@@ -115,7 +115,7 @@ transient hammers a publisher who is never going to answer differently.
 
 Each trait has a matching factory, because one plugin type backs many sources:
 the `html` downloader carries different selectors for every site it scrapes. The
-factory receives that source's options as an opaque `toml::Value` and
+factory receives that URI's options as an opaque `toml::Value` and
 deserializes them itself, which is what keeps plugin options out of `rssa-core`.
 
 ```rust
@@ -125,7 +125,7 @@ pub trait DownloaderFactory: Send + Sync + 'static {
 }
 ```
 
-Global options from `[downloaders.html]` are layered under the per-source ones,
+Global options from `[downloaders.html]` are layered under the per-URI ones,
 so a site that needs a different selector overrides one key rather than
 restating the section.
 

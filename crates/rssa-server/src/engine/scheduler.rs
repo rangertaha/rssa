@@ -1,6 +1,6 @@
 //! The Scheduler lane.
 //!
-//! A source can carry several cron expressions, so the unit of scheduling is a
+//! A URI can carry several cron expressions, so the unit of scheduling is a
 //! **(source, schedule) pair**, not a source: `-s '@hourly' -s '@daily'` is two
 //! entries in one heap, and whichever comes first fires first.
 //!
@@ -12,7 +12,7 @@
 use chrono::{DateTime, Utc};
 use rssa_core::bus::{Channels, Event, FetchJob, SchedulerCmd};
 use rssa_core::config::SchedulerConfig;
-use rssa_core::model::{Source, SourceId, Trigger};
+use rssa_core::model::{Trigger, Uri, UriId};
 use rssa_core::schedule::{jitter_for, Schedule};
 use rssa_core::Result;
 use rssa_store::Store;
@@ -25,7 +25,7 @@ use tokio_util::sync::CancellationToken;
 /// One timer: a source, one of its schedule expressions, and when it next fires.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Entry {
-    /// When this timer fires: the schedule's own time plus the source's jitter.
+    /// When this timer fires: the schedule's own time plus the URI's jitter.
     at: DateTime<Utc>,
     /// The schedule's own time, before jitter — and what the NEXT one is
     /// computed from.
@@ -38,8 +38,8 @@ struct Entry {
     /// fire. Jitter is meant to be a constant offset that spreads sources
     /// apart, not an addition to everyone's interval.
     base: DateTime<Utc>,
-    source: SourceId,
-    /// Index into the source's `schedules`, so a source with two identical
+    uri: UriId,
+    /// Index into the URI's `schedules`, so a source with two identical
     /// expressions still gets two independent timers.
     slot: usize,
 }
@@ -49,7 +49,7 @@ impl Ord for Entry {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.at
             .cmp(&other.at)
-            .then_with(|| self.source.cmp(&other.source))
+            .then_with(|| self.uri.cmp(&other.uri))
             .then_with(|| self.slot.cmp(&other.slot))
     }
 }
@@ -60,11 +60,11 @@ impl PartialOrd for Entry {
     }
 }
 
-/// What the planner keeps for one source: its parsed schedules, and nothing
+/// What the planner keeps for one URI: its parsed schedules, and nothing
 /// else.
 ///
-/// Deliberately NOT the `Source` record. The planner used to hold an
-/// `Arc<Source>` snapshotted at startup and refreshed only when the API said
+/// Deliberately NOT the `Uri` record. The planner used to hold an
+/// `Arc<Uri>` snapshotted at startup and refreshed only when the API said
 /// so — but the bookkeeper, which is the sole author of `status`,
 /// `failure_count` and `backoff_until`, has no way to tell the scheduler
 /// anything. So a feed put into backoff kept being fetched on schedule
@@ -82,7 +82,7 @@ struct Tracked {
 /// A timer that has come due: which source, and which of its schedules fired.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Due {
-    pub source: SourceId,
+    pub uri: UriId,
     pub schedule: String,
 }
 
@@ -90,7 +90,7 @@ pub struct Due {
 /// so its timing behaviour is testable without a database or a network.
 pub struct Planner {
     config: SchedulerConfig,
-    tracked: HashMap<SourceId, Tracked>,
+    tracked: HashMap<UriId, Tracked>,
     heap: BinaryHeap<Reverse<Entry>>,
 }
 
@@ -106,8 +106,8 @@ impl Planner {
     /// Add or replace a source, planning a timer for each of its schedules.
     ///
     /// Unparseable expressions are skipped with a warning rather than rejected:
-    /// one bad expression must not stop a source's other schedules from running.
-    pub fn upsert(&mut self, source: &Source, now: DateTime<Utc>) {
+    /// one bad expression must not stop a URI's other schedules from running.
+    pub fn upsert(&mut self, source: &Uri, now: DateTime<Utc>) {
         let id = source.id.clone();
         self.remove(&id);
 
@@ -133,7 +133,7 @@ impl Planner {
                 self.heap.push(Reverse(Entry {
                     at,
                     base,
-                    source: id.clone(),
+                    uri: id.clone(),
                     slot,
                 }));
             }
@@ -142,14 +142,14 @@ impl Planner {
         self.tracked.insert(id, Tracked { schedules });
     }
 
-    pub fn remove(&mut self, id: &SourceId) {
+    pub fn remove(&mut self, id: &UriId) {
         if self.tracked.remove(id).is_some() {
             // Stale heap entries are cheaper to skip on pop than to extract here.
-            self.heap.retain(|Reverse(e)| &e.source != id);
+            self.heap.retain(|Reverse(e)| &e.uri != id);
         }
     }
 
-    pub fn contains(&self, id: &SourceId) -> bool {
+    pub fn contains(&self, id: &UriId) -> bool {
         self.tracked.contains_key(id)
     }
 
@@ -165,15 +165,15 @@ impl Planner {
     /// The next scheduled run of every tracked source, in one pass over the
     /// heap.
     ///
-    /// [`next_run_of`](Self::next_run_of) scans the whole heap for one source,
+    /// [`next_run_of`](Self::next_run_of) scans the whole heap for one URI,
     /// so asking it about every source in turn is quadratic — which is what
     /// persisting `next_run` for a 2000-source daemon used to do, on every
     /// single-source upsert.
-    fn next_runs(&self) -> HashMap<SourceId, DateTime<Utc>> {
-        let mut earliest: HashMap<SourceId, DateTime<Utc>> = HashMap::new();
+    fn next_runs(&self) -> HashMap<UriId, DateTime<Utc>> {
+        let mut earliest: HashMap<UriId, DateTime<Utc>> = HashMap::new();
         for Reverse(entry) in self.heap.iter() {
             earliest
-                .entry(entry.source.clone())
+                .entry(entry.uri.clone())
                 .and_modify(|at| {
                     if entry.at < *at {
                         *at = entry.at;
@@ -184,12 +184,12 @@ impl Planner {
         earliest
     }
 
-    /// The next scheduled run of a source across all of its schedules — what
+    /// The next scheduled run of a URI across all of its schedules — what
     /// `rssa feed list` shows in its NEXT column.
-    pub fn next_run_of(&self, id: &SourceId) -> Option<DateTime<Utc>> {
+    pub fn next_run_of(&self, id: &UriId) -> Option<DateTime<Utc>> {
         self.heap
             .iter()
-            .filter(|Reverse(e)| &e.source == id)
+            .filter(|Reverse(e)| &e.uri == id)
             .map(|Reverse(e)| e.at)
             .min()
     }
@@ -209,7 +209,7 @@ impl Planner {
             }
             self.heap.pop();
 
-            let Some(tracked) = self.tracked.get(&entry.source) else {
+            let Some(tracked) = self.tracked.get(&entry.uri) else {
                 continue; // removed while queued
             };
             let Some(schedule) = tracked.schedules.get(entry.slot) else {
@@ -235,10 +235,10 @@ impl Planner {
             // So: anchor on the base, and only if that lands in the past — a
             // daemon that actually stalled — skip the missed occurrences in one
             // step.
-            let jitter = self.jitter_of(&entry.source);
-            let planned = self.next_fire(&entry.source, schedule, entry.base);
+            let jitter = self.jitter_of(&entry.uri);
+            let planned = self.next_fire(&entry.uri, schedule, entry.base);
             let next = match planned {
-                Some((at, _)) if at <= now => self.next_fire(&entry.source, schedule, now - jitter),
+                Some((at, _)) if at <= now => self.next_fire(&entry.uri, schedule, now - jitter),
                 other => other,
             };
             if let Some((at, base)) = next {
@@ -250,7 +250,7 @@ impl Planner {
             }
 
             due.push(Due {
-                source: entry.source.clone(),
+                uri: entry.uri.clone(),
                 schedule: expr,
             });
         }
@@ -260,7 +260,7 @@ impl Planner {
 
     /// This source's stable jitter: the same value every time, derived from its
     /// id, so two feeds on one schedule are spread apart but neither wanders.
-    fn jitter_of(&self, id: &SourceId) -> chrono::Duration {
+    fn jitter_of(&self, id: &UriId) -> chrono::Duration {
         chrono::Duration::from_std(jitter_for(id.as_str(), self.config.jitter)).unwrap_or_default()
     }
 
@@ -271,7 +271,7 @@ impl Planner {
     /// only the jittered time is what let it compound.
     fn next_fire(
         &self,
-        id: &SourceId,
+        id: &UriId,
         schedule: &Schedule,
         after: DateTime<Utc>,
     ) -> Option<(DateTime<Utc>, DateTime<Utc>)> {
@@ -308,7 +308,7 @@ pub async fn run(
     };
     let mut startup_jobs = Vec::new();
     for source in sources {
-        // A source whose schedule elapsed while the daemon was stopped is run
+        // A URI whose schedule elapsed while the daemon was stopped is run
         // once immediately, rather than waiting for the next occurrence — which
         // for an `@daily` feed could be most of a day away.
         if config.catch_up_on_start
@@ -336,9 +336,9 @@ pub async fn run(
     }
     persist_next_runs(&store, &planner).await;
 
-    // Sources whose reload failed. Retried on a tick, no more often than
+    // Uris whose reload failed. Retried on a tick, no more often than
     // `STALE_RETRY_SECS` — see the `Upsert` error arm.
-    let mut stale: std::collections::HashSet<SourceId> = std::collections::HashSet::new();
+    let mut stale: std::collections::HashSet<UriId> = std::collections::HashSet::new();
     let mut stale_next_attempt = Utc::now();
 
     loop {
@@ -383,7 +383,7 @@ pub async fn run(
                 let now = Utc::now();
                 // Only the timers that just fired have a new `next_run`.
                 let fired = planner.take_due(now);
-                let moved: Vec<SourceId> = fired.iter().map(|d| d.source.clone()).collect();
+                let moved: Vec<UriId> = fired.iter().map(|d| d.uri.clone()).collect();
                 for due in fired {
                     dispatch_due(&store, &channels, due, now).await;
                 }
@@ -421,11 +421,11 @@ fn next_wake(
 async fn load_sources(
     store: &Store,
     cancel: &CancellationToken,
-) -> Option<Vec<rssa_core::model::Source>> {
+) -> Option<Vec<rssa_core::model::Uri>> {
     let mut wait = std::time::Duration::from_millis(200);
 
     loop {
-        match store.sources().list().await {
+        match store.uris().list().await {
             Ok(sources) => return Some(sources),
             Err(e) => {
                 tracing::error!(
@@ -450,9 +450,9 @@ async fn load_sources(
 async fn retry_stale(
     store: &Store,
     planner: &mut Planner,
-    stale: &mut std::collections::HashSet<SourceId>,
+    stale: &mut std::collections::HashSet<UriId>,
 ) {
-    let pending: Vec<SourceId> = stale.iter().cloned().collect();
+    let pending: Vec<UriId> = stale.iter().cloned().collect();
     for id in pending {
         match read_source(store, &id).await {
             Ok(Some(source)) => {
@@ -485,7 +485,7 @@ async fn sleep_until(deadline: Option<DateTime<Utc>>) {
     }
 }
 
-/// Read one source, with a single immediate retry.
+/// Read one URI, with a single immediate retry.
 ///
 /// **Every scheduler read goes through this.** A read that fails here is not
 /// like a read that fails in a handler: there is no caller to tell, and the
@@ -499,12 +499,12 @@ async fn sleep_until(deadline: Option<DateTime<Utc>>) {
 /// which the scheduler could service no commands and could not observe
 /// cancellation — blowing straight past the shutdown budget. An immediate
 /// second attempt catches the blip that matters without holding the loop.
-async fn read_source(store: &Store, id: &SourceId) -> Result<Option<rssa_core::model::Source>> {
-    match store.sources().get(id).await {
+async fn read_source(store: &Store, id: &UriId) -> Result<Option<rssa_core::model::Uri>> {
+    match store.uris().get(id).await {
         Ok(found) => Ok(found),
         Err(first) => {
             tracing::debug!(source = %id, "retrying a failed source read: {first}");
-            store.sources().get(id).await
+            store.uris().get(id).await
         }
     }
 }
@@ -516,16 +516,16 @@ async fn read_source(store: &Store, id: &SourceId) -> Result<Option<rssa_core::m
 /// [`Tracked`]. It costs one point read per fire, which is nothing beside the
 /// HTTP request it is deciding about.
 async fn dispatch_due(store: &Store, channels: &Channels, due: Due, now: DateTime<Utc>) {
-    let source = match read_source(store, &due.source).await {
+    let source = match read_source(store, &due.uri).await {
         Ok(Some(source)) => source,
         // Deleted between the timer being planned and firing.
         Ok(None) => return,
         Err(e) => {
             // Say so where an operator will see it, not only in the log: this
             // is a scheduled run that did not happen.
-            tracing::error!(source = %due.source, "could not load a due source: {e}");
+            tracing::error!(source = %due.uri, "could not load a due source: {e}");
             channels.events.publish(Event::JobDropped {
-                source: due.source.clone(),
+                uri: due.uri.clone(),
                 reason: rssa_core::bus::DropReason::SourceUnreadable,
                 at: Utc::now(),
             });
@@ -535,7 +535,7 @@ async fn dispatch_due(store: &Store, channels: &Channels, due: Due, now: DateTim
 
     // Disabled, or still inside a backoff window earned by earlier failures.
     if !source.is_runnable(now) {
-        tracing::debug!(source = %due.source, "skipping: not runnable");
+        tracing::debug!(source = %due.uri, "skipping: not runnable");
         return;
     }
 
@@ -549,13 +549,13 @@ async fn dispatch_due(store: &Store, channels: &Channels, due: Due, now: DateTim
 /// queue, because blocking here would delay every other source's fire time. An
 /// overloaded engine drops the job loudly instead.
 async fn dispatch(channels: &Channels, job: FetchJob) {
-    let source = job.source.id.clone();
+    let source = job.uri.id.clone();
     match channels.jobs.try_send(job) {
         Ok(()) => {}
         Err(mpsc::error::TrySendError::Full(_)) => {
             tracing::warn!(%source, "fetch queue is full; dropping this run");
             channels.events.publish(Event::JobDropped {
-                source,
+                uri: source,
                 reason: rssa_core::bus::DropReason::QueueFull,
                 at: Utc::now(),
             });
@@ -570,7 +570,7 @@ async fn handle_command(
     store: &Store,
     planner: &mut Planner,
     channels: &Channels,
-    stale: &mut std::collections::HashSet<SourceId>,
+    stale: &mut std::collections::HashSet<UriId>,
     cmd: SchedulerCmd,
 ) {
     match cmd {
@@ -584,7 +584,7 @@ async fn handle_command(
                 planner.remove(&id);
                 stale.remove(&id);
             }
-            // The plan is now out of date for this source and nothing else
+            // The plan is now out of date for this URI and nothing else
             // will notice: there is no periodic reload, and `Upsert` is only
             // sent when something changes. A new feed would never be planned
             // and a rescheduled one would keep its old timers for ever, while
@@ -611,7 +611,7 @@ async fn handle_command(
             }
         }
 
-        SchedulerCmd::Reload => match store.sources().list().await {
+        SchedulerCmd::Reload => match store.uris().list().await {
             Ok(sources) => {
                 let now = Utc::now();
                 *planner = Planner::new(planner.config.clone());
@@ -626,7 +626,7 @@ async fn handle_command(
     }
 }
 
-/// Write each source's next fire time back, so `rssa feed list` and the TUI can
+/// Write each URI's next fire time back, so `rssa feed list` and the TUI can
 /// show a NEXT column without asking the scheduler.
 /// Store `next_run` for every tracked source.
 ///
@@ -640,11 +640,7 @@ async fn handle_command(
 async fn persist_next_runs(store: &Store, planner: &Planner) {
     let next = planner.next_runs();
     for id in planner.tracked.keys() {
-        if let Err(e) = store
-            .sources()
-            .set_next_run(id, next.get(id).copied())
-            .await
-        {
+        if let Err(e) = store.uris().set_next_run(id, next.get(id).copied()).await {
             tracing::debug!(source = %id, "could not store the next run time: {e}");
         }
     }
@@ -654,11 +650,11 @@ async fn persist_next_runs(store: &Store, planner: &Planner) {
 async fn persist_next_runs_of<'a>(
     store: &Store,
     planner: &Planner,
-    ids: impl IntoIterator<Item = &'a SourceId>,
+    ids: impl IntoIterator<Item = &'a UriId>,
 ) {
     for id in ids {
         let next = planner.next_run_of(id);
-        if let Err(e) = store.sources().set_next_run(id, next).await {
+        if let Err(e) = store.uris().set_next_run(id, next).await {
             tracing::debug!(source = %id, "could not store the next run time: {e}");
         }
     }

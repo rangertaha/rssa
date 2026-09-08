@@ -59,9 +59,9 @@ pub async fn update(
     // individually. Nothing records WHY a feed is off, so the switch cannot
     // distinguish "the site turned this off" from "the operator did", and
     // enable therefore clobbers the second. Making it reversible means either a
-    // per-source record of who disabled it (a migration and a model field) or
+    // per-URI record of who disabled it (a migration and a model field) or
     // masking `enabled` behind the domain's flag on read, the way
-    // `Source::status()` masks the stored status. Both are real designs; this
+    // `Uri::status()` masks the stored status. Both are real designs; this
     // is neither, and `docs/api.md` says so rather than pretending otherwise.
     if let Some(enabled) = request.enabled {
         domain = state
@@ -71,20 +71,14 @@ pub async fn update(
             .set_enabled(&domain.id, enabled)
             .await?;
 
-        for source in state
-            .engine
-            .store
-            .sources()
-            .list_by_domain(&domain.id)
-            .await?
-        {
+        for source in state.engine.store.uris().list_by_domain(&domain.id).await? {
             state
                 .engine
                 .store
-                .sources()
+                .uris()
                 .update(
                     &source.id,
-                    rssa_store::repo::SourceUpdate {
+                    rssa_store::repo::UriUpdate {
                         clear_title: false,
                         enabled: Some(enabled),
                         ..Default::default()
@@ -99,8 +93,8 @@ pub async fn update(
             // site-wide switch changes many and used to publish nothing, so an
             // attached TUI went on showing every feed under a disabled domain
             // as enabled and healthy until the 30-second resync.
-            state.engine.events.publish(Event::SourceUpdated {
-                source: source.id,
+            state.engine.events.publish(Event::UriUpdated {
+                uri: source.id,
                 at: chrono::Utc::now(),
             });
         }
@@ -143,8 +137,8 @@ pub async fn delete(
         // The TUI drops a row on this event and on nothing else; without it a
         // deleted feed stays on screen as live until the 30-second resync, and
         // acting on that row returns 404.
-        state.engine.events.publish(Event::SourceRemoved {
-            source: source.clone(),
+        state.engine.events.publish(Event::UriRemoved {
+            uri: source.clone(),
             at: chrono::Utc::now(),
         });
     }
@@ -250,7 +244,7 @@ pub async fn scan(
     };
 
     // Already tracked: just run it again rather than failing.
-    if let Some(existing) = state.engine.store.sources().by_url(url.as_url()).await? {
+    if let Some(existing) = state.engine.store.uris().by_url(url.as_url()).await? {
         state
             .engine
             .notify(SchedulerCmd::FetchNow(existing.id.clone()))
@@ -266,7 +260,7 @@ pub async fn scan(
     let source = state
         .engine
         .store
-        .sources()
+        .uris()
         .create(
             &url,
             vec![scraper.to_string()],
@@ -290,8 +284,8 @@ pub async fn scan(
     state
         .engine
         .events
-        .publish(rssa_core::bus::Event::SourceDiscovered {
-            source: source.id.clone(),
+        .publish(rssa_core::bus::Event::UriDiscovered {
+            uri: source.id.clone(),
             parent: None,
             url: source.url.to_string(),
             at: chrono::Utc::now(),

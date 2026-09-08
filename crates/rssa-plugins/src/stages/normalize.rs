@@ -68,7 +68,7 @@ impl Normalize {
 
     /// Canonicalize a URL so two spellings of one document agree.
     pub fn canonical_url(&self, raw: &str) -> Option<String> {
-        // The same judgement `Sources::create` applies, from the same producer:
+        // The same judgement `Uris::create` applies, from the same producer:
         // an item whose URL is not http(s) is not one a reader can open, and
         // three hand-written copies of this check had already drifted.
         let mut url = rssa_core::model::FetchableUrl::parse(raw).ok()?.into_url();

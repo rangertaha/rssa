@@ -54,7 +54,7 @@ impl Fingerprint {
         let mut hasher = blake3::Hasher::new();
 
         if self.options.per_source {
-            hasher.update(item.source.as_str().as_bytes());
+            hasher.update(item.uri.as_str().as_bytes());
             hasher.update(b"\x1f");
         }
 
@@ -95,7 +95,7 @@ impl Fingerprint {
             // two items, which is precisely what `per_source = false` exists to
             // prevent.
             if !has_a_scheme(value) {
-                return format!("g\x1f{}\x1f{value}", item.source.as_str());
+                return format!("g\x1f{}\x1f{value}", item.uri.as_str());
             }
             return format!("u\x1f{value}");
         }

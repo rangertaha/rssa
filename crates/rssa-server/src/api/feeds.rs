@@ -4,14 +4,14 @@ use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use rssa_core::bus::SchedulerCmd;
-use rssa_core::model::{Source, SourceId, SourceStatus};
+use rssa_core::model::{Uri, UriId, UriStatus};
 use rssa_core::schedule::Schedule;
-use rssa_store::repo::SourceUpdate;
+use rssa_store::repo::UriUpdate;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use url::Url;
 
-/// A source as the API presents it.
+/// A URI as the API presents it.
 #[derive(Debug, Serialize)]
 pub struct FeedView {
     pub id: String,
@@ -22,7 +22,7 @@ pub struct FeedView {
     pub downloaders: Vec<String>,
     pub schedules: Vec<String>,
     pub enabled: bool,
-    pub status: SourceStatus,
+    pub status: UriStatus,
     pub last_run: Option<chrono::DateTime<chrono::Utc>>,
     pub next_run: Option<chrono::DateTime<chrono::Utc>>,
     pub last_error: Option<String>,
@@ -30,7 +30,7 @@ pub struct FeedView {
     /// When a failing feed will next be tried. `None` unless it is in backoff.
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
     pub item_count: u64,
-    /// How to pull fields out of this source's documents. Usually empty.
+    /// How to pull fields out of this URI's documents. Usually empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
     /// Per-plugin options for this feed, keyed by plugin name.
@@ -44,8 +44,8 @@ pub struct FeedView {
     pub config: std::collections::BTreeMap<String, toml::Value>,
 }
 
-impl From<Source> for FeedView {
-    fn from(s: Source) -> Self {
+impl From<Uri> for FeedView {
+    fn from(s: Uri) -> Self {
         // Taken before the struct is picked apart, since it reads two fields.
         let status = s.status();
         FeedView {
@@ -59,11 +59,11 @@ impl From<Source> for FeedView {
             enabled: s.enabled,
             // What a client should SHOW, not the raw column. Runnability
             // depends on `enabled` and `status`, and nothing writes
-            // `SourceStatus::Disabled` — so a disabled feed reported `ok` here,
+            // `UriStatus::Disabled` — so a disabled feed reported `ok` here,
             // `rssa feed list --status disabled` returned an empty list for
             // ever, and `--status ok` returned feeds that will never be
             // fetched. The CLI and TUI apply the same rule, which made this the
-            // one renderer of three that still disagreed. `Source::status()`
+            // one renderer of three that still disagreed. `Uri::status()`
             // is now the only way to ask, so a fourth cannot appear.
             status,
             last_run: s.last_run,
@@ -100,14 +100,9 @@ pub async fn list(
         // understand". An unknown host is now a 404, which says the latter.
         Some(d) => {
             let domain = super::domains::resolve(&state, d).await?;
-            state
-                .engine
-                .store
-                .sources()
-                .list_by_domain(&domain.id)
-                .await?
+            state.engine.store.uris().list_by_domain(&domain.id).await?
         }
-        None => state.engine.store.sources().list().await?,
+        None => state.engine.store.uris().list().await?,
     };
 
     let needle = query.q.as_deref().map(str::to_lowercase);
@@ -135,13 +130,13 @@ pub async fn list(
     Ok(Json(views))
 }
 
-fn status_name(s: SourceStatus) -> &'static str {
+fn status_name(s: UriStatus) -> &'static str {
     match s {
-        SourceStatus::New => "new",
-        SourceStatus::Ok => "ok",
-        SourceStatus::Error => "error",
-        SourceStatus::Backoff => "backoff",
-        SourceStatus::Disabled => "disabled",
+        UriStatus::New => "new",
+        UriStatus::Ok => "ok",
+        UriStatus::Error => "error",
+        UriStatus::Backoff => "backoff",
+        UriStatus::Disabled => "disabled",
     }
 }
 
@@ -198,7 +193,7 @@ pub async fn create(
         check_downloader(&state, name)?;
     }
 
-    // The domain is derived inside `Sources::create`, from the feed's own URL
+    // The domain is derived inside `Uris::create`, from the feed's own URL
     // and through `DomainKey` — so a feed on `host:8099` lands under the same
     // record as a scan of `http://host:8099/`, and so this handler and the
     // engine's discovery path cannot disagree about which site a feed is on.
@@ -222,7 +217,7 @@ pub async fn create(
     let source = state
         .engine
         .store
-        .sources()
+        .uris()
         .create(
             &url,
             downloaders,
@@ -254,8 +249,8 @@ pub async fn create(
     state
         .engine
         .events
-        .publish(rssa_core::bus::Event::SourceDiscovered {
-            source: source.id.clone(),
+        .publish(rssa_core::bus::Event::UriDiscovered {
+            uri: source.id.clone(),
             parent: source.parent.clone(),
             url: source.url.to_string(),
             at: chrono::Utc::now(),
@@ -375,7 +370,7 @@ pub async fn update(
         state
             .engine
             .store
-            .sources()
+            .uris()
             .set_extract_rules(&existing.id, rules)
             .await?;
     }
@@ -383,10 +378,10 @@ pub async fn update(
     let updated = state
         .engine
         .store
-        .sources()
+        .uris()
         .update(
             &existing.id,
-            SourceUpdate {
+            UriUpdate {
                 schedules: request.schedules,
                 downloaders: request.downloaders,
                 enabled: request.enabled,
@@ -409,8 +404,8 @@ pub async fn update(
     state
         .engine
         .events
-        .publish(rssa_core::bus::Event::SourceUpdated {
-            source: updated.id.clone(),
+        .publish(rssa_core::bus::Event::UriUpdated {
+            uri: updated.id.clone(),
             at: chrono::Utc::now(),
         });
 
@@ -422,7 +417,7 @@ pub async fn delete(
     Path(id): Path<String>,
 ) -> ApiResult<Json<serde_json::Value>> {
     let existing = resolve(&state, &id).await?;
-    state.engine.store.sources().delete(&existing.id).await?;
+    state.engine.store.uris().delete(&existing.id).await?;
     state
         .engine
         .notify(SchedulerCmd::Remove(existing.id.clone()))
@@ -430,8 +425,8 @@ pub async fn delete(
     state
         .engine
         .events
-        .publish(rssa_core::bus::Event::SourceRemoved {
-            source: existing.id,
+        .publish(rssa_core::bus::Event::UriRemoved {
+            uri: existing.id,
             at: chrono::Utc::now(),
         });
     Ok(Json(serde_json::json!({ "deleted": true })))
@@ -480,17 +475,17 @@ pub async fn runs(
 ///
 /// The CLI addresses feeds by URL (`rssa feed remove http://example.com/feed`),
 /// while the TUI has ids to hand. Accepting both keeps the clients simple.
-pub async fn resolve(state: &AppState, id: &str) -> ApiResult<Source> {
+pub async fn resolve(state: &AppState, id: &str) -> ApiResult<Uri> {
     if let Ok(url) = Url::parse(id) {
-        if let Some(source) = state.engine.store.sources().by_url(&url).await? {
+        if let Some(source) = state.engine.store.uris().by_url(&url).await? {
             return Ok(source);
         }
     }
     state
         .engine
         .store
-        .sources()
-        .get(&SourceId::new(id))
+        .uris()
+        .get(&UriId::new(id))
         .await?
         .ok_or_else(|| ApiError::not_found(format!("feed `{id}`")))
 }

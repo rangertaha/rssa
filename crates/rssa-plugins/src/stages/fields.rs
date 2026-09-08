@@ -49,7 +49,7 @@ static META: PluginMeta = PluginMeta {
     name: NAME,
     kind: PluginKind::Stage,
     version: env!("CARGO_PKG_VERSION"),
-    description: "Applies a source's extraction rules to its items",
+    description: "Applies a URI's extraction rules to its items",
 };
 
 pub struct Fields {
@@ -75,7 +75,7 @@ impl Stage for Fields {
 
         // One lookup for the batch, not one per item: every item in a batch
         // comes from the same source by construction.
-        let Some(source) = self.store.sources().get(&batch.source).await? else {
+        let Some(source) = self.store.uris().get(&batch.uri).await? else {
             return Ok(batch);
         };
         if source.extract_rules.is_empty() {
@@ -158,7 +158,7 @@ fn apply_all(rules: &[ExtractRule], document: &str, item: &mut Item) {
 pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<ItemField, String> {
     let mut item = Item {
         id: None,
-        source: rssa_core::model::SourceId::new("test"),
+        uri: rssa_core::model::UriId::new("test"),
         domain: rssa_core::model::DomainId::new("test"),
         url: String::new(),
         guid: None,

@@ -26,7 +26,7 @@ DEFINE FIELD IF NOT EXISTS kind ON object TYPE string DEFAULT "article";
 -- derives one from its type's `identity` properties.
 DEFINE FIELD IF NOT EXISTS key ON object TYPE string ASSERT $value != "";
 
-DEFINE FIELD IF NOT EXISTS source     ON object TYPE record<source>;
+DEFINE FIELD IF NOT EXISTS uri        ON object TYPE record<uri>;
 DEFINE FIELD IF NOT EXISTS domain     ON object TYPE record<domain>;
 DEFINE FIELD IF NOT EXISTS fetched_at ON object TYPE datetime DEFAULT time::now();
 -- Which downloaders contributed, after the merge.
@@ -70,7 +70,7 @@ DEFINE FIELD IF NOT EXISTS extra ON object TYPE object FLEXIBLE DEFAULT {};
 
 DEFINE INDEX IF NOT EXISTS object_key        ON object FIELDS key UNIQUE;
 DEFINE INDEX IF NOT EXISTS object_kind       ON object FIELDS kind;
-DEFINE INDEX IF NOT EXISTS object_source_pub ON object FIELDS source, published_at;
+DEFINE INDEX IF NOT EXISTS object_uri_pub ON object FIELDS uri, published_at;
 DEFINE INDEX IF NOT EXISTS object_fetched    ON object FIELDS fetched_at;
 
 -- A person's `full_name` binds to `title` and a `bio` to `summary`, so a type

@@ -90,7 +90,7 @@ pub struct Feed {
     pub downloaders: Vec<String>,
     pub schedules: Vec<String>,
     pub enabled: bool,
-    pub status: rssa_core::model::SourceStatus,
+    pub status: rssa_core::model::UriStatus,
     pub last_run: Option<chrono::DateTime<chrono::Utc>>,
     pub next_run: Option<chrono::DateTime<chrono::Utc>>,
     pub last_error: Option<String>,
@@ -99,7 +99,7 @@ pub struct Feed {
     #[serde(default)]
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
     pub item_count: u64,
-    /// How to pull fields out of this source's documents. Usually empty.
+    /// How to pull fields out of this URI's documents. Usually empty.
     #[serde(default)]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
     /// Per-plugin options for this feed. Defaulted so an older server that does

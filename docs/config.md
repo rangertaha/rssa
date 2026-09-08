@@ -55,7 +55,7 @@ database  = "rssa"
 [scheduler]
 max_concurrent      = 16     # fetches in flight, all sources
 per_host_concurrent = 2      # politeness, per publisher
-jitter              = "30s"  # stable per-source offset
+jitter              = "30s"  # stable per-URI offset
 timeout             = "30s"  # per downloader
 default_schedules   = ["@hourly"]
 default_downloaders = ["feed"]

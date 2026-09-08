@@ -18,7 +18,7 @@ Defined in [`rssa-core/src/bus.rs`](../crates/rssa-core/src/bus.rs).
 | `SchedulerCmd` | API → scheduler | Upsert, remove, fetch-now, reload |
 | `Event` | anywhere → everywhere | What just happened, for the bookkeeper and the TUI |
 
-`DownloadResult` carries the `expected` count and the source's domain rather
+`DownloadResult` carries the `expected` count and the URI's domain rather
 than having the merge task look either up. A lookup would mean a snapshot, and a
 snapshot taken at startup is wrong for every source created afterwards.
 

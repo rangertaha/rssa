@@ -24,36 +24,36 @@ DEFINE INDEX IF NOT EXISTS domain_host ON domain FIELDS host UNIQUE;
 -- ------------------------------------------------------------------ source
 -- One URI, fetched on a schedule by one or more downloaders.
 
-DEFINE TABLE IF NOT EXISTS source SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS domain        ON source TYPE record<domain>;
-DEFINE FIELD IF NOT EXISTS parent        ON source TYPE option<record<source>>;
-DEFINE FIELD IF NOT EXISTS url           ON source TYPE string ASSERT $value != "";
-DEFINE FIELD IF NOT EXISTS title         ON source TYPE option<string>;
+DEFINE TABLE IF NOT EXISTS uri SCHEMAFULL;
+DEFINE FIELD IF NOT EXISTS domain        ON uri TYPE record<domain>;
+DEFINE FIELD IF NOT EXISTS parent        ON uri TYPE option<record<uri>>;
+DEFINE FIELD IF NOT EXISTS url           ON uri TYPE string ASSERT $value != "";
+DEFINE FIELD IF NOT EXISTS title         ON uri TYPE option<string>;
 -- Names of downloader plugins. More than one means their results are merged.
-DEFINE FIELD IF NOT EXISTS downloaders   ON source TYPE array<string> DEFAULT [];
+DEFINE FIELD IF NOT EXISTS downloaders   ON uri TYPE array<string> DEFAULT [];
 -- Cron expressions or @macros; a repeatable -s on the CLI lands here.
-DEFINE FIELD IF NOT EXISTS schedules     ON source TYPE array<string> DEFAULT [];
-DEFINE FIELD IF NOT EXISTS config        ON source TYPE object FLEXIBLE DEFAULT {};
--- How to pull fields out of this source's documents; see `ExtractRule`.
-DEFINE FIELD IF NOT EXISTS extract_rules ON source TYPE array<object> FLEXIBLE DEFAULT [];
-DEFINE FIELD IF NOT EXISTS enabled       ON source TYPE bool DEFAULT true;
-DEFINE FIELD IF NOT EXISTS status        ON source TYPE string DEFAULT "new";
-DEFINE FIELD IF NOT EXISTS etag          ON source TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS last_modified ON source TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS last_run      ON source TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS next_run      ON source TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS last_error    ON source TYPE option<string>;
-DEFINE FIELD IF NOT EXISTS failure_count ON source TYPE int DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS backoff_until ON source TYPE option<datetime>;
-DEFINE FIELD IF NOT EXISTS item_count    ON source TYPE int DEFAULT 0;
-DEFINE FIELD IF NOT EXISTS created_at    ON source TYPE datetime DEFAULT time::now();
-DEFINE FIELD IF NOT EXISTS updated_at    ON source TYPE datetime DEFAULT time::now();
+DEFINE FIELD IF NOT EXISTS schedules     ON uri TYPE array<string> DEFAULT [];
+DEFINE FIELD IF NOT EXISTS config        ON uri TYPE object FLEXIBLE DEFAULT {};
+-- How to pull fields out of this URI's documents; see `ExtractRule`.
+DEFINE FIELD IF NOT EXISTS extract_rules ON uri TYPE array<object> FLEXIBLE DEFAULT [];
+DEFINE FIELD IF NOT EXISTS enabled       ON uri TYPE bool DEFAULT true;
+DEFINE FIELD IF NOT EXISTS status        ON uri TYPE string DEFAULT "new";
+DEFINE FIELD IF NOT EXISTS etag          ON uri TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS last_modified ON uri TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS last_run      ON uri TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS next_run      ON uri TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS last_error    ON uri TYPE option<string>;
+DEFINE FIELD IF NOT EXISTS failure_count ON uri TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS backoff_until ON uri TYPE option<datetime>;
+DEFINE FIELD IF NOT EXISTS item_count    ON uri TYPE int DEFAULT 0;
+DEFINE FIELD IF NOT EXISTS created_at    ON uri TYPE datetime DEFAULT time::now();
+DEFINE FIELD IF NOT EXISTS updated_at    ON uri TYPE datetime DEFAULT time::now();
 
 -- A URL identifies a source; `rssa feed update <url>` relies on this.
-DEFINE INDEX IF NOT EXISTS source_url    ON source FIELDS url UNIQUE;
-DEFINE INDEX IF NOT EXISTS source_domain ON source FIELDS domain;
-DEFINE INDEX IF NOT EXISTS source_parent ON source FIELDS parent;
-DEFINE INDEX IF NOT EXISTS source_status ON source FIELDS status;
+DEFINE INDEX IF NOT EXISTS uri_url    ON uri FIELDS url UNIQUE;
+DEFINE INDEX IF NOT EXISTS uri_domain ON uri FIELDS domain;
+DEFINE INDEX IF NOT EXISTS uri_parent ON uri FIELDS parent;
+DEFINE INDEX IF NOT EXISTS uri_status ON uri FIELDS status;
 
 -- ------------------------------------------------------------------- topic
 
@@ -69,7 +69,7 @@ DEFINE INDEX IF NOT EXISTS topic_name ON topic FIELDS name UNIQUE;
 -- -------------------------------------------------------------------- item
 
 DEFINE TABLE IF NOT EXISTS item SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS source       ON item TYPE record<source>;
+DEFINE FIELD IF NOT EXISTS uri          ON item TYPE record<uri>;
 DEFINE FIELD IF NOT EXISTS domain       ON item TYPE record<domain>;
 DEFINE FIELD IF NOT EXISTS url          ON item TYPE string;
 DEFINE FIELD IF NOT EXISTS guid         ON item TYPE option<string>;
@@ -93,7 +93,7 @@ DEFINE FIELD IF NOT EXISTS starred      ON item TYPE bool DEFAULT false;
 DEFINE FIELD IF NOT EXISTS extra        ON item TYPE object FLEXIBLE DEFAULT {};
 
 DEFINE INDEX IF NOT EXISTS item_fingerprint ON item FIELDS fingerprint UNIQUE;
-DEFINE INDEX IF NOT EXISTS item_source_pub  ON item FIELDS source, published_at;
+DEFINE INDEX IF NOT EXISTS item_uri_pub     ON item FIELDS uri, published_at;
 DEFINE INDEX IF NOT EXISTS item_fetched     ON item FIELDS fetched_at;
 DEFINE INDEX IF NOT EXISTS item_topics      ON item FIELDS topics;
 
@@ -111,7 +111,7 @@ DEFINE INDEX IF NOT EXISTS item_search_summary ON item
 -- --------------------------------------------------------------------- run
 
 DEFINE TABLE IF NOT EXISTS run SCHEMAFULL;
-DEFINE FIELD IF NOT EXISTS source      ON run TYPE record<source>;
+DEFINE FIELD IF NOT EXISTS uri         ON run TYPE record<uri>;
 DEFINE FIELD IF NOT EXISTS trigger     ON run TYPE string;
 DEFINE FIELD IF NOT EXISTS started_at  ON run TYPE datetime DEFAULT time::now();
 DEFINE FIELD IF NOT EXISTS finished_at ON run TYPE option<datetime>;
@@ -120,4 +120,4 @@ DEFINE FIELD IF NOT EXISTS items_found ON run TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS items_new   ON run TYPE int DEFAULT 0;
 DEFINE FIELD IF NOT EXISTS error       ON run TYPE option<string>;
 
-DEFINE INDEX IF NOT EXISTS run_source_started ON run FIELDS source, started_at;
+DEFINE INDEX IF NOT EXISTS run_uri_started ON run FIELDS uri, started_at;

@@ -6,7 +6,7 @@
 
 use rssa_client::{Client, Feed, ItemQuery, PluginInfo};
 use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{Domain, Item, SourceStatus, Topic};
+use rssa_core::model::{Domain, Item, Topic, UriStatus};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -373,13 +373,15 @@ impl App {
         match event {
             Event::Metrics(metrics) => self.metrics = metrics,
 
-            Event::RunStarted { source, url, .. } => {
+            Event::RunStarted {
+                uri: source, url, ..
+            } => {
                 self.log(LogLevel::Info, format!("fetching {url}"));
                 self.mark_running(&source.0);
             }
 
             Event::RunFinished {
-                source,
+                uri: source,
                 status,
                 stats,
                 error,
@@ -467,7 +469,11 @@ impl App {
                 }
             }
 
-            Event::JobDropped { source, reason, .. } => {
+            Event::JobDropped {
+                uri: source,
+                reason,
+                ..
+            } => {
                 use rssa_core::bus::DropReason;
                 let advice = match reason {
                     DropReason::QueueFull => "fetch queue full — raise engine.fetch_jobs",
@@ -479,14 +485,14 @@ impl App {
                 )
             }
 
-            Event::SourceUpdated { source, .. } => self.refresh_feed(&source.0).await,
+            Event::UriUpdated { uri: source, .. } => self.refresh_feed(&source.0).await,
 
-            Event::SourceRemoved { source, .. } => {
+            Event::UriRemoved { uri: source, .. } => {
                 self.feeds.retain(|f| f.id != source.0);
                 self.clamp_selection();
             }
 
-            Event::SourceDiscovered { url, .. } => {
+            Event::UriDiscovered { url, .. } => {
                 self.log(LogLevel::Info, format!("discovered {url}"));
                 self.refresh().await;
             }
@@ -843,14 +849,14 @@ fn push_subtree<'a>(
     }
 }
 
-fn status_rank(status: SourceStatus) -> u8 {
+fn status_rank(status: UriStatus) -> u8 {
     // Trouble sorts first: the reason to open the TUI is usually to find it.
     match status {
-        SourceStatus::Error => 0,
-        SourceStatus::Backoff => 1,
-        SourceStatus::New => 2,
-        SourceStatus::Ok => 3,
-        SourceStatus::Disabled => 4,
+        UriStatus::Error => 0,
+        UriStatus::Backoff => 1,
+        UriStatus::New => 2,
+        UriStatus::Ok => 3,
+        UriStatus::Disabled => 4,
     }
 }
 

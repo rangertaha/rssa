@@ -83,7 +83,7 @@ async fn export_batch(
                 }
                 // A partial success is still a failure for the items it lost,
                 // and the run must say so — otherwise `record_success` clears
-                // the source's health and the operator never learns that a
+                // the URI's health and the operator never learns that a
                 // slice of every batch is being dropped.
                 if let Some(failures) = &report.failed {
                     also_failed.push(format!(
@@ -116,7 +116,7 @@ async fn export_batch(
     if !ids.is_empty() {
         events.publish(Event::ItemsStored {
             run_id: batch.run_id,
-            source: batch.source.clone(),
+            uri: batch.uri.clone(),
             items: ids,
             at: Utc::now(),
         });
@@ -125,12 +125,12 @@ async fn export_batch(
     // A store failure is the run's failure. A downloader that failed while
     // another produced items is not — the items are real and are now stored —
     // but it still has to be reported, or the bookkeeper's `record_success`
-    // clears the source's health and the operator never learns that half of
+    // clears the URI's health and the operator never learns that half of
     // every fetch is failing.
     // Both, when both happened, and the SOURCE's fault first.
     //
     // `also_failed` was put ahead of `partial_error` and masked it: the
-    // bookkeeper writes this string as the source's `last_error`, so one dead
+    // bookkeeper writes this string as the URI's `last_error`, so one dead
     // webhook made every feed in the installation report the webhook — and the
     // one feed whose RSS endpoint had actually gone 404 lost the only notice of
     // it. A run-wide fault must not evict a source-specific one.
@@ -147,7 +147,7 @@ async fn export_batch(
 
     events.publish(Event::RunFinished {
         run_id: batch.run_id,
-        source: batch.source.clone(),
+        uri: batch.uri.clone(),
         status: if primary_error.is_some() {
             RunStatus::Failed
         } else {

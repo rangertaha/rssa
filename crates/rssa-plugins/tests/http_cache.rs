@@ -64,7 +64,7 @@ async fn a_caller_with_its_own_validators_always_reaches_the_server() {
     get(&client, PAGE).await;
 
     // A scheduled feed poll carries the ETag from its own `source` row. Its
-    // 304 means "this source has not changed, skip the batch" — a meaning the
+    // 304 means "this URI has not changed, skip the batch" — a meaning the
     // cache does not share and must not intercept.
     let conditional = HttpRequest {
         etag: Some("\"from-the-source-row\"".into()),

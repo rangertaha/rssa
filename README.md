@@ -111,7 +111,7 @@ intervals all work.
 
 ## What it does
 
-- **Cron scheduling**, several expressions per feed, with stable per-source
+- **Cron scheduling**, several expressions per feed, with stable per-URI
   jitter so a thousand hourly feeds do not stampede on the hour, and exponential
   backoff so a broken feed is not hammered.
 - **Conditional fetching** — ETag and Last-Modified are stored and sent, so an

@@ -85,7 +85,7 @@ impl Engine {
         // `rssa_plugins::http::build`.
         let http: HttpClientRef = rssa_plugins::http::build(&config.http)?;
 
-        // Downloader options from the config, layered under each source's own.
+        // Downloader options from the config, layered under each URI's own.
         let downloader_configs: HashMap<String, rssa_core::plugin::PluginConfig> = config
             .enabled_downloaders()
             .map(|(name, section)| (name.clone(), section.plugin_config()))
@@ -270,7 +270,7 @@ impl Engine {
 
     /// A snapshot of the live counters, for `GET /api/v1/stats` and the TUI.
     pub async fn metrics(&self) -> Metrics {
-        let sources = self.store.sources().list().await.unwrap_or_default();
+        let sources = self.store.uris().list().await.unwrap_or_default();
         let items_total = self.store.items().count().await.unwrap_or(0);
         let since = chrono::Utc::now() - chrono::Duration::minutes(5);
         let recent = self.store.items().count_since(since).await.unwrap_or(0);
@@ -290,11 +290,11 @@ impl Engine {
             // permanently, while `GET /api/v1/feeds` reported it disabled.
             sources_failing: sources
                 .iter()
-                .filter(|s| s.status() == rssa_core::model::SourceStatus::Error)
+                .filter(|s| s.status() == rssa_core::model::UriStatus::Error)
                 .count() as u64,
             sources_backoff: sources
                 .iter()
-                .filter(|s| s.status() == rssa_core::model::SourceStatus::Backoff)
+                .filter(|s| s.status() == rssa_core::model::UriStatus::Backoff)
                 .count() as u64,
             items_total,
             uptime_secs: self.uptime().as_secs(),
@@ -302,7 +302,7 @@ impl Engine {
     }
 }
 
-fn error_rate(sources: &[rssa_core::model::Source]) -> f64 {
+fn error_rate(sources: &[rssa_core::model::Uri]) -> f64 {
     if sources.is_empty() {
         return 0.0;
     }

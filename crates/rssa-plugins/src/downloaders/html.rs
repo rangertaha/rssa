@@ -160,8 +160,8 @@ impl HtmlDownloader {
 impl Downloader for HtmlDownloader {
     async fn fetch(&self, ctx: &FetchCtx, target: &Target<'_>) -> Result<Fetched> {
         let request = HttpRequest {
-            etag: target.source.etag.clone(),
-            last_modified: target.source.last_modified.clone(),
+            etag: target.uri.etag.clone(),
+            last_modified: target.uri.last_modified.clone(),
             accept: Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8".into()),
             headers: Default::default(),
         };

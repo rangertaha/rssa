@@ -14,7 +14,7 @@ use surrealdb::types::{
 /// Table names, in one place so a typo cannot diverge between queries.
 pub mod table {
     pub const DOMAIN: &str = "domain";
-    pub const SOURCE: &str = "source";
+    pub const URI: &str = "uri";
     pub const ITEM: &str = "item";
     pub const TOPIC: &str = "topic";
     pub const RUN: &str = "run";
@@ -71,7 +71,7 @@ impl From<DomainRow> for Domain {
 // --------------------------------------------------------------------- source
 
 #[derive(Debug, Clone, SurrealValue)]
-pub struct SourceRow {
+pub struct UriRow {
     pub id: RecordId,
     pub domain: RecordId,
     pub parent: Option<RecordId>,
@@ -95,15 +95,15 @@ pub struct SourceRow {
     pub updated_at: Datetime,
 }
 
-impl TryFrom<SourceRow> for Source {
+impl TryFrom<UriRow> for Uri {
     type Error = Error;
 
-    fn try_from(r: SourceRow) -> Result<Self> {
+    fn try_from(r: UriRow) -> Result<Self> {
         let url = parse_url(&r.url, "source")?;
-        Ok(Source {
-            id: SourceId::new(key_of(&r.id)),
+        Ok(Uri {
+            id: UriId::new(key_of(&r.id)),
             domain: DomainId::new(key_of(&r.domain)),
-            parent: r.parent.as_ref().map(|p| SourceId::new(key_of(p))),
+            parent: r.parent.as_ref().map(|p| UriId::new(key_of(p))),
             url,
             title: r.title,
             downloaders: r.downloaders,
@@ -126,23 +126,23 @@ impl TryFrom<SourceRow> for Source {
     }
 }
 
-pub fn status_str(s: SourceStatus) -> &'static str {
+pub fn status_str(s: UriStatus) -> &'static str {
     match s {
-        SourceStatus::New => "new",
-        SourceStatus::Ok => "ok",
-        SourceStatus::Error => "error",
-        SourceStatus::Backoff => "backoff",
-        SourceStatus::Disabled => "disabled",
+        UriStatus::New => "new",
+        UriStatus::Ok => "ok",
+        UriStatus::Error => "error",
+        UriStatus::Backoff => "backoff",
+        UriStatus::Disabled => "disabled",
     }
 }
 
-fn parse_status(s: &str) -> SourceStatus {
+fn parse_status(s: &str) -> UriStatus {
     match s {
-        "ok" => SourceStatus::Ok,
-        "error" => SourceStatus::Error,
-        "backoff" => SourceStatus::Backoff,
-        "disabled" => SourceStatus::Disabled,
-        _ => SourceStatus::New,
+        "ok" => UriStatus::Ok,
+        "error" => UriStatus::Error,
+        "backoff" => UriStatus::Backoff,
+        "disabled" => UriStatus::Disabled,
+        _ => UriStatus::New,
     }
 }
 
@@ -151,7 +151,7 @@ fn parse_status(s: &str) -> SourceStatus {
 #[derive(Debug, Clone, SurrealValue)]
 pub struct ItemRow {
     pub id: RecordId,
-    pub source: RecordId,
+    pub uri: RecordId,
     pub domain: RecordId,
     pub url: String,
     pub guid: Option<String>,
@@ -176,7 +176,7 @@ impl From<ItemRow> for Item {
     fn from(r: ItemRow) -> Self {
         Item {
             id: Some(ItemId::new(key_of(&r.id))),
-            source: SourceId::new(key_of(&r.source)),
+            uri: UriId::new(key_of(&r.uri)),
             domain: DomainId::new(key_of(&r.domain)),
             url: r.url,
             guid: r.guid,
@@ -227,7 +227,7 @@ impl From<TopicRow> for Topic {
 #[derive(Debug, Clone, SurrealValue)]
 pub struct RunRow {
     pub id: RecordId,
-    pub source: RecordId,
+    pub uri: RecordId,
     pub trigger: String,
     pub started_at: Datetime,
     pub finished_at: Option<Datetime>,
@@ -241,7 +241,7 @@ impl From<RunRow> for Run {
     fn from(r: RunRow) -> Self {
         Run {
             id: key_of(&r.id),
-            source: SourceId::new(key_of(&r.source)),
+            uri: UriId::new(key_of(&r.uri)),
             trigger: parse_trigger(&r.trigger),
             started_at: from_dt(r.started_at),
             finished_at: from_opt_dt(r.finished_at),
@@ -429,7 +429,7 @@ fn decode_extra(v: Value) -> BTreeMap<String, serde_json::Value> {
     }
 }
 
-/// Per-source plugin config, stored as an object of TOML values.
+/// Per-URI plugin config, stored as an object of TOML values.
 fn value_to_config_map(v: Value) -> std::collections::BTreeMap<String, toml::Value> {
     let Some(serde_json::Value::Object(map)) = value_to_json(v) else {
         return Default::default();

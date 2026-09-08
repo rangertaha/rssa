@@ -3,14 +3,14 @@
 use crate::dto::{json_to_value, table, ItemRow};
 use crate::repo::{self, db_err, is_unique_violation};
 use crate::Store;
-use rssa_core::model::{Item, ItemId, SourceId, TopicId};
+use rssa_core::model::{Item, ItemId, TopicId, UriId};
 use rssa_core::{Error, Result};
 use surrealdb::types::{Datetime, Object, RecordId, SurrealValue, Value};
 
 /// Filters for `GET /api/v1/items` and the TUI's item view.
 #[derive(Debug, Default, Clone)]
 pub struct ItemFilter {
-    pub source: Option<SourceId>,
+    pub uri: Option<UriId>,
     pub topic: Option<TopicId>,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
     pub unread_only: bool,
@@ -74,8 +74,8 @@ impl<'a> Items<'a> {
                      categories = $categories, topics = $topics, media = $media,
                      provenance = $provenance, read = false, starred = false, extra = $extra",
             )
-            .bind(("stb", table::SOURCE))
-            .bind(("sid", item.source.0.clone()))
+            .bind(("stb", table::URI))
+            .bind(("sid", item.uri.0.clone()))
             .bind(("dtb", table::DOMAIN))
             .bind(("did", item.domain.0.clone()))
             .bind(("url", item.url.clone()))
@@ -160,11 +160,11 @@ impl<'a> Items<'a> {
         // both live inside `if p.all_and`), and each of those guards is an OR.
         // So `?feed=<id>&limit=50` — the TUI's item view, on a timer — read
         // every row in `item`, `content` and all, sorted the lot in memory and
-        // returned fifty. `item_source_pub` on `(source, published_at)` is
+        // returned fifty. `item_uri_pub` on `(source, published_at)` is
         // exactly the index for it and was never touched.
         let mut wheres: Vec<&str> = Vec::new();
-        if filter.source.is_some() {
-            wheres.push("source = type::record('source', $src)");
+        if filter.uri.is_some() {
+            wheres.push("uri = type::record('uri', $src)");
         }
         if filter.topic.is_some() {
             wheres.push("type::record('topic', $topic) IN topics");
@@ -197,7 +197,7 @@ impl<'a> Items<'a> {
             .store
             .db()
             .query(sql)
-            .bind(("src", filter.source.as_ref().map(|s| s.0.clone())))
+            .bind(("src", filter.uri.as_ref().map(|s| s.0.clone())))
             .bind(("topic", filter.topic.as_ref().map(|t| t.0.clone())))
             .bind(("since", filter.since.map(Datetime::from)))
             .bind(("limit", limit as i64))
@@ -500,7 +500,7 @@ impl<'a> Items<'a> {
                     // cannot serve from an index, so every batch would scan and
                     // sort every remaining matching row — turning a linear
                     // sweep of two million items into a quadratic one.
-                    "SELECT id, source FROM item
+                    "SELECT id, uri FROM item
                      WHERE fetched_at < $cutoff AND starred = false
                      LIMIT $limit",
                 )
@@ -512,7 +512,7 @@ impl<'a> Items<'a> {
             #[derive(SurrealValue)]
             struct Doomed {
                 id: RecordId,
-                source: RecordId,
+                uri: RecordId,
             }
 
             let doomed: Vec<Doomed> = res
@@ -526,16 +526,16 @@ impl<'a> Items<'a> {
             let found = doomed.len();
             // Keyed by the record's string form: `RecordId` has interior
             // mutability and is not a sound map key.
-            let mut per_source: std::collections::HashMap<String, (RecordId, i64)> =
+            let mut per_uri: std::collections::HashMap<String, (RecordId, i64)> =
                 std::collections::HashMap::new();
             let mut ids: Vec<(String, RecordId)> = Vec::with_capacity(found);
             for row in doomed {
-                let key = crate::dto::key_of(&row.source);
-                per_source.entry(key.clone()).or_insert((row.source, 0)).1 += 1;
+                let key = crate::dto::key_of(&row.uri);
+                per_uri.entry(key.clone()).or_insert((row.uri, 0)).1 += 1;
                 ids.push((key, row.id));
             }
 
-            // One transaction per source, carrying that source's deletions AND
+            // One transaction per source, carrying that URI's deletions AND
             // its decrement. They used to be two independent queries with the
             // decrement's error merely logged: the delete committed, a write
             // conflict with the ingest lane on the same `source` row lost the
@@ -546,23 +546,23 @@ impl<'a> Items<'a> {
             //
             // Clamped at zero: the counter is a cache of a count, and a cache
             // that has drifted must not go negative when it is corrected.
-            let mut by_source: std::collections::HashMap<String, Vec<RecordId>> =
+            let mut by_uri: std::collections::HashMap<String, Vec<RecordId>> =
                 std::collections::HashMap::new();
             for (key, id) in ids {
-                by_source.entry(key).or_default().push(id);
+                by_uri.entry(key).or_default().push(id);
             }
 
-            for (key, (source, n)) in per_source {
-                let ids = by_source.remove(&key).unwrap_or_default();
+            for (key, (uri, n)) in per_uri {
+                let ids = by_uri.remove(&key).unwrap_or_default();
                 self.store
                     .db()
                     .query(repo::atomic(
                         "DELETE item WHERE id IN $ids;
-                         UPDATE $source SET item_count =
+                         UPDATE $uri SET item_count =
                              IF item_count > $n THEN item_count - $n ELSE 0 END;",
                     ))
                     .bind(("ids", ids))
-                    .bind(("source", source))
+                    .bind(("uri", uri))
                     .bind(("n", n))
                     .await
                     .map_err(|e| db_err("pruning items", e))?

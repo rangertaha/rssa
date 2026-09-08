@@ -4,7 +4,7 @@
 //!
 //! `domain` and `source` are `SCHEMAFULL` tables, and a SCHEMAFULL table
 //! **silently discards** a field with no `DEFINE FIELD`. `Domain::weight` and
-//! `Source::weight` were added to the Rust model with no migration, so every
+//! `Uri::weight` were added to the Rust model with no migration, so every
 //! write dropped them and every read returned the default. Nothing failed:
 //! not the build, not clippy, not the test suite. The feature simply did not
 //! exist, and looked like it did.

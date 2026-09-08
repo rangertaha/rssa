@@ -42,7 +42,7 @@ pub async fn list(
     };
 
     let filter = ItemFilter {
-        source,
+        uri: source,
         topic,
         since: query.since,
         unread_only: query.unread,

@@ -2,19 +2,19 @@
 //!
 //! The lanes do the work; this task writes down what happened. It subscribes to
 //! the event bus rather than being called from the lanes, which keeps every
-//! write to a source's outcome fields in one place — so status, failure count
+//! write to a URI's outcome fields in one place — so status, failure count
 //! and backoff can never be updated from two directions and disagree.
 //!
 //! What it maintains:
 //!
 //! * a `run` record per fetch, opened on `RunStarted` and closed on `RunFinished`
-//! * each source's `status`, `last_run`, `last_error` and `item_count`
+//! * each URI's `status`, `last_run`, `last_error` and `item_count`
 //! * the exponential backoff that stops a broken feed being hammered
 
 use chrono::Utc;
 use rssa_core::bus::{Event, Fault};
 use rssa_core::config::BackoffConfig;
-use rssa_core::model::{RunStatus, SourceId};
+use rssa_core::model::{RunStatus, UriId};
 use rssa_store::Store;
 use std::collections::HashMap;
 use tokio::sync::broadcast::error::RecvError;
@@ -130,7 +130,7 @@ async fn record(
     match event {
         Event::RunStarted {
             run_id,
-            source,
+            uri: source,
             trigger,
             ..
         } => match store.runs().start(&source, trigger).await {
@@ -142,7 +142,7 @@ async fn record(
 
         Event::RunFinished {
             run_id,
-            source,
+            uri: source,
             status,
             stats,
             error,
@@ -270,12 +270,12 @@ async fn abandon_open_runs(store: &Store, open: &mut HashMap<Uuid, String>, miss
     }
 }
 
-/// Update a source's status, counters and backoff from one run's outcome.
+/// Update a URI's status, counters and backoff from one run's outcome.
 #[allow(clippy::too_many_arguments)]
 async fn record_outcome(
     store: &Store,
     backoff: &BackoffConfig,
-    source: &SourceId,
+    source: &UriId,
     status: RunStatus,
     new_items: u64,
     error: Option<String>,
@@ -308,14 +308,14 @@ async fn record_outcome(
             // note is kept, because clearing it too made a half-broken feed
             // indistinguishable from a working one.
             store
-                .sources()
+                .uris()
                 .record_success(source, new_items, error.as_deref())
                 .await?;
         }
 
         RunStatus::Failed => {
             let failures = store
-                .sources()
+                .uris()
                 .record_failure(source, error.as_deref().unwrap_or("unknown error"))
                 .await?;
 
@@ -333,10 +333,7 @@ async fn record_outcome(
             let delay = backoff.delay(effective);
             if !delay.is_zero() {
                 let until = Utc::now() + chrono::Duration::from_std(delay).unwrap_or_default();
-                store
-                    .sources()
-                    .record_failure_backoff(source, until)
-                    .await?;
+                store.uris().record_failure_backoff(source, until).await?;
                 tracing::info!(
                     %source,
                     failures,

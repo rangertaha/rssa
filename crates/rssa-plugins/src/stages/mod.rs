@@ -3,7 +3,7 @@
 //! Stages run in the order named by `[pipeline].stages`. The default order is
 //! meaningful:
 //!
-//! 1. `fields`      — apply the source's extraction rules to its HTML
+//! 1. `fields`      — apply the URI's extraction rules to its HTML
 //! 2. `normalize`   — canonicalize URLs, clean text, settle dates
 //! 3. `fingerprint` — hash the normalized fields
 //! 4. `dedupe`      — drop what is already stored

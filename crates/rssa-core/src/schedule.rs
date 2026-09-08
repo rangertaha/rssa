@@ -1,6 +1,6 @@
 //! Schedule expressions.
 //!
-//! A source carries a *list* of these — `-s '@hourly' -s '@daily'` on the CLI
+//! A URI carries a *list* of these — `-s '@hourly' -s '@daily'` on the CLI
 //! becomes two entries, and the scheduler heaps one timer per (source,
 //! schedule) pair. Supported forms:
 //!
@@ -125,7 +125,7 @@ impl FromStr for Schedule {
     }
 }
 
-/// Deterministic per-source jitter, so a thousand `@hourly` feeds do not all
+/// Deterministic per-URI jitter, so a thousand `@hourly` feeds do not all
 /// fire on the stroke of the hour.
 ///
 /// Derived from the source id rather than randomly, so a source keeps the same

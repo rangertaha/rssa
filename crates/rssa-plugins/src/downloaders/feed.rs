@@ -51,8 +51,8 @@ pub struct FeedDownloader {
 impl Downloader for FeedDownloader {
     async fn fetch(&self, ctx: &FetchCtx, target: &Target<'_>) -> Result<Fetched> {
         let request = HttpRequest {
-            etag: target.source.etag.clone(),
-            last_modified: target.source.last_modified.clone(),
+            etag: target.uri.etag.clone(),
+            last_modified: target.uri.last_modified.clone(),
             accept: Some(
                 "application/rss+xml, application/atom+xml, application/feed+json, \
                  application/xml;q=0.9, */*;q=0.8"

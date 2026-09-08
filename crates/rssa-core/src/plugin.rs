@@ -53,7 +53,7 @@
 //! from `config.toml` as `[exporters.echo] enabled = true`.
 
 use crate::error::{Error, Result};
-use crate::model::{Item, RawItem, Source, SourceId};
+use crate::model::{Item, RawItem, Uri, UriId};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -86,7 +86,7 @@ impl PluginKind {
 /// deserialize; a client wanting to read it back defines its own owned mirror.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PluginMeta {
-    /// The name used in config and in `Source::downloaders`. Must be unique per kind.
+    /// The name used in config and in `Uri::downloaders`. Must be unique per kind.
     pub name: &'static str,
     pub kind: PluginKind,
     pub version: &'static str,
@@ -138,8 +138,8 @@ impl PluginConfig {
             .map_err(|e| Error::config(format!("invalid plugin config: {e}")))
     }
 
-    /// Layer a source's per-source options over the global defaults for this
-    /// plugin. Source options win key by key, one level deep.
+    /// Layer a URI's per-URI options over the global defaults for this
+    /// plugin. Uri options win key by key, one level deep.
     pub fn merged_with(&self, overlay: &toml::Value) -> PluginConfig {
         let mut base = self.value.clone();
         if let (Some(base_tbl), Some(over_tbl)) = (base.as_table_mut(), overlay.as_table()) {
@@ -313,7 +313,7 @@ fn charset_of(content_type: &str) -> Option<String> {
 
 /// What a downloader is pointed at.
 pub struct Target<'a> {
-    pub source: &'a Source,
+    pub uri: &'a Uri,
     pub url: &'a Url,
 }
 
@@ -379,12 +379,12 @@ pub trait DownloaderFactory: Send + Sync + 'static {
     fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Downloader>>;
 }
 
-/// A unit of work moving through the pipeline: everything one source produced
+/// A unit of work moving through the pipeline: everything one URI produced
 /// in one run, after its downloaders have been merged.
 #[derive(Debug, Clone)]
 pub struct Batch {
     pub run_id: Uuid,
-    pub source: SourceId,
+    pub uri: UriId,
     pub items: Vec<Item>,
     pub stats: BatchStats,
     /// What went wrong for *some* of the downloaders on this run, when others
@@ -396,7 +396,7 @@ pub struct Batch {
     /// merge collected the errors and read them only on the empty-batch path,
     /// so a partial failure reached the exporters as an unqualified success.
     /// The run was recorded `ok` with no error, and the bookkeeper's
-    /// `record_success` then cleared the source's `failure_count` and
+    /// `record_success` then cleared the URI's `failure_count` and
     /// `last_error`. A publisher who removed their RSS endpoint while their
     /// HTML page kept working produced a source that looked perfectly healthy
     /// for ever, with half of every fetch failing and nobody told.
@@ -404,11 +404,11 @@ pub struct Batch {
 }
 
 impl Batch {
-    pub fn new(run_id: Uuid, source: SourceId, items: Vec<Item>) -> Self {
+    pub fn new(run_id: Uuid, uri: UriId, items: Vec<Item>) -> Self {
         let found = items.len() as u64;
         Self {
             run_id,
-            source,
+            uri,
             items,
             stats: BatchStats {
                 found,

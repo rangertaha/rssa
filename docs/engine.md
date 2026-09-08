@@ -16,8 +16,8 @@ are connected only by channels — no lane calls the next one directly.
 Three further tasks sit outside the flow. The
 [bookkeeper](../crates/rssa-server/src/engine/bookkeeper.rs) subscribes to the
 event bus rather than being called by a lane. It writes down what
-happened: the `run` record, the source's status, and the backoff a failing feed
-has earned. Keeping it out of the lanes means every write to a source's outcome
+happened: the `run` record, the URI's status, and the backoff a failing feed
+has earned. Keeping it out of the lanes means every write to a URI's outcome
 fields has exactly one author, so they cannot be updated from two directions and
 disagree.
 

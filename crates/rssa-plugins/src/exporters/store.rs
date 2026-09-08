@@ -65,7 +65,7 @@ impl Exporter for StoreExporter {
         // The first version returned `Ok` whenever anything at all had landed
         // — and counted a DUPLICATE as landing, so one item the `dedupe` stage
         // missed could hide forty-nine write conflicts: the run was `Ok` with
-        // no error, `record_success` cleared the source's failure count, and
+        // no error, `record_success` cleared the URI's failure count, and
         // forty-nine stories were lost with nothing but a log line. Whether the
         // run fails is the lane's decision; whether anything failed is this
         // exporter's, and it is now always told.
@@ -79,7 +79,7 @@ impl Exporter for StoreExporter {
             // partial one.
             //
             // Duplicates count as accounted for. They are `Ok(None)` — the
-            // unique index settling a race between two runs of one source —
+            // unique index settling a race between two runs of one URI —
             // and a batch of forty-nine of them plus one write conflict has
             // lost nothing: every item is in the database. Failing it recorded
             // the run `Failed` with `Fault::Ours`, which makes the bookkeeper

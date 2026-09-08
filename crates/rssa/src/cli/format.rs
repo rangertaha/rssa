@@ -6,7 +6,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rssa_client::{Feed, PluginInfo, SearchHit};
-use rssa_core::model::{display_status, Domain, ExtractRule, Item, Run, SourceStatus, Topic};
+use rssa_core::model::{display_status, Domain, ExtractRule, Item, Run, Topic, UriStatus};
 use std::io::Write;
 
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
@@ -74,13 +74,13 @@ fn short_duration_rounding_up(seconds: i64) -> String {
     }
 }
 
-pub fn status_label(status: SourceStatus) -> &'static str {
+pub fn status_label(status: UriStatus) -> &'static str {
     match status {
-        SourceStatus::New => "NEW",
-        SourceStatus::Ok => "OK",
-        SourceStatus::Error => "ERR",
-        SourceStatus::Backoff => "WAIT",
-        SourceStatus::Disabled => "OFF",
+        UriStatus::New => "NEW",
+        UriStatus::Ok => "OK",
+        UriStatus::Error => "ERR",
+        UriStatus::Backoff => "WAIT",
+        UriStatus::Disabled => "OFF",
     }
 }
 
@@ -193,7 +193,7 @@ pub fn print_feeds_filtered(feeds: &[Feed], filtered: bool) {
 ///   hourly feed — `until()` returns the word "due", which rendered as
 ///   "retrying in due".
 /// - A feed switched off keeps its `backoff_until`, `failure_count` and
-///   `last_error`, because `Sources::update` deliberately does not touch them.
+///   `last_error`, because `Uris::update` deliberately does not touch them.
 ///   So a disabled feed printed "(3 failure(s), retrying in 47m)" underneath a
 ///   row whose status column read OFF, and while `/stats` counted it as not
 ///   failing at all.

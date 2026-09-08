@@ -65,7 +65,7 @@ impl NatsExporter {
         self.options
             .subject
             .replace("{domain}", item.domain.as_str())
-            .replace("{source}", item.source.as_str())
+            .replace("{source}", item.uri.as_str())
     }
 }
 

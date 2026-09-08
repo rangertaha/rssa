@@ -12,7 +12,7 @@ use ratatui::widgets::{
     Block, Borders, Cell, Clear, Gauge, Paragraph, Row, Table, TableState, Wrap,
 };
 use ratatui::Frame;
-use rssa_core::model::{display_status, SourceStatus};
+use rssa_core::model::{display_status, UriStatus};
 
 pub fn render(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
@@ -743,13 +743,13 @@ fn items_empty_reason(app: &App) -> String {
     }
 }
 
-fn status_style(status: SourceStatus) -> (&'static str, Color) {
+fn status_style(status: UriStatus) -> (&'static str, Color) {
     match status {
-        SourceStatus::Ok => (status_label(status), Color::Green),
-        SourceStatus::Error => (status_label(status), Color::Red),
-        SourceStatus::Backoff => (status_label(status), Color::Yellow),
-        SourceStatus::New => (status_label(status), Color::Blue),
-        SourceStatus::Disabled => (status_label(status), Color::DarkGray),
+        UriStatus::Ok => (status_label(status), Color::Green),
+        UriStatus::Error => (status_label(status), Color::Red),
+        UriStatus::Backoff => (status_label(status), Color::Yellow),
+        UriStatus::New => (status_label(status), Color::Blue),
+        UriStatus::Disabled => (status_label(status), Color::DarkGray),
     }
 }
 

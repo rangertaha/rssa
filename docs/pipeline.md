@@ -4,7 +4,7 @@
 
 ## Why merge exists
 
-A source can name several downloaders:
+A URI can name several downloaders:
 
 ```bash
 rssa feed create https://example.com/x -d feed -d html
@@ -35,7 +35,7 @@ downloader reports first.
 Stages run in the order `[pipeline].stages` lists. The default order is not
 arbitrary:
 
-1. **`fields`** — apply the source's own extraction rules, pulling each field's
+1. **`fields`** — apply the URI's own extraction rules, pulling each field's
    real value out of the HTML the feed put it in. Nothing to do for a source
    with no rules, which is most of them.
 2. **`normalize`** — canonicalize the URL (strip `utm_*` and friends, lowercase
@@ -127,7 +127,7 @@ most likely to be in the language being asked for.
 
 A feed's `<description>` is often a slab of HTML with the real summary somewhere
 inside it, next to a share widget and a tracking pixel; a `<title>` sometimes
-carries the site name, the section and the headline joined by pipes. A source
+carries the site name, the section and the headline joined by pipes. A URI
 can say where its fields actually are:
 
 ```

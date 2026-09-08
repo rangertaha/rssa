@@ -3,8 +3,8 @@
 //! These deliberately do **not** depend on SurrealDB. `rssa-store` maps them to
 //! and from records, so a plugin author never links a database.
 //!
-//! The shape follows the diagram: a [`Domain`] owns a tree of [`Source`]s
-//! (the `DOMAIN -> URI -> URI` chain, via [`Source::parent`]), each source is
+//! The shape follows the diagram: a [`Domain`] owns a tree of [`Uri`]s
+//! (the `DOMAIN -> URI -> URI` chain, via [`Uri::parent`]), each URI is
 //! fetched by one or more downloaders, and each fetch yields [`RawItem`]s that
 //! the pipeline turns into [`Item`]s.
 
@@ -38,8 +38,8 @@ macro_rules! id_type {
 
 id_type!(/// Identifier of a [`Domain`] record.
     DomainId);
-id_type!(/// Identifier of a [`Source`] record.
-    SourceId);
+id_type!(/// Identifier of a [`Uri`] record.
+    UriId);
 id_type!(/// Identifier of an [`Item`] record.
     ItemId);
 id_type!(/// Identifier of a [`Topic`] record.
@@ -57,10 +57,10 @@ pub struct Domain {
     pub created_at: DateTime<Utc>,
 }
 
-/// Health of a source, as shown in the TUI's `ST` column.
+/// Health of a URI, as shown in the TUI's `ST` column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum SourceStatus {
+pub enum UriStatus {
     /// Never fetched.
     New,
     /// Last run succeeded.
@@ -73,15 +73,15 @@ pub enum SourceStatus {
     Disabled,
 }
 
-impl SourceStatus {
-    /// Whether this source is failing.
+impl UriStatus {
+    /// Whether this URI is failing.
     ///
     /// "Unhealthy" means `Error` or `Backoff` — not `Disabled`, which is a
     /// choice the user made and not a fault, and not `New`, which has not been
     /// tried yet. Both exclusions are easy to get wrong from memory, and the
     /// definition was written out at five call sites — the engine's health
     /// count, the CLI summary, the TUI header, the desktop window and a test —
-    /// before it lived here. Count failing sources through this method rather
+    /// before it lived here. Count failing URIs through this method rather
     /// than matching the variants again, so the four displays cannot disagree
     /// about how many feeds are broken.
     pub fn is_unhealthy(self) -> bool {
@@ -91,30 +91,30 @@ impl SourceStatus {
 
 /// A URI that is fetched on a schedule — the `URI` nodes in the diagram.
 ///
-/// A source names *several* downloaders. The engine runs each of them against
+/// A URI names *several* downloaders. The engine runs each of them against
 /// this URL and merges their item sets, which is the `RSS`/`HTML` fan-out and
 /// `MERGE` node from the architecture sketch.
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Source {
-    pub id: SourceId,
+pub struct Uri {
+    pub id: UriId,
     pub domain: DomainId,
     /// The URI that was discovered under this one, forming the `URI -> URI` chain.
-    pub parent: Option<SourceId>,
+    pub parent: Option<UriId>,
     pub url: Url,
     pub title: Option<String>,
     /// Names of registered downloader plugins to run, e.g. `["feed", "html"]`.
     pub downloaders: Vec<String>,
     /// Cron expressions or `@` macros. Repeatable `-s` on the CLI lands here.
     pub schedules: Vec<String>,
-    /// Per-source plugin options, keyed by plugin name.
+    /// Per-URI plugin options, keyed by plugin name.
     #[serde(default)]
     pub config: BTreeMap<String, toml::Value>,
-    /// How to pull fields out of this source's documents, when the feed's own
+    /// How to pull fields out of this URI's documents, when the feed's own
     /// values need it. Empty for the overwhelming majority of feeds.
     #[serde(default)]
     pub extract_rules: Vec<ExtractRule>,
     pub enabled: bool,
-    /// The column as stored. **Read [`Source::status`] instead**, unless you are
+    /// The column as stored. **Read [`Uri::status`] instead**, unless you are
     /// the code that writes this row.
     ///
     /// The name is deliberately awkward. Runnability has always depended on two
@@ -130,7 +130,7 @@ pub struct Source {
     /// only way this codebase has of enumerating the population a fix has to
     /// cover.
     #[serde(rename = "status")]
-    pub stored_status: SourceStatus,
+    pub stored_status: UriStatus,
     /// HTTP validators, so an unchanged feed costs one 304.
     pub etag: Option<String>,
     pub last_modified: Option<String>,
@@ -147,38 +147,37 @@ pub struct Source {
 /// The status to SHOW for a source, which is not always the one stored.
 ///
 /// Runnability has always depended on two fields — `enabled` and `status` — and
-/// only one of them was ever displayed. Nothing writes `SourceStatus::Disabled`
+/// only one of them was ever displayed. Nothing writes `UriStatus::Disabled`
 /// (the store's `update` sets `enabled` and leaves `status` alone), so
 /// `rssa feed update --disable` left the row reading `ok` and both the CLI and
 /// the TUI reported the feed healthy and green while it would never be fetched
 /// again. The whole-domain switch disables children through the same call, so
 /// turning off a site did the same thing to every feed under it.
 ///
-/// Every place that renders a source's state goes through this, and so does
-/// [`Source::is_runnable`], so the answer shown and the answer acted on cannot
+/// Every place that renders a URI's state goes through this, and so does
+/// [`Uri::is_runnable`], so the answer shown and the answer acted on cannot
 /// drift apart. That the `Disabled` variant existed with a label, a colour and
 /// no writer is what the three "declared and never consumed" guards are about.
-pub fn display_status(enabled: bool, status: SourceStatus) -> SourceStatus {
+pub fn display_status(enabled: bool, status: UriStatus) -> UriStatus {
     if enabled {
         status
     } else {
-        SourceStatus::Disabled
+        UriStatus::Disabled
     }
 }
 
-impl Source {
-    /// What this source's state actually is, and what every reader wants.
+impl Uri {
+    /// What this URI's state actually is, and what every reader wants.
     ///
     /// `enabled` and [`stored_status`](Self::stored_status) together; see that
     /// field for why reading it directly is a mistake with a history.
-    pub fn status(&self) -> SourceStatus {
+    pub fn status(&self) -> UriStatus {
         display_status(self.enabled, self.stored_status)
     }
 
-    /// Whether the scheduler should consider this source right now.
+    /// Whether the scheduler should consider this URI right now.
     pub fn is_runnable(&self, now: DateTime<Utc>) -> bool {
-        self.status() != SourceStatus::Disabled
-            && self.backoff_until.is_none_or(|until| now >= until)
+        self.status() != UriStatus::Disabled && self.backoff_until.is_none_or(|until| now >= until)
     }
 }
 
@@ -358,11 +357,11 @@ impl RuleKind {
 /// itself up the backoff curve for a fault it can never recover from.
 ///
 /// **[`FetchableUrl::of`] is the only way to make one, and
-/// `Sources::create` takes nothing else.** That is the point: the check was
+/// `Uris::create` takes nothing else.** That is the point: the check was
 /// re-implemented at each entry point instead, and the copies drifted —
 /// `POST /api/v1/feeds` had one, the domain-scan handler had another that also
 /// accepted a bare host, the `normalize` stage a third, and the path that
-/// creates sources from *remote markup* had none at all. A publisher's page
+/// creates URIs from *remote markup* had none at all. A publisher's page
 /// advertising `<link rel="alternate" href="ftp://...">` created a feed rssa
 /// could never fetch. This is the same move that retired the domain-key
 /// disagreement: one producer, and the compiler enumerates the callers.
@@ -473,7 +472,7 @@ pub enum MediaKind {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Item {
     pub id: Option<ItemId>,
-    pub source: SourceId,
+    pub uri: UriId,
     pub domain: DomainId,
     pub url: String,
     pub guid: Option<String>,
@@ -499,11 +498,11 @@ pub struct Item {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-/// One execution of one source, for history and for the TUI's activity view.
+/// One execution of one URI, for history and for the TUI's activity view.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
     pub id: String,
-    pub source: SourceId,
+    pub uri: UriId,
     pub trigger: Trigger,
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,

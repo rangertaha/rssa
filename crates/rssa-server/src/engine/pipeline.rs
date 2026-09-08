@@ -126,7 +126,7 @@ async fn process_one(
 ) -> ControlFlow<()> {
     {
         let run_id = batch.run_id;
-        let source = batch.source.clone();
+        let source = batch.uri.clone();
         let stats = batch.stats.clone();
         let partial_error = batch.partial_error.clone();
 
@@ -137,7 +137,7 @@ async fn process_one(
                     // run here, since the exporter lane will never see it.
                     events.publish(rssa_core::bus::Event::RunFinished {
                         run_id,
-                        source,
+                        uri: source,
                         status: rssa_core::model::RunStatus::Ok,
                         stats: processed.stats,
                         elapsed_ms: 0,
@@ -162,7 +162,7 @@ async fn process_one(
                     // forever, which is the defect the drain exists to avoid.
                     events.publish(rssa_core::bus::Event::RunFinished {
                         run_id,
-                        source,
+                        uri: source,
                         status: rssa_core::model::RunStatus::Failed,
                         stats: returned.0.stats,
                         elapsed_ms: 0,
@@ -187,7 +187,7 @@ async fn process_one(
                 };
                 events.publish(rssa_core::bus::Event::RunFinished {
                     run_id,
-                    source,
+                    uri: source,
                     status,
                     stats,
                     elapsed_ms: 0,

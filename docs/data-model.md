@@ -37,7 +37,7 @@ became a feed that failed on every run for ever. The interesting fields:
 - `etag` / `last_modified` — HTTP validators, so the next fetch is conditional.
 - `status`, `failure_count`, `backoff_until` — the health machinery the
   [scheduler](scheduler.md) reads.
-- `extract_rules[]` — where this source's fields really are, when the feed puts
+- `extract_rules[]` — where this URI's fields really are, when the feed puts
   them inside HTML. Each rule is a field, a type (`css`, `xpath`, `regex`) and a
   value, with nested `rules[]` asked of what the parent matched. Applied by the
   [`fields` stage](pipeline.md); edited with `rssa feed rules`.
@@ -78,7 +78,7 @@ refused rather than silently duplicated.
 `item_fingerprint` makes deduplication a **database guarantee** rather than a hope. The
 `dedupe` stage is an optimisation on top of it: it avoids doing work that would
 be thrown away, but correctness does not depend on it. Two concurrent runs of
-one source race, and only the database can settle that.
+one URI race, and only the database can settle that.
 
 ## Full-text search
 

@@ -3,14 +3,14 @@
 mod domains;
 mod items;
 mod runs;
-mod sources;
 mod topics;
+mod uris;
 
 pub use domains::{DomainKey, Domains};
 pub use items::{ItemFilter, Items, SearchHit};
 pub use runs::Runs;
-pub use sources::{SourceUpdate, Sources};
 pub use topics::Topics;
+pub use uris::{UriUpdate, Uris};
 
 use rssa_core::Error;
 
@@ -22,8 +22,8 @@ use rssa_core::Error;
 /// exactly that independence elsewhere, via `take_errors()`. For a cascade that
 /// is the wrong default and it was silently in force:
 ///
-/// `Sources::delete` sent four statements — delete the items, delete the runs,
-/// detach the children, delete the source. If the first hit a write conflict
+/// `Uris::delete` sent four statements — delete the items, delete the runs,
+/// detach the children, delete the URI. If the first hit a write conflict
 /// with the ingest pipeline (which is precisely when a delete is contended),
 /// the other three still committed. The source was gone and its items were
 /// still there, each pointing at a record that no longer existed: invisible to
@@ -34,7 +34,7 @@ use rssa_core::Error;
 /// happen.
 ///
 /// Any `query()` with more than one statement in this crate goes through here.
-/// `a_multi_statement_query_is_atomic` in the store's tests walks the source
+/// `a_multi_statement_query_is_atomic` in the store's tests walks the URI
 /// and fails if one does not, because "remember to wrap it" is exactly the kind
 /// of instruction that gets forgotten by the third cascade.
 pub(crate) fn atomic(statements: &str) -> String {

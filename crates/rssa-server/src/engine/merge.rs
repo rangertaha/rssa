@@ -17,7 +17,7 @@
 
 use chrono::Utc;
 use rssa_core::bus::{DownloadResult, Event, EventBus, SchedulerCmd};
-use rssa_core::model::{DomainId, Item, RawItem, RunStatus, SourceId};
+use rssa_core::model::{DomainId, Item, RawItem, RunStatus, UriId};
 use rssa_core::plugin::{Batch, BatchStats};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
@@ -25,7 +25,7 @@ use uuid::Uuid;
 
 /// Results accumulated for one run, until every downloader has reported.
 struct Pending {
-    source: SourceId,
+    uri: UriId,
     domain: DomainId,
     expected: usize,
     /// How many downloaders have reported, whatever they reported.
@@ -47,7 +47,7 @@ struct Pending {
     all_transient: bool,
     /// Whether every failure so far was ours rather than the publisher's — a
     /// downloader that panicked, not a publisher that refused us. Only a
-    /// publisher's fault reaches the source's health and its backoff.
+    /// publisher's fault reaches the URI's health and its backoff.
     all_ours: bool,
     /// Set when at least one downloader answered 304.
     any_not_modified: bool,
@@ -89,7 +89,7 @@ pub async fn run(
 
         let run_id = result.run_id;
         let entry = pending.entry(run_id).or_insert_with(|| Pending {
-            source: result.source.clone(),
+            uri: result.uri.clone(),
             domain: result.domain.clone(),
             expected: result.expected,
             reported: 0,
@@ -112,7 +112,7 @@ pub async fn run(
                 // Adopt the feed's own title when the source has none.
                 //
                 // Every downloader has always reported this and nothing ever
-                // read it, so a source's title was only ever what a human
+                // read it, so a URI's title was only ever what a human
                 // typed — which is almost never, since `feed create` takes a
                 // URL. Two filters match on it (`GET /feeds?q=` and the TUI's
                 // F4), so `rssa feed list -q "Hacker News"` matched nothing.
@@ -125,24 +125,24 @@ pub async fn run(
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                 {
-                    if let Err(e) = adopt_title(&store, &result.source, title).await {
-                        tracing::debug!(source = %result.source, "could not store the title: {e}");
+                    if let Err(e) = adopt_title(&store, &result.uri, title).await {
+                        tracing::debug!(source = %result.uri, "could not store the title: {e}");
                     }
                 }
 
-                // Store the HTTP validators so the next fetch of this source can
+                // Store the HTTP validators so the next fetch of this URI can
                 // be conditional. This task is the only one that sees them.
                 if fetched.cache.etag.is_some() || fetched.cache.last_modified.is_some() {
                     if let Err(e) = store
-                        .sources()
+                        .uris()
                         .set_cache_hints(
-                            &result.source,
+                            &result.uri,
                             fetched.cache.etag.clone(),
                             fetched.cache.last_modified.clone(),
                         )
                         .await
                     {
-                        tracing::debug!(source = %result.source, "could not store validators: {e}");
+                        tracing::debug!(source = %result.uri, "could not store validators: {e}");
                     }
                 }
                 // URIs the downloader found beneath this one become child
@@ -153,7 +153,7 @@ pub async fn run(
                         &store,
                         &commands,
                         &events,
-                        &result.source,
+                        &result.uri,
                         &fetched.discovered,
                     )
                     .await;
@@ -180,7 +180,7 @@ pub async fn run(
         }
 
         let Pending {
-            source,
+            uri: source,
             domain,
             contributions,
             errors,
@@ -195,7 +195,7 @@ pub async fn run(
 
         // Did EVERY downloader fail, or only some of them?
         //
-        // The difference decides whether the run is the source's failure, and
+        // The difference decides whether the run is the URI's failure, and
         // the empty-items path below used to ask only `!errors.is_empty()`.
         // Consider the arrangement this lane exists for: `-d feed -d html`,
         // where the publisher has removed `/feed.xml` but the page still works.
@@ -219,7 +219,7 @@ pub async fn run(
         // pipeline. An unchanged feed takes this path on almost every poll.
         if items.is_empty() {
             let status = if !errors.is_empty() && all_cancelled {
-                // We stopped it, so it is not the source's failure.
+                // We stopped it, so it is not the URI's failure.
                 RunStatus::Skipped
             } else if every_downloader_failed && !errors.is_empty() {
                 RunStatus::Failed
@@ -230,7 +230,7 @@ pub async fn run(
             };
             events.publish(Event::RunFinished {
                 run_id,
-                source,
+                uri: source,
                 status,
                 stats: BatchStats {
                     found,
@@ -239,7 +239,7 @@ pub async fn run(
                 },
                 elapsed_ms: started.elapsed().as_millis() as u64,
                 // Reported either way: a partial failure that does not fail the
-                // run still has to reach the source's record, or `record_success`
+                // run still has to reach the URI's record, or `record_success`
                 // clears `last_error` and a publisher who has removed one of two
                 // endpoints looks perfectly healthy for ever.
                 error: (!errors.is_empty()).then(|| {
@@ -272,7 +272,7 @@ pub async fn run(
         // exporter's `RunFinished` can say so; dropping it here reported a
         // publisher who had removed their RSS endpoint as perfectly healthy,
         // for ever, because `record_success` clears `last_error`. A cancelled
-        // fetch is left out: we stopped it, so it is not the source's fault.
+        // fetch is left out: we stopped it, so it is not the URI's fault.
         batch.partial_error = (!errors.is_empty() && !all_cancelled)
             .then(|| format!("some downloaders failed: {}", errors.join("; ")));
 
@@ -302,7 +302,7 @@ const MAX_ADOPTED_TITLE: usize = 200;
 /// better than an empty name.
 async fn adopt_title(
     store: &rssa_store::Store,
-    source: &SourceId,
+    source: &UriId,
     title: &str,
 ) -> rssa_core::Result<()> {
     let cleaned = rssa_plugins::stages::normalize::clean_text(title);
@@ -314,7 +314,7 @@ async fn adopt_title(
         return Ok(());
     }
 
-    let Some(existing) = store.sources().get(source).await? else {
+    let Some(existing) = store.uris().get(source).await? else {
         return Ok(());
     };
     if existing.title.is_some() {
@@ -322,10 +322,10 @@ async fn adopt_title(
     }
 
     store
-        .sources()
+        .uris()
         .update(
             source,
-            rssa_store::repo::SourceUpdate {
+            rssa_store::repo::UriUpdate {
                 clear_title: false,
                 title: Some(cleaned),
                 ..Default::default()
@@ -361,14 +361,14 @@ async fn register_discovered(
     store: &rssa_store::Store,
     commands: &mpsc::Sender<SchedulerCmd>,
     events: &EventBus,
-    parent_id: &SourceId,
+    parent_id: &UriId,
     discovered: &[url::Url],
 ) {
-    let Ok(Some(parent)) = store.sources().get(parent_id).await else {
+    let Ok(Some(parent)) = store.uris().get(parent_id).await else {
         return;
     };
     for url in discovered.iter().take(MAX_DISCOVERED_PER_RUN) {
-        match store.sources().by_url(url).await {
+        match store.uris().by_url(url).await {
             Ok(Some(_)) => continue,
             Ok(None) => {}
             Err(e) => {
@@ -381,7 +381,7 @@ async fn register_discovered(
         // much as anywhere: `<link rel="alternate" href="ftp://…">` used to
         // create a feed the scheduler could never fetch, which then failed on
         // every run for ever. `FetchableUrl` is the one producer for that
-        // judgement now, and `Sources::create` takes nothing else.
+        // judgement now, and `Uris::create` takes nothing else.
         let fetchable = match rssa_core::model::FetchableUrl::of(url) {
             Ok(url) => url,
             Err(e) => {
@@ -391,7 +391,7 @@ async fn register_discovered(
         };
 
         let created = store
-            .sources()
+            .uris()
             // The domain is derived from the feed's OWN url now, inside
             // `create`. Passing the parent's filed a feed advertised on another
             // host — `feeds.<brand>.com`, a CDN split — under the parent's
@@ -409,8 +409,8 @@ async fn register_discovered(
         match created {
             Ok(source) => {
                 tracing::info!(%url, parent = %parent_id, "discovered a new URI");
-                events.publish(Event::SourceDiscovered {
-                    source: source.id.clone(),
+                events.publish(Event::UriDiscovered {
+                    uri: source.id.clone(),
                     parent: Some(parent_id.clone()),
                     url: url.to_string(),
                     at: Utc::now(),
@@ -431,7 +431,7 @@ async fn register_discovered(
 /// folded field by field, preferring the richer value.
 pub fn merge(
     contributions: Vec<(String, Vec<RawItem>)>,
-    source: &SourceId,
+    source: &UriId,
     domain: &DomainId,
 ) -> Vec<Item> {
     let now = Utc::now();
@@ -545,10 +545,10 @@ fn fold(item: &mut Item, raw: RawItem) {
     }
 }
 
-fn to_item(raw: RawItem, source: &SourceId, domain: &DomainId, now: chrono::DateTime<Utc>) -> Item {
+fn to_item(raw: RawItem, source: &UriId, domain: &DomainId, now: chrono::DateTime<Utc>) -> Item {
     Item {
         id: None,
-        source: source.clone(),
+        uri: source.clone(),
         domain: domain.clone(),
         url: raw.url.unwrap_or_default(),
         guid: raw.guid,

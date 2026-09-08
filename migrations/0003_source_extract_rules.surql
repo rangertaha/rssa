@@ -1,4 +1,4 @@
--- Per-source extraction rules.
+-- Per-URI extraction rules.
 --
 -- A feed's own field values are often HTML with the real value somewhere
 -- inside — a `<description>` wrapping a share widget around two sentences of
@@ -9,4 +9,4 @@
 -- FLEXIBLE because the rule tree's shape belongs to the extractor, and because
 -- it nests: SCHEMAFULL cannot describe a recursive object and there is nothing
 -- gained by pretending otherwise.
-DEFINE FIELD IF NOT EXISTS extract_rules ON source TYPE array<object> FLEXIBLE DEFAULT [];
+DEFINE FIELD IF NOT EXISTS extract_rules ON uri TYPE array<object> FLEXIBLE DEFAULT [];

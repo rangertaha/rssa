@@ -28,7 +28,7 @@ Supported macros: `@yearly` / `@annually`, `@monthly`, `@weekly`, `@daily` /
 
 An expression that will not parse is rejected by the API, so the error reaches
 the person who typed it. If one somehow gets into the database, the scheduler
-skips *that expression* with a warning and keeps the source's others — one bad
+skips *that expression* with a warning and keeps the URI's others — one bad
 string should not silently stop a feed.
 
 ## Why hand-rolled
@@ -63,7 +63,7 @@ thousand `@hourly` feeds from stampeding on the stroke of the hour.
 
 ## Backoff
 
-A source that keeps failing is retried ever less often:
+A URI that keeps failing is retried ever less often:
 
 ```toml
 [scheduler.backoff]

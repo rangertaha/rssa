@@ -35,7 +35,7 @@
 //! * **Events** are a `broadcast` and are lossy by design: a lagging TUI misses
 //!   frames, it never stalls the engine.
 
-use crate::model::{DomainId, ItemId, RunStatus, Source, SourceId, Trigger};
+use crate::model::{DomainId, ItemId, RunStatus, Trigger, Uri, UriId};
 use crate::plugin::{Batch, BatchStats, Fetched, Health, PluginKind};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -53,12 +53,12 @@ pub mod capacity {
     pub const SCHEDULER_CMDS: usize = 64;
 }
 
-/// Scheduler -> downloader pool. One job is one source due for one run, to be
+/// Scheduler -> downloader pool. One job is one URI due for one run, to be
 /// fetched by every downloader it names.
 #[derive(Debug, Clone)]
 pub struct FetchJob {
     pub run_id: Uuid,
-    pub source: Arc<Source>,
+    pub uri: Arc<Uri>,
     /// Which schedule expression fired, for the run record. `None` for manual runs.
     pub schedule: Option<String>,
     pub trigger: Trigger,
@@ -66,10 +66,10 @@ pub struct FetchJob {
 }
 
 impl FetchJob {
-    pub fn new(source: Arc<Source>, trigger: Trigger, schedule: Option<String>) -> Self {
+    pub fn new(uri: Arc<Uri>, trigger: Trigger, schedule: Option<String>) -> Self {
         Self {
             run_id: Uuid::new_v4(),
-            source,
+            uri,
             schedule,
             trigger,
             queued_at: Utc::now(),
@@ -77,7 +77,7 @@ impl FetchJob {
     }
 
     pub fn url(&self) -> &Url {
-        &self.source.url
+        &self.uri.url
     }
 }
 
@@ -86,7 +86,7 @@ impl FetchJob {
 #[derive(Debug)]
 pub struct DownloadResult {
     pub run_id: Uuid,
-    pub source: SourceId,
+    pub uri: UriId,
     /// Carried on the result rather than looked up, so the merge task cannot
     /// work from a stale snapshot of which source belongs to which domain.
     pub domain: DomainId,
@@ -116,7 +116,7 @@ pub struct DownloadError {
     /// A downloader returning an error is the publisher's business — a 404, a
     /// refused connection, a document that is not a feed — and that is the
     /// default. A downloader that *panics* is ours, and marking it so is what
-    /// keeps it off the source's record: `transient` alone does not, since the
+    /// keeps it off the URI's record: `transient` alone does not, since the
     /// bookkeeper still calls `record_failure` for a transient fault. Without
     /// this, a parser bug on one publisher's document raised that feed's
     /// failure count and its backoff on every poll until it saturated at six
@@ -149,12 +149,12 @@ impl From<&crate::Error> for DownloadError {
 /// re-plans immediately instead of waiting for its next tick.
 #[derive(Debug, Clone)]
 pub enum SchedulerCmd {
-    /// A source was created or its schedules changed.
-    Upsert(SourceId),
-    /// A source was deleted or disabled.
-    Remove(SourceId),
-    /// Run this source now, ignoring its schedule and any active backoff.
-    FetchNow(SourceId),
+    /// A URI was created or its schedules changed.
+    Upsert(UriId),
+    /// A URI was deleted or disabled.
+    Remove(UriId),
+    /// Run this URI now, ignoring its schedule and any active backoff.
+    FetchNow(UriId),
     /// Re-read every source from the database.
     Reload,
 }
@@ -166,14 +166,14 @@ pub enum SchedulerCmd {
 pub enum Event {
     RunStarted {
         run_id: Uuid,
-        source: SourceId,
+        uri: UriId,
         url: String,
         trigger: Trigger,
         at: DateTime<Utc>,
     },
     RunFinished {
         run_id: Uuid,
-        source: SourceId,
+        uri: UriId,
         status: RunStatus,
         stats: BatchStats,
         elapsed_ms: u64,
@@ -203,18 +203,18 @@ pub enum Event {
     /// them to its list without refetching.
     ItemsStored {
         run_id: Uuid,
-        source: SourceId,
+        uri: UriId,
         items: Vec<ItemId>,
         at: DateTime<Utc>,
     },
-    /// A source's record changed — status, schedules, backoff.
-    SourceUpdated { source: SourceId, at: DateTime<Utc> },
-    /// A source was removed.
-    SourceRemoved { source: SourceId, at: DateTime<Utc> },
+    /// A URI's record changed — status, schedules, backoff.
+    UriUpdated { uri: UriId, at: DateTime<Utc> },
+    /// A URI was removed.
+    UriRemoved { uri: UriId, at: DateTime<Utc> },
     /// A URI was discovered beneath a domain during a scan.
-    SourceDiscovered {
-        source: SourceId,
-        parent: Option<SourceId>,
+    UriDiscovered {
+        uri: UriId,
+        parent: Option<UriId>,
         url: String,
         at: DateTime<Utc>,
     },
@@ -224,7 +224,7 @@ pub enum Event {
     /// telling someone to raise `engine.fetch_jobs` when the real fault was a
     /// database blip sends them to fix the wrong thing.
     JobDropped {
-        source: SourceId,
+        uri: UriId,
         /// Defaulted so an event from a server predating this field still
         /// decodes — a queue overflow was the only cause that existed then, so
         /// that is the honest default rather than a placeholder.
@@ -256,7 +256,7 @@ pub enum Event {
 
 /// Who is to blame for a failed run.
 ///
-/// Only [`Fault::Publisher`] reaches the source's health: its failure count,
+/// Only [`Fault::Publisher`] reaches the URI's health: its failure count,
 /// its `status`, and the backoff curve that decides when it is next polled.
 /// A failure of ours is recorded on the run so an operator can see it, and
 /// costs the feed nothing — it did nothing wrong, and holding a hundred healthy

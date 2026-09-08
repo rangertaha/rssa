@@ -2,7 +2,7 @@
 
 ![Fan-out, merge, and the stage chain](diagrams/pipeline.svg)
 
-A downloader turns a URI into items. A source names one or more; when it names
+A downloader turns a URI into items. A URI names one or more; when it names
 more than one they run concurrently and their results are
 [merged](pipeline.md).
 
@@ -23,7 +23,7 @@ https://example.com` points at a *page*, not a feed. Rather than just failing,
 the downloader notices it received HTML and reports the feeds that page
 advertises, which then become child sources.
 
-The downloader sends `If-None-Match` and `If-Modified-Since` from the source's
+The downloader sends `If-None-Match` and `If-Modified-Since` from the URI's
 stored validators, so an unchanged feed costs a 304 with no body. That is the
 normal outcome of most polls.
 

@@ -150,7 +150,7 @@ pub struct SchedulerConfig {
     pub max_concurrent: usize,
     /// Politeness: simultaneous fetches against one host.
     pub per_host_concurrent: usize,
-    /// Spread each source's fire time by up to this much, derived from its id.
+    /// Spread each URI's fire time by up to this much, derived from its id.
     #[serde(with = "humantime_serde")]
     pub jitter: Duration,
     /// How long one downloader gets before it is abandoned.

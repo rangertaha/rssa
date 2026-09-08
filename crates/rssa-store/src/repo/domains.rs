@@ -3,7 +3,7 @@
 use crate::dto::{table, DomainRow};
 use crate::repo::{atomic, db_err};
 use crate::Store;
-use rssa_core::model::{Domain, DomainId, SourceId};
+use rssa_core::model::{Domain, DomainId, UriId};
 use rssa_core::{Error, Result};
 use surrealdb::types::{Datetime, RecordId};
 use url::Url;
@@ -161,7 +161,7 @@ impl<'a> Domains<'a> {
 
     /// Delete a domain and everything beneath it, in one transaction.
     ///
-    /// The API used to do this as a loop of independent `Sources::delete`
+    /// The API used to do this as a loop of independent `Uris::delete`
     /// calls followed by the domain delete. Each of those is atomic on its own,
     /// but the sequence is not: a write conflict on the eleventh source — which
     /// is exactly what a delete contending with the ingest pipeline gets —
@@ -170,26 +170,26 @@ impl<'a> Domains<'a> {
     /// "an error", which sounds like "nothing happened", and nothing said which
     /// half had survived.
     ///
-    /// A source's children may live under another domain, so they are detached
-    /// rather than deleted, exactly as in [`Sources::delete`].
+    /// A URI's children may live under another domain, so they are detached
+    /// rather than deleted, exactly as in [`Uris::delete`].
     ///
-    /// [`Sources::delete`]: crate::repo::Sources::delete
-    /// Returns the sources it removed, so the caller can tell the scheduler and
+    /// [`Uris::delete`]: crate::repo::Uris::delete
+    /// Returns the URIs it removed, so the caller can tell the scheduler and
     /// the clients about exactly those — a list taken before the transaction
     /// would miss a feed created under the domain in between, which the cascade
     /// deletes and nobody is then told about, leaving the scheduler firing at a
     /// row that no longer exists.
-    pub async fn delete_cascade(&self, id: &DomainId) -> Result<Vec<SourceId>> {
+    pub async fn delete_cascade(&self, id: &DomainId) -> Result<Vec<UriId>> {
         let mut res = self
             .store
             .db()
             .query(atomic(
-                "LET $doomed = (SELECT VALUE id FROM source
+                "LET $doomed = (SELECT VALUE id FROM uri
                                 WHERE domain = type::record($tb, $id));
-                 DELETE item WHERE source IN $doomed;
-                 DELETE run  WHERE source IN $doomed;
-                 UPDATE source SET parent = NONE WHERE parent IN $doomed;
-                 DELETE source WHERE domain = type::record($tb, $id);
+                 DELETE item WHERE uri IN $doomed;
+                 DELETE run  WHERE uri IN $doomed;
+                 UPDATE uri SET parent = NONE WHERE parent IN $doomed;
+                 DELETE uri WHERE domain = type::record($tb, $id);
                  DELETE type::record($tb, $id);
                  RETURN $doomed;",
             ))
@@ -211,7 +211,7 @@ impl<'a> Domains<'a> {
             .map_err(|e| db_err("deleting a domain and its feeds", e))?;
         Ok(doomed
             .into_iter()
-            .map(|id| SourceId::new(crate::dto::key_of(&id)))
+            .map(|id| UriId::new(crate::dto::key_of(&id)))
             .collect())
     }
 
