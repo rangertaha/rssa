@@ -1,0 +1,275 @@
+# schema.org structured data, as Google documents it for articles.
+# https://developers.google.com/search/docs/appearance/structured-data/article
+#
+# Google accepts three types — `Article`, `NewsArticle` and `BlogPosting` — and
+# each appears below with a leading `*`, which matches any type ENDING in that
+# name.
+#
+# That is not laziness, it is the hierarchy. schema.org types have subtypes and
+# a publisher may use any of them: `NewsArticle` alone has six
+# (`ReportageNewsArticle`, `OpinionNewsArticle`, `AnalysisNewsArticle`,
+# `BackgroundNewsArticle`, `ReviewNewsArticle`, `AskPublicNewsArticle`) and BBC
+# emits `ReportageNewsArticle` on every story it publishes. Matched exactly,
+# every one of those pages reads as having no article on it — the rules find
+# nothing, the chain falls through to `<h1>`, and the JSON-LD sitting right
+# there is never consulted. The failure is total and completely silent.
+#
+# `*` only leads and only matches a suffix, so these stay narrow: the
+# `Organization`, `WebSite` and `BreadcrumbList` objects beside the article on
+# the same page match none of them, which is the specific way JSON-LD rules go
+# wrong.
+#
+# == Why it sits below the meta tags
+#
+# It carries more than they do, and it is more often wrong. A single page
+# routinely holds an `Organization`, a `WebSite`, a `BreadcrumbList` and a
+# `WebPage` alongside the article, so a path that matches the wrong object is
+# confidently wrong in a way a missing `og:title` is not. Generators also emit
+# stale copies: the JSON-LD is assembled once at publish and the visible page is
+# re-rendered, so when they disagree the JSON-LD is usually the older of the two.
+#
+# Measured on a random sample of the shipped feeds, some form of JSON-LD was
+# present on 67% of article pages and a `datePublished` on 50% — three times the
+# rate of `article:published_time`. For dates this is the workhorse, not the
+# fallback, whatever its priority says.
+#
+# == Google's recommended set, and what maps
+#
+# `headline`, `image`, `datePublished`, `dateModified`, `author` (an array,
+# "list each author in their own author field"), `author.name`, `author.url`.
+# Everything here maps except `author.url`, which has no property, and the
+# `publisher` object, which describes the site rather than the story.
+#
+# `description`, `inLanguage` and `url` are NOT in Google's recommended list but
+# are in schema.org and are widely emitted, so they are read where present.
+
+name = "schema-org"
+description = "schema.org Article / NewsArticle / BlogPosting in JSON-LD, plus the older itemprop microdata"
+
+# ---------------------------------------------------------------------- title
+#
+# `*NewsArticle` before `*Article` where both are listed: a page emitting
+# `NewsArticle` matches both, and the more specific name is the one its author
+# chose. They agree in practice, so this settles a tie rather than a conflict.
+
+[[rules]]
+field = "title"
+type = "jsonld"
+value = "*NewsArticle/headline"
+priority = 10
+
+[[rules]]
+field = "title"
+type = "jsonld"
+value = "*Article/headline"
+priority = 10
+
+[[rules]]
+field = "title"
+type = "jsonld"
+value = "*Posting/headline"
+priority = 10
+
+# -------------------------------------------------------------------- summary
+
+[[rules]]
+field = "summary"
+type = "jsonld"
+value = "*NewsArticle/description"
+priority = 10
+
+[[rules]]
+field = "summary"
+type = "jsonld"
+value = "*Article/description"
+priority = 10
+
+[[rules]]
+field = "summary"
+type = "jsonld"
+value = "*Posting/description"
+priority = 10
+
+# --------------------------------------------------------------------- author
+#
+# `author` is an array of Person or Organization. The lookup steps into a list
+# before reading a key, so `author.name` reads the first author whether the
+# generator emitted one object or several — which is the right answer for a
+# single-valued property, and the reason a multi-author byline is truncated
+# rather than concatenated into something nobody wrote.
+
+[[rules]]
+field = "author"
+type = "jsonld"
+value = "*NewsArticle/author.name"
+priority = 10
+
+[[rules]]
+field = "author"
+type = "jsonld"
+value = "*Article/author.name"
+priority = 10
+
+[[rules]]
+field = "author"
+type = "jsonld"
+value = "*Posting/author.name"
+priority = 10
+
+# ------------------------------------------------------------------------ url
+
+[[rules]]
+field = "url"
+type = "jsonld"
+value = "*NewsArticle/url"
+priority = 10
+
+[[rules]]
+field = "url"
+type = "jsonld"
+value = "*Article/url"
+priority = 10
+
+[[rules]]
+field = "url"
+type = "jsonld"
+value = "*Posting/url"
+priority = 10
+
+# ---------------------------------------------------------------------- dates
+
+[[rules]]
+field = "published_at"
+type = "jsonld"
+value = "*NewsArticle/datePublished"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "published_at"
+type = "jsonld"
+value = "*Article/datePublished"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "published_at"
+type = "jsonld"
+value = "*Posting/datePublished"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "modified_at"
+type = "jsonld"
+value = "*NewsArticle/dateModified"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "modified_at"
+type = "jsonld"
+value = "*Article/dateModified"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "modified_at"
+type = "jsonld"
+value = "*Posting/dateModified"
+priority = 10
+validation = '^\d{4}-\d{2}-\d{2}'
+
+# ---------------------------------------------------------------------- image
+#
+# Two spellings per type, because `image` is "repeated ImageObject or URL
+# array": a generator may write the URL directly or wrap it in an ImageObject.
+# The object form is tried first — where both shapes could match, the one with a
+# `url` key is the one that was written deliberately.
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*NewsArticle/image.url"
+priority = 10
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*NewsArticle/image"
+priority = 9
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*Article/image.url"
+priority = 10
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*Article/image"
+priority = 9
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*Posting/image.url"
+priority = 10
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*Posting/image"
+priority = 9
+
+# ----------------------------------------------------------------------- lang
+
+[[rules]]
+field = "lang"
+type = "jsonld"
+value = "*NewsArticle/inLanguage"
+priority = 10
+
+[[rules]]
+field = "lang"
+type = "jsonld"
+value = "*Article/inLanguage"
+priority = 10
+
+# ------------------------------------------------------- itemprop (microdata)
+#
+# schema.org's original in-HTML syntax, which predates JSON-LD and is still on
+# 29% of the sample — usually on sites whose templates were written once and
+# have not been revisited.
+#
+# Lower than JSON-LD, for one reason: these selectors do not check the enclosing
+# `itemtype`, so `[itemprop="headline"]` matches an itemprop belonging to ANY
+# item on the page, not necessarily the article. That is the same
+# wrong-object hazard JSON-LD has, without the type name to guard it.
+
+[[rules]]
+field = "title"
+type = "css"
+value = '[itemprop="headline"]'
+priority = 5
+
+[[rules]]
+field = "author"
+type = "css"
+value = '[itemprop="author"] [itemprop="name"]'
+priority = 5
+
+[[rules]]
+field = "published_at"
+type = "attr"
+value = '[itemprop="datePublished"]@content'
+priority = 5
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "modified_at"
+type = "attr"
+value = '[itemprop="dateModified"]@content'
+priority = 5
+validation = '^\d{4}-\d{2}-\d{2}'

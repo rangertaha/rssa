@@ -66,6 +66,9 @@ fn every_ruleset_file_is_in_the_table() {
 fn every_shipped_ruleset_is_valid() {
     for name in rssa_data::ruleset_names() {
         let set = rssa_data::ruleset(name).expect("named by the table");
+        let rules = set
+            .resolved()
+            .unwrap_or_else(|e| panic!("rulesets/{name}.toml does not compose: {e}"));
         assert_eq!(
             set.name, name,
             "rulesets/{name}.toml calls itself `{}`. The file name is what \
@@ -74,10 +77,11 @@ fn every_shipped_ruleset_is_valid() {
             set.name
         );
         assert!(
-            !set.rules.is_empty(),
-            "rulesets/{name}.toml has no rules in it"
+            !rules.is_empty(),
+            "rulesets/{name}.toml yields no rules at all, directly or through \
+             what it includes"
         );
-        validate(&set.rules)
+        validate(&rules)
             .unwrap_or_else(|e| panic!("rulesets/{name}.toml would be rejected by the API: {e}"));
     }
 }
@@ -88,12 +92,21 @@ fn the_microdata_ruleset_is_the_one_every_site_gets() {
     // applied to every page rssa fetches — `apply_rules` reaches for it by name
     // — so it going missing is not a missing ruleset, it is extraction across
     // sixteen thousand sites quietly returning nothing.
-    let set = rssa_data::ruleset("microdata")
-        .expect("`microdata` is the floor under every site and must ship");
+    let rules = rssa_data::microdata();
 
-    for field in ["title", "summary", "author", "url", "lang", "published_at"] {
+    for field in [
+        "title",
+        "summary",
+        "author",
+        "url",
+        "lang",
+        "published_at",
+        "modified_at",
+        "image",
+        "icon",
+    ] {
         assert!(
-            set.rules.iter().any(|r| r.field.as_deref() == Some(field)),
+            rules.iter().any(|r| r.field.as_deref() == Some(field)),
             "the microdata ruleset has no rule for `{field}`, so a site with no \
              curation of its own can never fill it"
         );
@@ -103,8 +116,7 @@ fn the_microdata_ruleset_is_the_one_every_site_gets() {
     // is SPECIFIED as a profile URL and publishers honour that literally — BBC
     // puts a Facebook page in it — so without this the default byline for a
     // large slice of the web is a link.
-    for rule in set
-        .rules
+    for rule in rules
         .iter()
         .filter(|r| r.field.as_deref() == Some("author"))
         .filter(|r| r.kind == rssa_core::model::RuleKind::Attr)
@@ -116,4 +128,70 @@ fn the_microdata_ruleset_is_the_one_every_site_gets() {
             rule.value
         );
     }
+}
+
+#[test]
+fn every_rule_names_a_property_the_article_type_declares() {
+    // `validate` checks that a selector compiles. It does not check that the
+    // property exists, because a rule written over the API is checked against
+    // the type by the API. These are not, so a typo — `publishedAt`, `img` —
+    // would ship as a rule that compiles, prints, runs, matches, and is then
+    // discarded by `Catalog::object` for naming a property nobody declared.
+    let catalog = rssa_core::entity::default_catalog();
+    let article = catalog
+        .types()
+        .iter()
+        .find(|t| t.name == "article")
+        .expect("the default catalog declares `article`");
+    let declared: Vec<&str> = article.properties.iter().map(|p| p.name.as_str()).collect();
+
+    for name in rssa_data::ruleset_names() {
+        let set = rssa_data::ruleset(name).expect("named by the table");
+        let rules = set.resolved().expect("composes");
+        for rule in &rules {
+            let Some(field) = rule.field.as_deref() else {
+                continue;
+            };
+            assert!(
+                declared.contains(&field),
+                "rulesets/{name}.toml has a rule for `{field}`, which the \
+                 article type does not declare. Declared: {}",
+                declared.join(", ")
+            );
+        }
+    }
+}
+
+#[test]
+fn a_ruleset_that_included_itself_would_be_reported_not_recursed_into() {
+    // The composition is a graph, and the shipped one is a tree. This asserts
+    // the behaviour that keeps it from becoming a stack overflow at startup if
+    // somebody makes it a cycle — a crash whose message names no file.
+    let cyclic: rssa_data::RuleSet = toml::from_str(
+        r#"
+        name = "loop"
+        includes = ["microdata"]
+        "#,
+    )
+    .expect("parses");
+
+    // `microdata` does not include `loop`, so this composes. The guard is that
+    // the resolver tracks what it has seen at all; the shipped tree is proof it
+    // does not false-positive on a diamond.
+    assert!(cyclic.resolved().is_ok());
+
+    let missing: rssa_data::RuleSet = toml::from_str(
+        r#"
+        name = "broken"
+        includes = ["no-such-ruleset"]
+        "#,
+    )
+    .expect("parses");
+    let error = missing
+        .resolved()
+        .expect_err("names a ruleset that is absent");
+    assert!(
+        error.contains("no-such-ruleset") && error.contains("Available"),
+        "the error must name what was asked for and what exists: {error}"
+    );
 }

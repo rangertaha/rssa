@@ -483,3 +483,80 @@ fn the_defaults_never_overwrite_what_the_feed_already_gave() {
          whatever the layout happened to put there."
     );
 }
+
+/// schema.org is a type hierarchy, and matching `@type` exactly reads a page
+/// that uses a subtype as having no article on it at all.
+///
+/// This is not hypothetical: BBC emits `ReportageNewsArticle` on every story it
+/// publishes, and until the shipped rules asked for `*NewsArticle` its JSON-LD
+/// was invisible to rssa — no headline, no author, no `dateModified`, and no
+/// error anywhere, because "the rules matched nothing" and "the page has no
+/// structured data" look identical from inside the extractor.
+mod schema_org_subtypes {
+    const REPORTAGE: &str = r#"<html><head><script type="application/ld+json">
+      {"@context":"http://schema.org","@type":"ReportageNewsArticle",
+       "headline":"A story someone reported",
+       "datePublished":"2026-09-08T17:09:39.406Z",
+       "dateModified":"2026-09-08T19:11:39.033Z"}
+    </script></head><body></body></html>"#;
+
+    fn extracted(document: &str) -> rssa_core::model::Object {
+        let mut object = rssa_core::model::Object::empty("article");
+        rssa_plugins::stages::fields::apply_rules(&[], document, &mut object);
+        object
+    }
+
+    #[test]
+    fn a_newsarticle_subtype_is_read_like_a_newsarticle() {
+        let found = extracted(REPORTAGE);
+        assert_eq!(found.text("title"), Some("A story someone reported"));
+        assert_eq!(
+            found.text("modified_at"),
+            Some("2026-09-08T19:11:39.033Z"),
+            "modified_at has no source on this page but the JSON-LD, so it is \
+             the property that proves the subtype was matched"
+        );
+    }
+
+    #[test]
+    fn the_plain_types_still_match_themselves() {
+        for kind in ["NewsArticle", "Article", "BlogPosting"] {
+            let document = format!(
+                r#"<script type="application/ld+json">
+                   {{"@type":"{kind}","headline":"Headline for {kind}"}}</script>"#
+            );
+            assert_eq!(
+                extracted(&document).text("title"),
+                Some(format!("Headline for {kind}").as_str()),
+                "`{kind}` must still match after the wildcard was introduced"
+            );
+        }
+    }
+
+    #[test]
+    fn the_wildcard_does_not_reach_the_other_objects_on_the_page() {
+        // The specific way JSON-LD rules go wrong: a page carries an
+        // Organization, a WebSite and a BreadcrumbList beside the article, and
+        // a matcher that widened too far would take the publisher's name as
+        // the headline.
+        let document = r#"<script type="application/ld+json">
+          [{"@type":"Organization","name":"The Herald","headline":"NOT THE STORY"},
+           {"@type":"WebSite","name":"herald.example","headline":"ALSO NOT"},
+           {"@type":"BreadcrumbList","headline":"DEFINITELY NOT"}]
+        </script>"#;
+        assert_eq!(
+            extracted(document).text("title"),
+            None,
+            "none of these is an article, so the JSON-LD rules must match none \
+             of them"
+        );
+    }
+
+    #[test]
+    fn a_suffix_match_is_a_suffix_and_not_a_substring() {
+        // `*Article` must not match a type that merely CONTAINS "Article".
+        let document = r#"<script type="application/ld+json">
+          {"@type":"ArticleCollectionPage","headline":"A listing page"}</script>"#;
+        assert_eq!(extracted(document).text("title"), None);
+    }
+}

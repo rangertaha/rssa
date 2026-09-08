@@ -1,0 +1,107 @@
+# The Open Graph protocol — Facebook's, and the closest thing the web has to a
+# universal metadata format.  https://ogp.me/
+#
+# It is the most reliable source rssa has, and the reason is worth knowing: a
+# publisher emits these tags so its own links look right when someone shares
+# them. That is a visible, commercial incentive to keep them correct, which no
+# other metadata on the page has. Measured across a random sample of the shipped
+# feeds, `og:title` and `og:description` were present on 70% of article pages
+# and `og:image` on 67% — more than any other tag except `<meta
+# name="description">`.
+#
+# == What this file covers
+#
+# The basic metadata of ogp.me, plus its `article` object type. Not covered,
+# because rssa has nowhere to put them: `og:type`, `og:determiner`,
+# `og:site_name`, the `og:video`/`og:audio` families, and the structured
+# sub-properties of `og:image` (`:width`, `:height`, `:alt`, `:secure_url`).
+#
+# `og:locale` is deliberately left out too, and that one is not for want of a
+# property. It is spelled `en_GB` — underscore, per the protocol — while `lang`
+# holds BCP-47, which is `en-GB`. A rule here would quietly file a language tag
+# nothing downstream parses. `html@lang` already carries the same fact in the
+# right spelling.
+
+name = "open-graph"
+description = "The Open Graph protocol (ogp.me), including its `article` object type"
+
+# ---------------------------------------------------------------------- title
+
+[[rules]]
+field = "title"
+type = "attr"
+value = 'meta[property="og:title"]@content'
+priority = 30
+
+# -------------------------------------------------------------------- summary
+
+[[rules]]
+field = "summary"
+type = "attr"
+value = 'meta[property="og:description"]@content'
+priority = 30
+
+# ------------------------------------------------------------------------ url
+#
+# "The canonical URL of your object that will be used as its permanent ID in the
+# graph" — which is exactly what deduplication wants. It sits just below
+# `<link rel="canonical">` only because that tag is the one search engines act
+# on, so it is the one publishers check.
+
+[[rules]]
+field = "url"
+type = "attr"
+value = 'meta[property="og:url"]@content'
+priority = 20
+
+# ---------------------------------------------------------------------- image
+
+[[rules]]
+field = "image"
+type = "attr"
+value = 'meta[property="og:image"]@content'
+priority = 30
+
+# --------------------------------------------------------------- article type
+#
+# The object type ogp.me defines for articles. Sparse in practice — 17% of the
+# sample carried `article:published_time` and 8% `article:author` — but
+# authoritative where it appears, because a publisher emitting it has gone
+# beyond the basic four tags on purpose.
+
+[[rules]]
+field = "published_at"
+type = "attr"
+value = 'meta[property="article:published_time"]@content'
+priority = 30
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "modified_at"
+type = "attr"
+value = 'meta[property="article:modified_time"]@content'
+priority = 30
+validation = '^\d{4}-\d{2}-\d{2}'
+
+# `article:author` is SPECIFIED as a profile URL — "profile array" — and about
+# half of publishers put a plain name in it anyway. Both spellings are common,
+# so this refuses the URL and falls through rather than storing
+# https://example.com/authors/jsmith as a byline. BBC is the instructive case:
+# it honours the specification exactly and emits its own Facebook page, so
+# without the check every BBC article would be written by
+# https://www.facebook.com/bbcnews.
+#
+# "Contains no colon", not "does not start with https://". The regex crate has
+# no look-around — deliberately; it is what buys linear-time matching — so the
+# natural spelling ^(?!https?://) does not compile, and the validator refuses
+# it. This says the thing about the input that actually matters: every URL
+# scheme carries a colon and essentially no byline does.
+#
+# Below `<meta name="author">`, which holds a name by definition and so needs no
+# such hedge.
+[[rules]]
+field = "author"
+type = "attr"
+value = 'meta[property="article:author"]@content'
+priority = 20
+validation = '^[^:]*$'

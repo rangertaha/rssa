@@ -132,7 +132,16 @@ pub fn sample(want: usize) -> Vec<String> {
 /// added here by hand, which is exactly the kind of thing people forget — so
 /// `shipped_rulesets_are_usable.rs` walks the directory and fails the build when
 /// the two disagree, rather than leaving a ruleset that silently does not exist.
-const RULESETS: &[(&str, &str)] = &[("microdata", include_str!("../rulesets/microdata.toml"))];
+const RULESETS: &[(&str, &str)] = &[
+    ("microdata", include_str!("../rulesets/microdata.toml")),
+    ("open-graph", include_str!("../rulesets/open-graph.toml")),
+    (
+        "twitter-cards",
+        include_str!("../rulesets/twitter-cards.toml"),
+    ),
+    ("schema-org", include_str!("../rulesets/schema-org.toml")),
+    ("html", include_str!("../rulesets/html.toml")),
+];
 
 /// Rules that belong to no single site.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,7 +151,61 @@ pub struct RuleSet {
     /// What it is for, in one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Other rulesets this one is made of.
+    ///
+    /// A ruleset that follows a published specification should contain that
+    /// specification and nothing else — `open-graph` is Open Graph, so "what
+    /// does rssa read from Open Graph?" is answered by opening one file and
+    /// reading it against ogp.me. Composition is how the specs are then used
+    /// together, and it is by REFERENCE: copying `og:title` into a second file
+    /// is how the two copies come to disagree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub includes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<rssa_core::model::ExtractRule>,
+}
+
+impl RuleSet {
+    /// Every rule: this set's own, then each set it includes, in order.
+    ///
+    /// Which rule wins is decided by `priority`, compared across the whole
+    /// list — so the order here only settles ties. It is fixed rather than
+    /// incidental all the same, so two rules at equal priority resolve the same
+    /// way on every run.
+    pub fn resolved(&self) -> Result<Vec<rssa_core::model::ExtractRule>, String> {
+        self.resolve_into(&mut Vec::new())
+    }
+
+    fn resolve_into(
+        &self,
+        seen: &mut Vec<String>,
+    ) -> Result<Vec<rssa_core::model::ExtractRule>, String> {
+        if seen.contains(&self.name) {
+            // Reported, rather than recursed into. A naive walk of `a` includes
+            // `b` includes `a` overflows the stack at startup, which says
+            // nothing about which two files are the problem.
+            seen.push(self.name.clone());
+            return Err(format!(
+                "`{}` includes itself: {}",
+                self.name,
+                seen.join(" -> ")
+            ));
+        }
+        seen.push(self.name.clone());
+
+        let mut out = self.rules.clone();
+        for name in &self.includes {
+            let set = ruleset(name).ok_or_else(|| {
+                format!(
+                    "`{}` includes the ruleset `{name}`, which does not exist. Available: {}",
+                    self.name,
+                    ruleset_names().join(", ")
+                )
+            })?;
+            out.extend(set.resolve_into(seen)?);
+        }
+        Ok(out)
+    }
 }
 
 /// A shared ruleset by name, or `None` if there is no such thing.
@@ -168,7 +231,8 @@ pub fn ruleset_names() -> Vec<&'static str> {
 pub fn microdata() -> Vec<rssa_core::model::ExtractRule> {
     ruleset("microdata")
         .expect("the microdata ruleset ships in the binary")
-        .rules
+        .resolved()
+        .expect("the shipped rulesets compose — `shipped_rulesets_are_usable` proves it")
 }
 
 /// One curated site: everything known about it, in one place.
@@ -244,7 +308,7 @@ impl Site {
                     ruleset_names().join(", ")
                 )
             })?;
-            out.extend(set.rules);
+            out.extend(set.resolved()?);
         }
         Ok(out)
     }

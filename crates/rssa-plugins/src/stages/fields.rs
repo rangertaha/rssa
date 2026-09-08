@@ -472,12 +472,42 @@ fn flatten_json_ld(node: serde_json::Value) -> Vec<serde_json::Value> {
 /// publishers are not consistent about it.
 fn has_type(node: &serde_json::Value, wanted: &str) -> bool {
     match node.get("@type") {
-        Some(serde_json::Value::String(t)) => t.eq_ignore_ascii_case(wanted),
+        Some(serde_json::Value::String(t)) => type_matches(t, wanted),
         Some(serde_json::Value::Array(types)) => types
             .iter()
             .filter_map(|t| t.as_str())
-            .any(|t| t.eq_ignore_ascii_case(wanted)),
+            .any(|t| type_matches(t, wanted)),
         _ => false,
+    }
+}
+
+/// One `@type` against one rule's type name, with a leading `*` meaning
+/// "anything ending in this".
+///
+/// schema.org is a type HIERARCHY and a publisher may legitimately use any
+/// subtype: `NewsArticle` has six of them and BBC emits `ReportageNewsArticle`
+/// on every story. An exact match reads that page as having no article in it at
+/// all, and the failure is total and silent — the rules find nothing, the
+/// defaults fall through to `<h1>`, and the JSON-LD sitting right there is
+/// never consulted.
+///
+/// The alternatives were both worse. Writing a rule per subtype means six
+/// copies of every JSON-LD rule and a JSON parse per copy, on the hot path.
+/// Teaching rssa the schema.org hierarchy means shipping and maintaining
+/// somebody else's ontology to answer one question. A suffix match answers it
+/// exactly: every `*NewsArticle` subtype is named for what it is.
+///
+/// Deliberately not a general glob. `*` only leads, and only ever matches a
+/// suffix, so a rule cannot quietly widen into matching the `Organization` and
+/// `BreadcrumbList` objects that sit beside the article on the same page —
+/// which is the specific way JSON-LD rules go wrong.
+fn type_matches(found: &str, wanted: &str) -> bool {
+    match wanted.strip_prefix('*') {
+        Some(suffix) => {
+            found.len() >= suffix.len()
+                && found[found.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        }
+        None => found.eq_ignore_ascii_case(wanted),
     }
 }
 

@@ -55,7 +55,13 @@ recorded = "2026-09-08"
 # Proof that the defaults do not invent what is not there. `published_at` has no
 # machine-readable source on this page, and the `time[datetime]` and JSON-LD
 # rules must come up empty rather than matching something else.
-expect_absent = ["published_at"]
+# `icon` is here for a different reason from the rest, and a good one. The page
+# DOES declare an icon — inline, as a 400-byte base64 data: URI, to save a
+# request. The rule refuses it, because storing the image itself on every
+# article object from this site for ever is not what a favicon is worth. This
+# asserts the refusal; without it, the rule would look like it simply found
+# nothing.
+expect_absent = ["published_at", "icon", "image"]
 
 [fixtures.expect]
 title = "The search for Austin Tice: Inside one of the biggest missing-person cases of our time"

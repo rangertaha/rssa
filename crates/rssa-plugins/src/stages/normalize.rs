@@ -116,6 +116,83 @@ impl Normalize {
     }
 }
 
+/// Make every URL-valued property absolute, against the object's own URL.
+///
+/// An extraction rule stores what the attribute said, and what the attribute
+/// says is very often a path: `href="/favicon.ico"`, `content="/img/lead.jpg"`.
+/// That is correct HTML — a browser resolves it against the document — and it
+/// is useless once it has been lifted out of the document and stored, because
+/// nothing that reads it later knows which document it came from.
+///
+/// The failure is quiet in the worst way. The property is set, it looks like a
+/// URL, and it 404s for whoever finally fetches it — which is a client, long
+/// after the crawl that could have said where it came from has finished.
+///
+/// Only touches properties the article type declares as `url`, and leaves an
+/// already-absolute one alone. A property that will not resolve is REMOVED
+/// rather than left as a path, on the same reasoning as the date NPR's
+/// text-only mirror publishes: an absent value is visibly absent, and a value
+/// that looks right and is not costs somebody an afternoon.
+fn resolve_relative_urls(object: &mut rssa_core::model::Object) {
+    let Some(base) = object.text("url").and_then(|u| url::Url::parse(u).ok()) else {
+        // No usable base. Nothing can be resolved against it, and guessing a
+        // scheme and host is how a story ends up crediting the wrong site.
+        return;
+    };
+
+    for name in url_properties(&object.kind) {
+        let Some(raw) = object.text(name) else {
+            continue;
+        };
+        match base.join(raw) {
+            Ok(absolute) => object.set_text(name, absolute.to_string()),
+            Err(_) => {
+                object.properties.remove(name);
+            }
+        }
+    }
+}
+
+/// Which properties of `kind` hold a URL.
+///
+/// Asked of the catalog rather than listed by hand, so a URL-valued property
+/// added later is covered without anyone remembering this function exists.
+/// `url` itself is excluded: it is the base, and it has already been through
+/// `canonical_url`.
+///
+/// Computed once. It is derived from the default catalog, which is a constant,
+/// and this runs per object per batch — rebuilding four types' worth of
+/// property definitions to discover two names is the kind of thing that does
+/// not show up in a test and does show up in a crawl.
+fn url_properties(kind: &str) -> &'static [String] {
+    use std::collections::HashMap;
+    use std::sync::{OnceLock, RwLock};
+    static BY_KIND: OnceLock<RwLock<HashMap<String, &'static [String]>>> = OnceLock::new();
+
+    let cache = BY_KIND.get_or_init(Default::default);
+    if let Some(found) = cache.read().ok().and_then(|c| c.get(kind).copied()) {
+        return found;
+    }
+
+    let names: Vec<String> = rssa_core::entity::default_catalog()
+        .types()
+        .iter()
+        .filter(|t| t.name == kind)
+        .flat_map(|t| t.properties.iter())
+        .filter(|p| p.kind == rssa_core::entity::PropertyKind::Url && p.name != "url")
+        .map(|p| p.name.clone())
+        .collect();
+    let leaked: &'static [String] = Box::leak(names.into_boxed_slice());
+
+    // Leaked, and bounded by the number of entity types in the catalog — a
+    // handful, fixed at compile time. An unknown kind caches an empty slice
+    // once rather than recomputing nothing on every object.
+    if let Ok(mut cache) = cache.write() {
+        cache.insert(kind.to_string(), leaked);
+    }
+    leaked
+}
+
 fn is_tracking_param(key: &str) -> bool {
     let key = key.to_ascii_lowercase();
     TRACKING_PREFIXES.iter().any(|p| key.starts_with(p)) || TRACKING_PARAMS.contains(&key.as_str())
@@ -339,6 +416,8 @@ impl Stage for Normalize {
                 None => {}
             }
 
+            resolve_relative_urls(object);
+
             if self.options.require_title && object.title().is_empty() {
                 return false;
             }
@@ -406,5 +485,84 @@ fn clean(object: &mut Object, name: &str, f: impl Fn(&str) -> Option<String>) {
         None => {
             object.properties.remove(name);
         }
+    }
+}
+
+#[cfg(test)]
+mod relative_urls {
+    use super::*;
+    use rssa_core::model::Object;
+
+    fn article(url: &str, icon: &str) -> Object {
+        let mut object = Object::empty("article");
+        object.set_text("url", url);
+        object.set_text("icon", icon);
+        object
+    }
+
+    #[test]
+    fn a_root_relative_icon_becomes_absolute() {
+        // The common spelling, and the one that made this necessary:
+        // `<link rel="icon" href="/favicon.ico">`. Stored as written it names
+        // no file anybody can fetch.
+        let mut object = article("https://example.com/news/story", "/favicon.ico");
+        resolve_relative_urls(&mut object);
+        assert_eq!(object.text("icon"), Some("https://example.com/favicon.ico"));
+    }
+
+    #[test]
+    fn a_path_relative_icon_resolves_against_the_articles_directory() {
+        let mut object = article("https://example.com/news/story", "icons/site.png");
+        resolve_relative_urls(&mut object);
+        assert_eq!(
+            object.text("icon"),
+            Some("https://example.com/news/icons/site.png")
+        );
+    }
+
+    #[test]
+    fn a_protocol_relative_url_takes_the_articles_scheme() {
+        let mut object = article("https://example.com/news/story", "//cdn.example.net/i.png");
+        resolve_relative_urls(&mut object);
+        assert_eq!(object.text("icon"), Some("https://cdn.example.net/i.png"));
+    }
+
+    #[test]
+    fn an_absolute_url_is_left_exactly_as_it_was() {
+        let mut object = article("https://example.com/news/story", "https://cdn.other/i.png");
+        resolve_relative_urls(&mut object);
+        assert_eq!(object.text("icon"), Some("https://cdn.other/i.png"));
+    }
+
+    #[test]
+    fn every_url_property_is_resolved_not_just_the_first() {
+        // `image` and `icon` are both declared `url` on the article type, and
+        // both arrive relative from the same kinds of template. A loop that
+        // stopped at the first would look correct in any test that set one.
+        let mut object = article("https://example.com/news/story", "/favicon.ico");
+        object.set_text("image", "/img/lead.jpg");
+        resolve_relative_urls(&mut object);
+        assert_eq!(object.text("icon"), Some("https://example.com/favicon.ico"));
+        assert_eq!(
+            object.text("image"),
+            Some("https://example.com/img/lead.jpg")
+        );
+    }
+
+    #[test]
+    fn nothing_happens_without_a_usable_base() {
+        // Guessing a scheme and host for a relative path is how a story ends up
+        // crediting the wrong site.
+        let mut object = Object::empty("article");
+        object.set_text("icon", "/favicon.ico");
+        resolve_relative_urls(&mut object);
+        assert_eq!(object.text("icon"), Some("/favicon.ico"));
+    }
+
+    #[test]
+    fn the_articles_own_url_is_never_rewritten_against_itself() {
+        let mut object = article("https://example.com/news/story", "/favicon.ico");
+        resolve_relative_urls(&mut object);
+        assert_eq!(object.text("url"), Some("https://example.com/news/story"));
     }
 }

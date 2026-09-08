@@ -627,6 +627,27 @@ pub fn default_catalog() -> Catalog {
                 prop("author", K::String, Some(C::Author)),
                 prop("lang", K::String, Some(C::Lang)),
                 prop("published_at", K::Datetime, Some(C::PublishedAt)),
+                // When the publisher last changed the story. Unbound: nothing
+                // sorts or filters on it, so it does not need a column, but it
+                // is declared because it is emitted far more widely than that
+                // suggests — `dateModified` on 38% of a sample of the shipped
+                // feeds and `article:modified_time` on 29%, ahead of
+                // `twitter:title` and well ahead of `article:published_time`.
+                // A developing story that is rewritten through the day says so
+                // here and nowhere else.
+                prop("modified_at", K::Datetime, None),
+                // The article's lead image. The single most reliably emitted
+                // thing on the web after the title — `og:image` on 67% of that
+                // same sample — because it is what a shared link renders as.
+                prop("image", K::Url, None),
+                // The site's mark, as the page declares it. A property of the
+                // publisher rather than the story, and stored per object
+                // because that is where a rule can reach today — rules attach
+                // to a URI, and there is no domain-level extraction yet.
+                // Collected anyway, because the icon is what a reader
+                // identifies a source by and nothing else in the pipeline
+                // picks it up.
+                prop("icon", K::Url, None),
                 // The publisher's own identifier for the entry. Unbound — it is
                 // never searched, only compared — but declared, because the
                 // fingerprint scopes on it and a property nothing declares is a

@@ -1,0 +1,211 @@
+# Plain HTML: the tags that are not anybody's marketing metadata.
+#
+# `<title>`, `<h1>`, `<html lang>`, `<link rel="canonical">`, `<meta
+# name="description">`, `<meta name="author">` and the icon links. Older than
+# Open Graph, standardised by the W3C/WHATWG rather than by a platform, and
+# present on pages that carry nothing else — which is exactly when they matter.
+#
+# Mostly low priority, because these tags are imprecise rather than unreliable:
+# `<title>` really is the page's title, it just has the site name and the
+# section glued to it. Two exceptions earn a high priority and are marked where
+# they appear.
+
+name = "html"
+description = "Standard HTML metadata — title, h1, canonical, lang, description, author, and the page icon"
+
+# ---------------------------------------------------------------------- title
+#
+# `<title>` carries the site name and the section as often as not — "Fed holds
+# rates | Business | The Herald" — so it sits below `<h1>`, which is usually the
+# headline alone.
+#
+# Both are at the bottom of the chain for a subtler reason too. On the default
+# stage chain these rules run against the feed's own `<content:encoded>`, which
+# is an article fragment with no `<meta>` in it, and `h1` matches a subheading
+# inside the body perfectly well. Allowed to overwrite, it would silently
+# replace a good feed title with that subheading on every feed shipping full
+# content — which is why the defaults are applied fill-only.
+
+[[rules]]
+field = "title"
+type = "css"
+value = "h1"
+priority = 1
+
+[[rules]]
+field = "title"
+type = "css"
+value = "title"
+priority = 0
+
+# -------------------------------------------------------------------- summary
+#
+# The most widely emitted tag on the web — 82% of the sample, ahead of
+# `og:description` at 70% — because search engines have wanted it since before
+# social cards existed.
+
+[[rules]]
+field = "summary"
+type = "attr"
+value = 'meta[name="description"]@content'
+priority = 20
+
+# --------------------------------------------------------------------- author
+#
+# One of the two exceptions. `<meta name="author">` outranks every other author
+# rule, including `article:author` at 20, because it holds a NAME by definition
+# — there is no competing reading of it, the way `article:author` is specified
+# as a profile URL. It is rarer (11% against Open Graph's 8%, both thin) but
+# when it is there it is right.
+#
+# It keeps the same "no colon" validation all the same, and the reason is worth
+# stating because the argument above invites dropping it: the check is not about
+# which tag is more trustworthy, it is that a URL is never a byline. A template
+# that fills this field from an author page costs nothing to fall through, and
+# the rule that catches it must not depend on anyone having been right about
+# which tags publishers get wrong.
+
+[[rules]]
+field = "author"
+type = "attr"
+value = 'meta[name="author"]@content'
+priority = 30
+validation = '^[^:]*$'
+
+[[rules]]
+field = "author"
+type = "css"
+value = '[rel="author"]'
+priority = 1
+
+# ------------------------------------------------------------------------ url
+#
+# The other exception, and the highest-priority rule in the shipped defaults.
+# `<link rel="canonical">` outranks `og:url` because it is the tag search
+# engines act on, so it is the one publishers verify — and both say the same
+# thing when both are present.
+#
+# This is what deduplication wants: the same story reached through a tracking
+# parameter, an AMP path or a syndication partner has one canonical address and
+# several others.
+
+[[rules]]
+field = "url"
+type = "attr"
+value = 'link[rel="canonical"]@href'
+priority = 30
+
+# ----------------------------------------------------------------------- lang
+
+[[rules]]
+field = "lang"
+type = "attr"
+value = "html@lang"
+priority = 30
+
+[[rules]]
+field = "lang"
+type = "attr"
+value = 'meta[http-equiv="content-language"]@content'
+priority = 20
+
+# ----------------------------------------------------------------------- date
+#
+# Not standard HTML strictly speaking — `name="date"` is a convention rather
+# than a specification — but it is old, common, and belongs with the other bare
+# `<meta name>` tags rather than in anybody's ruleset. `<time datetime>` IS
+# standard, and is below it only because a page has many `<time>` elements and
+# the first one is not reliably the publication date.
+
+[[rules]]
+field = "published_at"
+type = "attr"
+value = 'meta[name="date"]@content'
+priority = 20
+validation = '^\d{4}-\d{2}-\d{2}'
+
+[[rules]]
+field = "published_at"
+type = "attr"
+value = "time[datetime]@datetime"
+priority = 15
+validation = '^\d{4}-\d{2}-\d{2}'
+
+# ----------------------------------------------------------------------- icon
+#
+# `[rel~="icon"]`, with a tilde, and this is the whole reason these rules are
+# worth writing carefully. `rel` is a space-separated TOKEN LIST, and the two
+# spellings in the wild are `rel="icon"` and `rel="shortcut icon"` — the second
+# a fossil of an Internet Explorer 5 quirk that half the web still copies.
+# `[rel="icon"]` matches only the first, exactly, and so misses every page using
+# the older spelling with no sign that it did. `~=` matches a token within the
+# list, which is what the attribute actually is.
+#
+# It does not match `apple-touch-icon` or `mask-icon`, which are different
+# tokens and are listed separately below.
+#
+# == The icon is the site's, not the story's
+#
+# Every article from one publisher carries the same icon, so this is really a
+# property of the domain and is stored per object because that is where rules
+# can reach today. Worth fixing when rules can attach to a domain; not worth
+# skipping until then, since the icon is what a reader identifies a source by
+# and nothing else in the pipeline collects it.
+#
+# == Not a data: URI
+#
+# `validation = '^(https?://|//|/|[^:]*$)'` — an address, not the image itself.
+# A `<link rel="icon" href="data:image/png;base64,iVBOR...">` is perfectly legal
+# and NPR's text-only mirror does exactly that, inlining a 400-byte PNG to save
+# a request. Stored, it puts those bytes on every article object from that site
+# for ever, and no reader wants an icon badly enough to pay that.
+#
+# The pattern spells out the acceptable shapes rather than excluding `data:`,
+# because the regex crate has no look-around: absolute http(s), scheme-relative,
+# root-relative, or anything with no colon in it at all — which is every
+# relative path and no URI scheme.
+#
+# == These are relative more often than not
+#
+# `href="/favicon.ico"` is the common form. `normalize` resolves URL-valued
+# properties against the article's own URL, which is why it must — an icon
+# stored as `/favicon.ico` names no file anybody can fetch.
+
+[[rules]]
+field = "icon"
+type = "attr"
+value = 'link[rel~="icon"]@href'
+priority = 30
+validation = '^(https?://|//|/|[^:]*$)'
+
+# Retina-sized and usually a PNG, which makes it the better image where both
+# exist — but it is meant for a home-screen tile, so it is often the logo
+# without the wordmark rather than the site's mark. Below the real icon.
+
+[[rules]]
+field = "icon"
+type = "attr"
+value = 'link[rel~="apple-touch-icon"]@href'
+priority = 20
+validation = '^(https?://|//|/|[^:]*$)'
+
+# Safari's pinned-tab icon: a monochrome SVG. Sharp at any size, and the colour
+# is thrown away, so it is a last resort rather than a good one.
+
+[[rules]]
+field = "icon"
+type = "attr"
+value = 'link[rel~="mask-icon"]@href'
+priority = 10
+validation = '^(https?://|//|/|[^:]*$)'
+
+# Microsoft's tile image, from the Windows 8 era. Rare, still emitted by
+# templates of that vintage, and free to read.
+
+[[rules]]
+field = "icon"
+type = "attr"
+value = 'meta[name="msapplication-TileImage"]@content'
+priority = 5
+validation = '^(https?://|//|/|[^:]*$)'
+
