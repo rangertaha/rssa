@@ -622,8 +622,29 @@ fn fold(object: &mut Object, raw: RawItem) {
     fill_if_absent(object, "title", raw.title);
     prefer_longer(object, "summary", raw.summary);
     prefer_longer(object, "content", raw.content);
+    let image = lead_image(&raw.media);
+    let modified = modified_at(raw.published, raw.updated);
+
     fill_if_absent(object, "author", raw.author);
     fill_if_absent(object, "guid", raw.guid);
+    fill_if_absent(object, "image", image);
+
+    // The LATEST modification wins, which is the opposite of the rule for
+    // publication below and for the same reason: publication is when the story
+    // appeared and cannot move, while a modification is the most recent time
+    // anybody changed it.
+    if let Some(modified) = modified.and_then(|m| chrono::DateTime::parse_from_rfc3339(&m).ok()) {
+        let modified = modified.with_timezone(&Utc);
+        let winner = match object
+            .text("modified_at")
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|d| d.with_timezone(&Utc))
+        {
+            Some(existing) => existing.max(modified),
+            None => modified,
+        };
+        object.set_text("modified_at", winner.to_rfc3339());
+    }
 
     // The EARLIEST publication date wins, because that is when the story
     // actually appeared — a second downloader seeing it later has not moved it.
@@ -692,6 +713,39 @@ fn fold(object: &mut Object, raw: RawItem) {
     }
 }
 
+/// The item's own picture, if the feed named one.
+///
+/// The first `image` in the item's media: a `media:thumbnail`, an
+/// `itunes:image`, or an image enclosure. Feeds routinely carry more than one
+/// — a podcast has its artwork and its audio, a photo gallery has several —
+/// and the first is the one the publisher listed first, which is as good an
+/// answer as this can give and better than none.
+///
+/// This is the feed half of what `og:image` is for a page. Both exist because
+/// a publisher chooses one representative image per item, and until now rssa
+/// only ever read the page's.
+pub fn lead_image(media: &[rssa_core::model::Media]) -> Option<String> {
+    media
+        .iter()
+        .find(|m| m.kind == rssa_core::model::MediaKind::Image)
+        .map(|m| m.url.clone())
+        .filter(|u| !u.trim().is_empty())
+}
+
+/// When the feed says the item was last changed, as distinct from published.
+///
+/// Only when the two differ. `RawItem.published` falls back to `updated` when a
+/// feed gives no publication date, so without this check an item with one date
+/// would report having been modified at the moment it appeared — which reads as
+/// a story that was rewritten and was not.
+pub fn modified_at(
+    published: Option<chrono::DateTime<Utc>>,
+    updated: Option<chrono::DateTime<Utc>>,
+) -> Option<String> {
+    let updated = updated?;
+    (Some(updated) != published).then(|| updated.to_rfc3339())
+}
+
 /// A downloader's raw item becomes an article object.
 ///
 /// The single place a `RawItem` turns into something the rest of the system
@@ -709,7 +763,23 @@ fn fold(object: &mut Object, raw: RawItem) {
 /// `media` and anything a plugin added stay in `extra`: they are not declared
 /// properties, and `extra` is exactly the untyped scratch space for values the
 /// catalog does not describe.
+/// [`to_object`] with the crawl's context stubbed out, for tests.
+///
+/// The mapping from a feed item to an article is what these assert, and a URI
+/// id, a domain id and a clock are three things a test would have to invent to
+/// reach it — inventions that then read as part of what is being tested.
+pub fn object_for_test(raw: RawItem) -> Object {
+    to_object(
+        raw,
+        &UriId::new("u"),
+        &DomainId::new("d"),
+        chrono::Utc::now(),
+    )
+}
+
 fn to_object(raw: RawItem, uri: &UriId, domain: &DomainId, now: chrono::DateTime<Utc>) -> Object {
+    let image = lead_image(&raw.media);
+    let modified = modified_at(raw.published, raw.updated);
     let mut properties: BTreeMap<String, PropertyValue> = BTreeMap::new();
     let mut set = |name: &str, value: Option<String>| {
         if let Some(value) = value {
@@ -725,6 +795,8 @@ fn to_object(raw: RawItem, uri: &UriId, domain: &DomainId, now: chrono::DateTime
     set("content", raw.content);
     set("author", raw.author);
     set("guid", raw.guid);
+    set("image", image);
+    set("modified_at", modified);
     set(
         "published_at",
         raw.published.or(raw.updated).map(|d| d.to_rfc3339()),

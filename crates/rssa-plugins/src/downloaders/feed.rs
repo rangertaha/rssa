@@ -313,7 +313,7 @@ fn entry_to_raw_item(entry: feed_rs::model::Entry, base: &Url) -> RawItem {
         .and_then(|c| c.body.clone())
         .filter(|b| !b.trim().is_empty());
 
-    let media = entry
+    let mut media: Vec<Media> = entry
         .media
         .iter()
         .flat_map(|m| m.content.iter())
@@ -328,6 +328,29 @@ fn entry_to_raw_item(entry: feed_rs::model::Entry, base: &Url) -> RawItem {
             })
         })
         .collect();
+
+    // `media:thumbnail` and `itunes:image`, which feed-rs puts in the same
+    // place. Both were parsed and thrown away, which cost every podcast its
+    // artwork and every media feed its lead image — the one picture the
+    // publisher chose for the item, discarded while the enclosure beside it was
+    // kept.
+    //
+    // `MediaKind::Image` by construction rather than by MIME. A thumbnail
+    // carries no content type, so `media_kind(None)` calls it `Other`, and
+    // anything looking for the item's picture would skip the one element that
+    // is a picture by definition.
+    for thumbnail in entry.media.iter().flat_map(|m| m.thumbnails.iter()) {
+        let url = thumbnail.image.uri.to_string();
+        if url.trim().is_empty() || media.iter().any(|m| m.url == url) {
+            continue;
+        }
+        media.push(Media {
+            kind: MediaKind::Image,
+            url,
+            mime: None,
+            length: None,
+        });
+    }
 
     RawItem {
         url,
@@ -397,6 +420,111 @@ mod tests {
 
     fn url(s: &str) -> Url {
         Url::parse(s).expect("a url")
+    }
+
+    /// Parse a feed body and map its first entry, exactly as `fetch` does.
+    fn first_item(body: &str) -> RawItem {
+        let feed =
+            parse(body.as_bytes(), &url("https://example.com/feed.xml")).expect("the feed parses");
+        let entry = feed.entries.into_iter().next().expect("one entry");
+        entry_to_raw_item(entry, &url("https://example.com/feed.xml"))
+    }
+
+    /// The item's picture, as `merge` reads it.
+    fn lead_image(item: &RawItem) -> Option<&str> {
+        item.media
+            .iter()
+            .find(|m| m.kind == MediaKind::Image)
+            .map(|m| m.url.as_str())
+    }
+
+    #[test]
+    fn a_media_thumbnail_is_kept() {
+        // Parsed by feed-rs all along and dropped on the floor here, so a media
+        // feed's lead image — the one picture the publisher chose for the item
+        // — was lost while the enclosure beside it was kept.
+        let item = first_item(
+            r#"<?xml version="1.0"?>
+            <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+              <channel><item>
+                <title>A story</title>
+                <link>https://example.com/a</link>
+                <media:thumbnail url="https://cdn.example.com/lead.jpg" />
+              </item></channel>
+            </rss>"#,
+        );
+        assert_eq!(lead_image(&item), Some("https://cdn.example.com/lead.jpg"));
+    }
+
+    #[test]
+    fn an_itunes_image_is_kept_and_is_an_image() {
+        // A podcast's artwork. feed-rs files `itunes:image` as a thumbnail, and
+        // a thumbnail carries no content type — so deriving the kind from MIME
+        // calls the one element that is a picture by definition `Other`.
+        let item = first_item(
+            r#"<?xml version="1.0"?>
+            <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd">
+              <channel><item>
+                <title>Episode 12</title>
+                <link>https://example.com/12</link>
+                <itunes:image href="https://cdn.example.com/art.png" />
+                <enclosure url="https://cdn.example.com/12.mp3" type="audio/mpeg" length="900"/>
+              </item></channel>
+            </rss>"#,
+        );
+        assert_eq!(lead_image(&item), Some("https://cdn.example.com/art.png"));
+        assert!(
+            item.media
+                .iter()
+                .any(|m| m.kind == MediaKind::Audio && m.url.ends_with(".mp3")),
+            "the enclosure must survive alongside the artwork, not be replaced              by it"
+        );
+    }
+
+    #[test]
+    fn an_image_enclosure_is_still_found_when_there_is_no_thumbnail() {
+        let item = first_item(
+            r#"<?xml version="1.0"?>
+            <rss version="2.0"><channel><item>
+              <title>A story</title>
+              <link>https://example.com/a</link>
+              <enclosure url="https://cdn.example.com/photo.jpg" type="image/jpeg" length="1"/>
+            </item></channel></rss>"#,
+        );
+        assert_eq!(lead_image(&item), Some("https://cdn.example.com/photo.jpg"));
+    }
+
+    #[test]
+    fn a_thumbnail_already_listed_as_content_is_not_doubled() {
+        let item = first_item(
+            r#"<?xml version="1.0"?>
+            <rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/">
+              <channel><item>
+                <title>A story</title>
+                <link>https://example.com/a</link>
+                <media:content url="https://cdn.example.com/one.jpg" type="image/jpeg" />
+                <media:thumbnail url="https://cdn.example.com/one.jpg" />
+              </item></channel>
+            </rss>"#,
+        );
+        assert_eq!(
+            item.media.len(),
+            1,
+            "the same URL under two elements is one picture: {:?}",
+            item.media
+        );
+    }
+
+    #[test]
+    fn an_ordinary_feed_with_no_pictures_gains_none() {
+        let item = first_item(
+            r#"<?xml version="1.0"?>
+            <rss version="2.0"><channel><item>
+              <title>A story</title><link>https://example.com/a</link>
+            </item></channel></rss>"#,
+        );
+        assert_eq!(lead_image(&item), None);
+        assert!(item.media.is_empty());
     }
 
     #[test]
