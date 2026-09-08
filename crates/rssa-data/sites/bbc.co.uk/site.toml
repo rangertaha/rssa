@@ -60,5 +60,13 @@ image = "https://ichef.bbci.co.uk/ace/branded_news/1200/cpsprodpb/6cd1/live/8d1d
 # worth knowing before somebody uses this property for anything larger.
 icon = "https://static.files.bbci.co.uk/core/website/assets/static/icons/touch/news/touch-icon-36.413a37b227.png"
 
+# `categories` is a list built by several rules, and this one has a single
+# `article:section`. The assertion is that it arrives AS a list: a `many`
+# property holding a bare string is stored and then invisible to the topics
+# code, the exporters and normalize's cleaning pass, all of which match on a
+# list and fall through anything else.
+[fixtures.expect_list]
+categories = ["Middle East"]
+
 [fixtures.expect_contains]
 summary = "accuses settlers of carrying out the \"ethnic cleansing\" of Palestinians"

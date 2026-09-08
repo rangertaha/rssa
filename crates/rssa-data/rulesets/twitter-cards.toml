@@ -69,3 +69,22 @@ field = "image"
 type = "attr"
 value = 'meta[property="twitter:image"]@content'
 priority = 19
+
+# `twitter:image:src` is the pre-2015 spelling. It was never removed from the
+# pages that had it, and a template written then and untouched since still emits
+# it alone — which is precisely the kind of site whose Open Graph tags are also
+# missing, so this is not the redundancy it looks like.
+[[rules]]
+field = "image"
+type = "attr"
+value = 'meta[name="twitter:image:src"]@content'
+priority = 18
+
+# `twitter:url`, which the card parser reads as the link the card points at.
+# Well below `<link rel="canonical">` and `og:url`: it is the least-checked of
+# the three, and a stale one sends deduplication to the wrong address.
+[[rules]]
+field = "url"
+type = "attr"
+value = 'meta[name="twitter:url"]@content'
+priority = 15

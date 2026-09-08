@@ -273,3 +273,84 @@ type = "attr"
 value = '[itemprop="dateModified"]@content'
 priority = 5
 validation = '^\d{4}-\d{2}-\d{2}'
+
+# ---------------------------------------------------------------- thumbnailUrl
+#
+# A plain URL string beside `image`, and often present when `image` is an
+# ImageObject — BBC emits both. Below the `image` rules because it is by
+# definition the small version.
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*NewsArticle/thumbnailUrl"
+priority = 8
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*Article/thumbnailUrl"
+priority = 8
+
+[[rules]]
+field = "image"
+type = "jsonld"
+value = "*Posting/thumbnailUrl"
+priority = 8
+
+# ----------------------------------------------------------------- articleBody
+#
+# The full text, which is the one thing here that the meta tags have no answer
+# for at all — `og:description` is a teaser by design. Not in Google's
+# recommended set, and emitted anyway by every generator that has the body to
+# hand, which is most of them.
+#
+# Below the site's own content rules and below what the feed sent, like
+# everything in the defaults. Where a feed truncates and the JSON-LD does not,
+# `normalize`'s prefer-longer rule is what picks the fuller one.
+
+[[rules]]
+field = "content"
+type = "jsonld"
+value = "*NewsArticle/articleBody"
+priority = 10
+
+[[rules]]
+field = "content"
+type = "jsonld"
+value = "*Article/articleBody"
+priority = 10
+
+[[rules]]
+field = "content"
+type = "jsonld"
+value = "*Posting/articleBody"
+priority = 10
+
+# ------------------------------------------------- sections and keywords
+#
+# Collecting, like the Open Graph section and tag rules — see that file for why
+# a `many` property behaves differently from every other.
+#
+# `keywords` is a comma-separated STRING in most generators rather than an
+# array, and it is stored as it arrives: one category reading "syria, austin
+# tice, journalism". Splitting it would be right and rules cannot express it,
+# so the honest thing is to say so here rather than to leave it looking correct.
+
+[[rules]]
+field = "categories"
+type = "jsonld"
+value = "*NewsArticle/articleSection"
+priority = 10
+
+[[rules]]
+field = "categories"
+type = "jsonld"
+value = "*Article/articleSection"
+priority = 10
+
+[[rules]]
+field = "categories"
+type = "jsonld"
+value = "*Posting/articleSection"
+priority = 10

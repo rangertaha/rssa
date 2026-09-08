@@ -560,3 +560,100 @@ mod schema_org_subtypes {
         assert_eq!(extracted(document).text("title"), None);
     }
 }
+
+/// A `many` property collects from every rule in its chain instead of stopping
+/// at the first.
+///
+/// Two failures live here, and only the second is obvious.
+///
+/// The obvious one: `article:section` gives the section and `article:tag` the
+/// tags, so a page emitting both should end with both. Short-circuiting on the
+/// first match discards whichever sorted second, which for equal priorities is
+/// a coin toss decided by file order.
+///
+/// The quiet one: a single value written to a list property landed as
+/// `PropertyValue::Text` where every reader expects `List` — the topics code,
+/// the exporters and `normalize`'s cleaning pass all match on `List` and fall
+/// through anything else. The category was stored and was invisible, and
+/// nothing errored.
+mod many_valued_properties {
+    use rssa_core::entity::PropertyValue;
+
+    fn categories(document: &str) -> Vec<String> {
+        let mut object = rssa_core::model::Object::empty("article");
+        rssa_plugins::stages::fields::apply_rules(&[], document, &mut object);
+        match object.properties.get("categories") {
+            Some(PropertyValue::List(values)) => values
+                .iter()
+                .filter_map(|v| match v {
+                    PropertyValue::Text(t) => Some(t.clone()),
+                    _ => None,
+                })
+                .collect(),
+            Some(other) => panic!(
+                "`categories` is declared `many` and must be a List, not {other:?} \
+                 — a Text here is stored and then invisible to every reader"
+            ),
+            None => Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_section_and_a_tag_both_survive() {
+        let found = categories(
+            r#"<html><head>
+              <meta property="article:section" content="Middle East" />
+              <meta property="article:tag" content="Sanctions" />
+            </head></html>"#,
+        );
+        assert!(
+            found.contains(&"Middle East".to_string()) && found.contains(&"Sanctions".to_string()),
+            "both rules must contribute, got {found:?}"
+        );
+    }
+
+    #[test]
+    fn one_category_is_still_a_list() {
+        assert_eq!(
+            categories(r#"<meta property="article:section" content="Business" />"#),
+            vec!["Business".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_same_category_twice_is_stored_once() {
+        // A page emitting a section that is also one of its tags. Two elements
+        // reading "Technology" is not two categories.
+        let found = categories(
+            r#"<meta property="article:section" content="Technology" />
+               <meta property="article:tag" content="Technology" />"#,
+        );
+        assert_eq!(found, vec!["Technology".to_string()]);
+    }
+
+    #[test]
+    fn a_page_with_no_categories_gains_none() {
+        assert!(categories("<html><head><title>A story</title></head></html>").is_empty());
+    }
+
+    #[test]
+    fn a_single_valued_property_still_stops_at_the_first_match() {
+        // The other half of the change. `title` must NOT collect: og:title wins
+        // and the JSON-LD headline below it is never even evaluated.
+        let mut object = rssa_core::model::Object::empty("article");
+        rssa_plugins::stages::fields::apply_rules(
+            &[],
+            r#"<html><head>
+              <meta property="og:title" content="The Open Graph title" />
+              <script type="application/ld+json">
+                {"@type":"NewsArticle","headline":"The JSON-LD headline"}</script>
+            </head></html>"#,
+            &mut object,
+        );
+        assert_eq!(object.text("title"), Some("The Open Graph title"));
+        assert!(
+            matches!(object.properties.get("title"), Some(PropertyValue::Text(_))),
+            "a single-valued property must stay Text"
+        );
+    }
+}

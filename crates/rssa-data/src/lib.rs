@@ -338,6 +338,13 @@ pub struct Fixture {
     /// checked", which is different from "must be empty".
     #[serde(default)]
     pub expect: std::collections::BTreeMap<String, String>,
+    /// Properties that hold a list, and every value that must be in it.
+    ///
+    /// Order is not asserted. A list is built by several rules contributing in
+    /// priority order, and pinning that order would make the test fail when a
+    /// rule is added rather than when extraction breaks.
+    #[serde(default)]
+    pub expect_list: std::collections::BTreeMap<String, Vec<String>>,
     /// Properties that must merely CONTAIN a string.
     ///
     /// For `content`, which is a page's worth of markup: asserting it exactly

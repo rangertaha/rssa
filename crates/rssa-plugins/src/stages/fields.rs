@@ -34,6 +34,7 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
+use rssa_core::entity::PropertyValue;
 use rssa_core::model::{ExtractRule, Object, RuleKind, DEFAULT_PRIORITY};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
@@ -180,6 +181,19 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
     }
 
     for (property, mut chain) in by_field {
+        // A list COLLECTS, so every rule in its chain runs and there is nothing
+        // to short-circuit: `article:section` gives the section and
+        // `article:tag` the tags, and a page emitting both should end with
+        // both rather than whichever rule sorted first.
+        //
+        // This also settles what "fill only" means for a list, which is not
+        // obvious. Adding a category is not overwriting one, so the defaults
+        // are allowed to contribute to a list the feed already populated —
+        // union, not replacement — where for a single value they would step
+        // aside. That falls out of the check below reading `text()`, which is
+        // `None` for a list, but it is intentional and not an accident of it.
+        let collects = is_many(&object.kind, property);
+
         // Asked before any rule in the chain runs, not after one matches: a
         // fallback that cannot assign should not be evaluated at all, and on a
         // full-content feed that is most of them.
@@ -198,9 +212,11 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
             };
             if let Some(value) = meaningful(rule, matched) {
                 assign(object, property, value);
-                // Won. Everything below it in the chain is a fallback that is
-                // now not needed, and is never run.
-                break;
+                if !collects {
+                    // Won. Everything below it in the chain is a fallback that
+                    // is now not needed, and is never run.
+                    break;
+                }
             }
         }
     }
@@ -549,12 +565,71 @@ fn lookup(node: &serde_json::Value, path: &str) -> Option<String> {
 /// by property name — that is the next step. What changed is where the value
 /// lands: a declared property rather than a struct field, so a rule can fill
 /// something the article type gained without this function knowing about it.
+///
+/// # A `many` property collects rather than replaces
+///
+/// `categories` is declared `many`, and a rule filling it with a single string
+/// stored `PropertyValue::Text` where every reader expects a `List` — so the
+/// category was written, and then invisible to the topics code, to the
+/// exporters and to `normalize`'s cleaning pass, all of which match on `List`
+/// and fall through anything else. Nothing errored.
+///
+/// It also means several rules can contribute: `article:section` gives the
+/// section and `article:tag` the tags, and an article that emits both should
+/// end up with both rather than whichever rule ran last. That is why this is a
+/// union and not an overwrite, and why the `many` case does not participate in
+/// the first-match short-circuit the same way — see [`collect`].
 fn assign(object: &mut Object, property: &str, value: String) {
     let trimmed = value.trim().to_string();
     if trimmed.is_empty() {
         return;
     }
+    if is_many(&object.kind, property) {
+        let mut values: Vec<PropertyValue> = match object.properties.get(property) {
+            Some(PropertyValue::List(existing)) => existing.clone(),
+            // A `Text` already there is what this function used to write. Keep
+            // it as the first element rather than discarding somebody's value.
+            Some(PropertyValue::Text(one)) => vec![PropertyValue::Text(one.clone())],
+            _ => Vec::new(),
+        };
+        let already = values
+            .iter()
+            .any(|v| matches!(v, PropertyValue::Text(t) if t == &trimmed));
+        if !already {
+            values.push(PropertyValue::Text(trimmed));
+        }
+        object
+            .properties
+            .insert(property.to_string(), PropertyValue::List(values));
+        return;
+    }
     object.set_text(property, trimmed);
+}
+
+/// Whether `property` on `kind` holds a list.
+///
+/// Asked of the catalog rather than a name check, so a `many` property declared
+/// later is handled without anyone remembering this function exists — the same
+/// reason `normalize` asks it which properties hold URLs. Computed once: this
+/// runs per matched rule per object per batch.
+fn is_many(kind: &str, property: &str) -> bool {
+    use std::collections::HashSet;
+    use std::sync::OnceLock;
+    static MANY: OnceLock<HashSet<(String, String)>> = OnceLock::new();
+
+    MANY.get_or_init(|| {
+        rssa_core::entity::default_catalog()
+            .types()
+            .iter()
+            .flat_map(|t| {
+                t.properties
+                    .iter()
+                    .filter(|p| p.many)
+                    .map(|p| (t.name.clone(), p.name.clone()))
+            })
+            .collect()
+    })
+    .contains(&(kind.to_string(), property.to_string()))
 }
 
 /// The one place a pattern is turned into a `Regex`.

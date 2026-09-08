@@ -105,3 +105,38 @@ type = "attr"
 value = 'meta[property="article:author"]@content'
 priority = 20
 validation = '^[^:]*$'
+
+# An HTTPS alternative to `og:image`, for a page still serving the plain one.
+# Below it rather than above: a publisher who sets both means the same picture,
+# and `og:image` is the one every consumer reads, so it is the one they check.
+[[rules]]
+field = "image"
+type = "attr"
+value = 'meta[property="og:image:secure_url"]@content'
+priority = 25
+
+# ------------------------------------------------------- sections and tags
+#
+# `categories` is declared `many`, so these COLLECT rather than compete: a page
+# emitting one section and four tags ends up with five categories, not with
+# whichever rule sorted first. That is the only place in the shipped rules where
+# several rules for one property all run, and it is why `article:tag` carries
+# the same priority as `article:section` instead of sitting below it.
+#
+# `article:section` is "a high-level section name. E.g. Technology" — one per
+# page — while `article:tag` repeats. Both were on 8% of the sample, which is
+# thin, but a category is worth more than its frequency suggests: it is what the
+# topic vocabulary is built from, and a feed that supplies none leaves rssa
+# guessing.
+
+[[rules]]
+field = "categories"
+type = "attr"
+value = 'meta[property="article:section"]@content'
+priority = 30
+
+[[rules]]
+field = "categories"
+type = "attr"
+value = 'meta[property="article:tag"]@content'
+priority = 30

@@ -109,6 +109,35 @@ fn every_curated_site_extracts_what_it_says_it_does() {
                 }
             }
 
+            for (property, expected) in &fixture.expect_list {
+                let actual: Vec<String> = match object.properties.get(property) {
+                    Some(rssa_core::entity::PropertyValue::List(values)) => values
+                        .iter()
+                        .filter_map(|v| match v {
+                            rssa_core::entity::PropertyValue::Text(t) => Some(t.clone()),
+                            _ => None,
+                        })
+                        .collect(),
+                    Some(other) => {
+                        failures.push(format!(
+                            "{where_}\n    {property} is {other:?}, not a list — a \
+                             single value written to a `many` property is stored \
+                             and then invisible to every reader"
+                        ));
+                        continue;
+                    }
+                    None => Vec::new(),
+                };
+                for value in expected {
+                    if !actual.contains(value) {
+                        failures.push(format!(
+                            "{where_}\n    {property} is {actual:?}\n    and does \
+                             not contain `{value}`"
+                        ));
+                    }
+                }
+            }
+
             for (property, needle) in &fixture.expect_contains {
                 match object.text(property) {
                     Some(actual) if actual.contains(needle.as_str()) => {}

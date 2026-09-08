@@ -763,7 +763,7 @@ pub fn modified_at(
 /// `media` and anything a plugin added stay in `extra`: they are not declared
 /// properties, and `extra` is exactly the untyped scratch space for values the
 /// catalog does not describe.
-/// [`to_object`] with the crawl's context stubbed out, for tests.
+/// `to_object` with the crawl’s context stubbed out, for tests.
 ///
 /// The mapping from a feed item to an article is what these assert, and a URI
 /// id, a domain id and a clock are three things a test would have to invent to
