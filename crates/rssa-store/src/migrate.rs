@@ -54,6 +54,11 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "domain_language",
         sql: include_str!("../../../migrations/0007_domain_language.surql"),
     },
+    Migration {
+        version: 8,
+        name: "located_in",
+        sql: include_str!("../../../migrations/0008_located_in.surql"),
+    },
 ];
 
 #[derive(Debug, SurrealValue)]
