@@ -12,7 +12,7 @@ mod uris;
 pub use catalog::CatalogRepo;
 pub use domains::{DomainKey, Domains};
 pub use links::{Link, Links};
-pub use objects::{ObjectFilter, Objects, SearchHit};
+pub use objects::{ObjectFilter, Objects, SearchHit, Stored};
 pub use runs::Runs;
 pub use subscriptions::Subscriptions;
 pub use topics::Topics;

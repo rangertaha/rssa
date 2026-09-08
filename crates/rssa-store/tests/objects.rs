@@ -14,7 +14,7 @@
 
 use rssa_core::entity::PropertyValue;
 use rssa_core::model::{DomainId, FetchableUrl, UriId};
-use rssa_store::repo::ObjectFilter;
+use rssa_store::repo::{ObjectFilter, Stored};
 use rssa_store::Store;
 use std::collections::BTreeMap;
 use url::Url;
@@ -69,11 +69,14 @@ async fn an_object_survives_a_round_trip_through_both_halves() {
         .objects()
         .insert(
             &typed,
-            &uri,
-            &domain,
-            "key-1",
-            &["feed".into()],
-            &BTreeMap::new(),
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "key-1",
+                provenance: &["feed".into()],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
         )
         .await
         .expect("storing")
@@ -163,12 +166,32 @@ async fn a_duplicate_key_is_a_duplicate_not_an_error() {
 
     let first = store
         .objects()
-        .insert(&typed, &uri, &domain, "same-key", &[], &BTreeMap::new())
+        .insert(
+            &typed,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "same-key",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing");
     let second = store
         .objects()
-        .insert(&typed, &uri, &domain, "same-key", &[], &BTreeMap::new())
+        .insert(
+            &typed,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "same-key",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing a duplicate must not be an error");
 
@@ -197,11 +220,14 @@ async fn existing_keys_answers_a_whole_batch_at_once() {
             .objects()
             .insert(
                 &typed,
-                &uri,
-                &domain,
-                &format!("key-{n}"),
-                &[],
-                &BTreeMap::new(),
+                &Stored {
+                    uri: &uri,
+                    domain: &domain,
+                    key: &format!("key-{n}"),
+                    provenance: &[],
+                    property_source: &BTreeMap::new(),
+                    extra: &BTreeMap::new(),
+                },
             )
             .await
             .expect("storing");
@@ -233,7 +259,17 @@ async fn property_provenance_is_stored() {
     let sources = BTreeMap::from([("title".to_string(), "bbc-rules/h1".to_string())]);
     let id = store
         .objects()
-        .insert(&typed, &uri, &domain, "key-1", &[], &sources)
+        .insert(
+            &typed,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "key-1",
+                provenance: &[],
+                property_source: &sources,
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing")
         .expect("stored");
@@ -272,7 +308,17 @@ async fn a_new_type_is_storable_and_searchable_without_a_migration() {
 
     let id = store
         .objects()
-        .insert(&typed, &uri, &domain, "person-1", &[], &BTreeMap::new())
+        .insert(
+            &typed,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "person-1",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing")
         .expect("stored");
@@ -303,7 +349,17 @@ async fn listing_is_scoped_to_a_kind() {
         .expect("valid");
     store
         .objects()
-        .insert(&a, &uri, &domain, "a", &[], &BTreeMap::new())
+        .insert(
+            &a,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "a",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing");
 
@@ -315,7 +371,17 @@ async fn listing_is_scoped_to_a_kind() {
         .expect("valid");
     store
         .objects()
-        .insert(&p, &uri, &domain, "p", &[], &BTreeMap::new())
+        .insert(
+            &p,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "p",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing");
 
@@ -360,7 +426,17 @@ async fn a_bound_property_reaches_the_indexed_column() {
         .expect("valid");
     store
         .objects()
-        .insert(&typed, &uri, &domain, "key-1", &[], &BTreeMap::new())
+        .insert(
+            &typed,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "key-1",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing");
 
@@ -391,7 +467,17 @@ async fn an_unbound_property_is_not_searchable_and_that_is_the_point() {
     let typed = catalog.object("article", properties).expect("valid");
     store
         .objects()
-        .insert(&typed, &uri, &domain, "key-1", &[], &BTreeMap::new())
+        .insert(
+            &typed,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "key-1",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing");
 
@@ -405,5 +491,65 @@ async fn an_unbound_property_is_not_searchable_and_that_is_the_point() {
         "`guid` is deliberately unbound: it is compared, never searched. If this \
          ever finds something, a property landed in the spine that was not meant \
          to, and it is displacing one that was."
+    );
+}
+
+#[tokio::test]
+async fn plugin_scratch_survives_the_write() {
+    // `extra` was written as a literal `{}` for a while. Everything else was
+    // right: the merge lane filled it, the model declared it, the migration
+    // defined the column, and the read decoded it — and the write overwrote it
+    // with nothing, so every media enclosure a podcast feed carried was
+    // silently discarded.
+    //
+    // Nothing failed and nothing could have: the field round-trips as an empty
+    // map, which is indistinguishable from a feed that carried no enclosures.
+    // Found by looking at a real podcast feed after a real crawl, not by
+    // reading the code.
+    let (store, uri, domain) = store_with_uri().await;
+    let catalog = store.types();
+    let typed = catalog
+        .object("article", article("Episode 42", "https://example.fm/42"))
+        .expect("valid");
+
+    let extra = BTreeMap::from([(
+        "media".to_string(),
+        serde_json::json!([{ "url": "https://example.fm/42.mp3", "length": 18_446_744_073u64 }]),
+    )]);
+
+    let id = store
+        .objects()
+        .insert(
+            &typed,
+            &Stored {
+                uri: &uri,
+                domain: &domain,
+                key: "key-1",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &extra,
+            },
+        )
+        .await
+        .expect("storing")
+        .expect("stored");
+
+    let got = store
+        .objects()
+        .get(&id)
+        .await
+        .expect("fetching")
+        .expect("it");
+
+    assert_eq!(
+        got.extra, extra,
+        "an enclosure is the entire payload of a podcast item; losing it leaves \
+         an object that says a media file exists and cannot say where"
+    );
+    assert!(
+        !got.properties.contains_key("media"),
+        "and it must NOT arrive in `properties`, which is the declared and \
+         validated surface — merging the two would mean either validating \
+         scratch or not validating properties"
     );
 }

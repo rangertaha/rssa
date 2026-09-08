@@ -502,11 +502,17 @@ impl Store {
             .objects()
             .insert(
                 &typed,
-                &uri.id,
-                &uri.domain,
-                &record.key,
-                &["import".to_string()],
-                &record.property_source,
+                &crate::repo::Stored {
+                    uri: &uri.id,
+                    domain: &uri.domain,
+                    key: &record.key,
+                    provenance: &["import".to_string()],
+                    property_source: &record.property_source,
+                    // An export carries the declared surface, not a plugin's
+                    // scratch: `extra`'s shape belongs to whatever produced it
+                    // and means nothing in another installation.
+                    extra: &Default::default(),
+                },
             )
             .await?
         else {

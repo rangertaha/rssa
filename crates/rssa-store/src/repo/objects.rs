@@ -235,6 +235,32 @@ fn json_map(value: &Value) -> BTreeMap<String, String> {
     }
 }
 
+/// Everything about a stored object that the catalog does not check.
+///
+/// `TypedObject` carries the properties, and only the properties, because that
+/// is the surface `Catalog::object` validates. The rest — where it came from,
+/// what it is called, which rule wrote what — is true of the row rather than of
+/// the type, and it travels together.
+///
+/// One struct rather than six positional arguments. `insert` reached eight of
+/// them, at which point the call sites were a column of anonymous `&`s and the
+/// next field would have been a seventh thing to get in the right order. It
+/// also means adding one is a struct field with a name, not an edit to every
+/// caller.
+#[derive(Debug, Clone)]
+pub struct Stored<'a> {
+    pub uri: &'a UriId,
+    pub domain: &'a DomainId,
+    /// Natural identity, unique across the table.
+    pub key: &'a str,
+    /// Which downloaders contributed, after the merge.
+    pub provenance: &'a [String],
+    /// Which rule wrote each property, as `ruleset/rule`.
+    pub property_source: &'a BTreeMap<String, String>,
+    /// Untyped plugin scratch, kept apart from the declared properties.
+    pub extra: &'a BTreeMap<String, serde_json::Value>,
+}
+
 pub struct Objects<'a> {
     pub(crate) store: &'a Store,
 }
@@ -263,17 +289,25 @@ impl Objects<'_> {
 
     /// Store an object.
     ///
+    /// `extra` is untyped plugin scratch, kept apart from `properties` — which
+    /// is the declared, validated surface — because merging them would mean
+    /// either validating scratch or not validating properties. It is on
+    /// [`Stored`] rather than on `TypedObject` for the same reason: the latter
+    /// carries only what the catalog checked, and scratch by definition is not
+    /// that.
+    ///
+    /// It is also not optional. This column was written as a literal `{}` for a
+    /// while, which silently discarded every media enclosure a podcast feed
+    /// carried — the merge lane put them there, the model declared the field,
+    /// the schema defined the column, and the write overwrote it with nothing.
+    ///
     /// `Ok(None)` means the key was already present — a duplicate, which is the
     /// expected case rather than an error: two downloaders seeing one story, or
     /// a re-crawl of a page that has not changed.
     pub async fn insert(
         &self,
         typed: &TypedObject,
-        uri: &UriId,
-        domain: &DomainId,
-        key: &str,
-        provenance: &[String],
-        property_source: &BTreeMap<String, String>,
+        about: &Stored<'_>,
     ) -> Result<Option<ObjectId>> {
         let catalog = self.store.types();
         let (spine, bag) = split(&catalog, typed.kind(), typed.properties());
@@ -292,17 +326,17 @@ impl Objects<'_> {
                      author = $author, url = $url, lang = $lang,
                      published_at = $published, categories = $categories,
                      properties = $properties, property_source = $property_source,
-                     extra = {}
+                     extra = $extra
                  RETURN id",
             )
             .bind(("kind", typed.kind().to_string()))
-            .bind(("key", key.to_string()))
+            .bind(("key", about.key.to_string()))
             .bind(("utb", table::URI))
-            .bind(("uid", uri.0.clone()))
+            .bind(("uid", about.uri.0.clone()))
             .bind(("dtb", table::DOMAIN))
-            .bind(("did", domain.0.clone()))
+            .bind(("did", about.domain.0.clone()))
             .bind(("fetched", Datetime::from(chrono::Utc::now())))
-            .bind(("provenance", provenance.to_vec()))
+            .bind(("provenance", about.provenance.to_vec()))
             .bind(("title", spine.title))
             .bind(("summary", spine.summary))
             .bind(("content", spine.content))
@@ -324,8 +358,12 @@ impl Objects<'_> {
             .bind((
                 "property_source",
                 crate::dto::json_to_value(
-                    &serde_json::to_value(property_source).unwrap_or_default(),
+                    &serde_json::to_value(about.property_source).unwrap_or_default(),
                 ),
+            ))
+            .bind((
+                "extra",
+                crate::dto::json_to_value(&serde_json::to_value(about.extra).unwrap_or_default()),
             ))
             .await
             .map_err(|e| db_err("storing an object", e))?;

@@ -28,6 +28,7 @@
 
 use rssa_core::entity::PropertyValue;
 use rssa_core::model::FetchableUrl;
+use rssa_store::repo::Stored;
 use rssa_store::Store;
 use std::collections::BTreeMap;
 use url::Url;
@@ -72,11 +73,14 @@ async fn populated() -> Store {
             .objects()
             .insert(
                 &typed,
-                &uri.id,
-                &uri.domain,
-                &format!("k{n}"),
-                &[],
-                &BTreeMap::new(),
+                &Stored {
+                    uri: &uri.id,
+                    domain: &uri.domain,
+                    key: &format!("k{n}"),
+                    provenance: &[],
+                    property_source: &BTreeMap::new(),
+                    extra: &BTreeMap::new(),
+                },
             )
             .await
             .expect("storing");

@@ -77,11 +77,14 @@ impl Exporter for StoreExporter {
                 .objects()
                 .insert(
                     &typed,
-                    &object.uri,
-                    &object.domain,
-                    &object.key,
-                    &object.provenance,
-                    &object.property_source,
+                    &rssa_store::repo::Stored {
+                        uri: &object.uri,
+                        domain: &object.domain,
+                        key: &object.key,
+                        provenance: &object.provenance,
+                        property_source: &object.property_source,
+                        extra: &object.extra,
+                    },
                 )
                 .await
             {

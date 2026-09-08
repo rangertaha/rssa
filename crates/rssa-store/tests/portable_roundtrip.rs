@@ -10,6 +10,7 @@
 
 use rssa_core::model::{ExtractRule, ItemField, RuleKind};
 use rssa_core::portable::{Record, Selection};
+use rssa_store::repo::Stored;
 use rssa_store::Store;
 use url::Url;
 
@@ -363,7 +364,17 @@ async fn object(
         .expect("a valid object");
     store
         .objects()
-        .insert(&typed, uri, domain, key, &["feed".into()], &BTreeMap::new())
+        .insert(
+            &typed,
+            &Stored {
+                uri,
+                domain,
+                key,
+                provenance: &["feed".into()],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing")
         .expect("a new key must store")

@@ -15,7 +15,7 @@
 
 use rssa_core::entity::PropertyValue;
 use rssa_core::model::{DomainId, FetchableUrl, ObjectId, TopicId, UriId};
-use rssa_store::repo::ObjectFilter;
+use rssa_store::repo::{ObjectFilter, Stored};
 use rssa_store::Store;
 use std::collections::BTreeMap;
 use url::Url;
@@ -65,7 +65,17 @@ async fn article(
         .expect("a valid article");
     store
         .objects()
-        .insert(&typed, uri, domain, key, &[], &BTreeMap::new())
+        .insert(
+            &typed,
+            &Stored {
+                uri,
+                domain,
+                key,
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
         .await
         .expect("storing")
         .expect("a new key must store")
