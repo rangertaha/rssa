@@ -57,6 +57,8 @@ pub struct Config {
     /// Per-exporter options, keyed by plugin name: `[exporters.nats]`.
     pub exporters: BTreeMap<String, PluginSection>,
     pub log: LogConfig,
+    /// Push delivery. Off by default; see [`WebSubConfig`].
+    pub websub: WebSubConfig,
 }
 
 impl Default for Config {
@@ -72,6 +74,7 @@ impl Default for Config {
             downloaders: default_downloaders(),
             exporters: default_exporters(),
             log: LogConfig::default(),
+            websub: WebSubConfig::default(),
         }
     }
 }
@@ -334,6 +337,64 @@ impl Default for HttpConfig {
             max_body_bytes: 16 * 1024 * 1024,
             cache: HttpCacheConfig::default(),
         }
+    }
+}
+
+/// Push delivery over WebSub.
+///
+/// # Why it is off by default
+///
+/// A hub can only deliver to a URL it can reach, so this needs rssa to be
+/// publicly addressable — which the default deployment deliberately is not.
+/// `Config::validate` refuses a non-loopback listener without a token for good
+/// reason, and WebSub is the one feature that requires crossing that line. It
+/// is opt-in, and turning it on is a decision about exposure rather than a
+/// performance setting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WebSubConfig {
+    pub enabled: bool,
+    /// The public base URL a hub should call back on, e.g.
+    /// `https://rssa.example.com`. Callbacks are mounted beneath it at
+    /// `/websub/{id}`.
+    ///
+    /// There is no sensible default: rssa cannot know what address the world
+    /// reaches it at, and guessing would produce subscriptions that verify
+    /// against nothing. Empty means WebSub stays off however `enabled` is set.
+    pub callback_base: String,
+    /// How long a lease to ask for. Hubs may grant less, and the renewal timer
+    /// uses what was granted rather than what was asked.
+    #[serde(with = "humantime_serde")]
+    pub lease: Duration,
+    /// Renew this long before a lease lapses.
+    ///
+    /// A lapsed subscription does not fail loudly — it goes quiet — so the
+    /// margin is generous. Losing a day of push is worse than a redundant
+    /// resubscription.
+    #[serde(with = "humantime_serde")]
+    pub renew_before: Duration,
+}
+
+impl Default for WebSubConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            callback_base: String::new(),
+            lease: Duration::from_secs(10 * 24 * 60 * 60),
+            renew_before: Duration::from_secs(24 * 60 * 60),
+        }
+    }
+}
+
+impl WebSubConfig {
+    /// Whether push is actually usable, as opposed to merely switched on.
+    ///
+    /// `enabled` without a callback base is a configuration mistake rather than
+    /// a state to run in: every subscription would be sent with an address no
+    /// hub can reach, verify against nothing, and leave the feed unpolled in the
+    /// belief that push had taken over.
+    pub fn is_usable(&self) -> bool {
+        self.enabled && !self.callback_base.trim().is_empty()
     }
 }
 

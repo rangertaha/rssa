@@ -91,4 +91,8 @@ impl Store {
     pub fn runs(&self) -> repo::Runs<'_> {
         repo::Runs::new(self)
     }
+
+    pub fn subscriptions(&self) -> repo::Subscriptions<'_> {
+        repo::Subscriptions { store: self }
+    }
 }

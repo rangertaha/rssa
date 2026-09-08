@@ -258,3 +258,37 @@ format = "text"
 # it works for a month and then fills the disk. Use "never" only when something
 # else rotates it — logrotate, or a container with no persistent filesystem.
 rotation = "daily"
+
+
+# Push delivery over WebSub, instead of polling.
+#
+# Polling puts a floor under latency that no tuning removes: an @hourly feed is
+# thirty minutes stale on average. A feed advertising `<link rel="hub">` can be
+# subscribed to instead, and the hub posts within seconds of publication —
+# latency falls to about two seconds and request volume falls WITH it, because a
+# subscribed feed stops being polled.
+#
+# OFF BY DEFAULT, and this is a decision about exposure rather than performance.
+# A hub can only deliver to a URL it can reach, so this requires rssa to be
+# publicly addressable — which the default loopback deployment deliberately is
+# not. The two callback routes also sit OUTSIDE the bearer token, because a hub
+# has never heard of it; what stands in for the token is an unguessable callback
+# id, an HMAC on every delivery, and a blast radius of one conditional GET of a
+# feed rssa already polls.
+[websub]
+# enabled = true
+
+# The public base URL a hub should call back on. There is no sensible default:
+# rssa cannot know what address the world reaches it at, and guessing would
+# produce subscriptions that verify against nothing. Empty leaves WebSub off
+# however `enabled` is set.
+# callback_base = "https://rssa.example.com"
+
+# How long a lease to ask for. Hubs may grant less, and renewal runs off what
+# was GRANTED rather than what was asked.
+# lease = "10d"
+
+# Renew this long before a lease lapses. Generous on purpose: a lapsed
+# subscription does not fail loudly, it goes quiet, and losing a day of push is
+# worse than one redundant resubscription.
+# renew_before = "1d"

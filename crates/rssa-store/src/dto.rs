@@ -18,6 +18,7 @@ pub mod table {
     pub const ITEM: &str = "item";
     pub const TOPIC: &str = "topic";
     pub const RUN: &str = "run";
+    pub const SUBSCRIPTION: &str = "subscription";
 }
 
 /// The bare key of a record id, as the model stores it.

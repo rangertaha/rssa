@@ -33,6 +33,7 @@ mod feeds;
 mod items;
 mod plugins;
 mod topics;
+pub mod websub;
 
 use crate::engine::Engine;
 use axum::extract::State;
@@ -116,7 +117,19 @@ pub fn router(engine: Engine) -> Router {
     //
     // If a browser client is ever wanted, add an explicit allow-list of origins
     // from the config. Do not reintroduce `permissive()`.
+    // WebSub callbacks sit OUTSIDE the bearer middleware, beside /healthz.
+    //
+    // A hub is an anonymous third party that has never heard of rssa's token,
+    // so a callback behind auth is a subscription that verifies against
+    // nothing. What stands in for the token is set out in `api::websub`: an
+    // unguessable callback id, an HMAC on every delivery, and a blast radius of
+    // one conditional GET of a feed rssa already polls.
+    let websub = Router::new()
+        .route("/websub/{id}", get(websub::verify).post(websub::deliver))
+        .with_state(state.clone());
+
     Router::new()
+        .merge(websub)
         .route("/healthz", get(health))
         .nest("/api/v1", api)
         .layer(tower_http::trace::TraceLayer::new_for_http())

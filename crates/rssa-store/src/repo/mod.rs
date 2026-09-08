@@ -3,12 +3,14 @@
 mod domains;
 mod items;
 mod runs;
+mod subscriptions;
 mod topics;
 mod uris;
 
 pub use domains::{DomainKey, Domains};
 pub use items::{ItemFilter, Items, SearchHit};
 pub use runs::Runs;
+pub use subscriptions::Subscriptions;
 pub use topics::Topics;
 pub use uris::{UriUpdate, Uris};
 
