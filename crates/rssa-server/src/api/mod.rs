@@ -30,6 +30,7 @@ where
 mod domains;
 mod events;
 mod feeds;
+pub mod metrics;
 mod objects;
 mod plugins;
 mod portable;
@@ -49,6 +50,10 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct AppState {
     pub engine: Engine,
+    /// Whether `GET /metrics` answers. Read off the config once here rather
+    /// than per request, and carried on the state because the route sits
+    /// outside the bearer middleware and has no other way to be switched off.
+    pub metrics_enabled: bool,
 }
 
 /// Build the router.
@@ -56,7 +61,11 @@ pub fn router(engine: Engine) -> Router {
     // Through `ServerConfig::token`, so the middleware and the validator can
     // never disagree about whether a blank token counts as one.
     let token = engine.config.server.token().map(str::to_owned);
-    let state = AppState { engine };
+    let metrics_enabled = engine.config.server.metrics;
+    let state = AppState {
+        engine,
+        metrics_enabled,
+    };
 
     let api = Router::new()
         .route("/plugins", get(plugins::list))
@@ -134,6 +143,10 @@ pub fn router(engine: Engine) -> Router {
     Router::new()
         .merge(websub)
         .route("/healthz", get(health))
+        // Beside `/healthz`, outside `/api/v1` and outside the bearer
+        // middleware — see `api::metrics` for what that exposes and why it is
+        // off unless asked for.
+        .route("/metrics", get(metrics::metrics))
         .nest("/api/v1", api)
         .layer(tower_http::trace::TraceLayer::new_for_http())
         // A panicking handler answers 500 rather than dropping the connection.

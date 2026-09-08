@@ -86,6 +86,16 @@ pub struct ServerConfig {
     pub listen: String,
     /// Optional bearer token. Required if `listen` is not a loopback address.
     pub token: Option<String>,
+    /// Serve `GET /metrics` in Prometheus's text format.
+    ///
+    /// Off by default, and separately from the token, because the route has to
+    /// sit **outside** the bearer middleware to be scrapeable: every scraper
+    /// expects `/metrics` at the root and Prometheus's bearer support is rarely
+    /// configured. What it exposes is eleven integers about rssa's own workload
+    /// — fetches in flight, feeds failing, objects stored — and no article
+    /// content, feed URLs or tokens. That is a judgement an operator may
+    /// disagree with, so it is theirs to make.
+    pub metrics: bool,
 }
 
 impl Default for ServerConfig {
@@ -93,6 +103,7 @@ impl Default for ServerConfig {
         Self {
             listen: "127.0.0.1:8787".into(),
             token: None,
+            metrics: false,
         }
     }
 }

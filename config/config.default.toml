@@ -26,6 +26,19 @@ listen = "127.0.0.1:8787"
 #
 #     token = "generate one with: openssl rand -hex 24"
 
+# Serve GET /metrics in Prometheus's text format.
+#
+# OFF BY DEFAULT, and separately from the token, because the route has to sit
+# OUTSIDE the bearer middleware to be scrapeable at all: every scraper expects
+# /metrics at the root, and Prometheus's bearer support is rarely configured.
+#
+# What it exposes is eleven integers about rssa's own workload — fetches in
+# flight, feeds failing, objects stored, uptime. No article content, no feed
+# URLs, no tokens, nothing about who is reading what. That is a judgement an
+# operator may disagree with, so it is theirs to make.
+#
+# metrics = true
+
 
 [database]
 # Embedded storage engine and path:

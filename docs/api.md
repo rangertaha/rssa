@@ -43,6 +43,27 @@ GET    /api/v1/export?objects=&links=      JSON Lines, streamed, in dependency
 POST   /api/v1/import                      the same, upserted by natural key
 ```
 
+Outside `/api/v1` and outside the bearer token:
+
+```
+GET    /healthz                            status and version
+GET    /metrics                            Prometheus text format; 404 unless
+                                           [server].metrics is on
+GET|POST /websub/{id}                      hub callbacks — see docs/websub.md
+```
+
+`/metrics` and `/api/v1/stats` render the **same** `Metrics` value: the JSON one
+answers "how is it doing now" for the TUI header and for a person with `curl`,
+and the Prometheus one is flat, typed and stable because a scraper polls it on a
+timer and a metric name is a contract with every dashboard built on it. There is
+no second source of truth.
+
+It sits outside the token because a metrics endpoint nobody can scrape is one
+nobody has. What that exposes is eleven integers about rssa's own workload —
+fetches in flight, feeds failing, objects stored — and no article content, feed
+URLs or tokens. It is off unless asked for, because it is still a judgement an
+operator may disagree with.
+
 ## Identifiers are forgiving
 
 `{id}` accepts what the caller has to hand:

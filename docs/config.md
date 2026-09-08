@@ -47,7 +47,8 @@ listen = "127.0.0.1:8787"
 # surrealkv://db   pure Rust, the default, relative to the data directory
 # rocksdb://db     needs the `rocksdb` cargo feature
 # memory           ephemeral, for testing
-# ws://host:8000   an external SurrealDB server
+# ws://host:8000   an external SurrealDB server — the way past one machine;
+#                   see docs/architecture.md for what it does and does not solve
 url       = "surrealkv://db"
 namespace = "rssa"
 database  = "rssa"

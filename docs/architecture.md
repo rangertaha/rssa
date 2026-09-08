@@ -61,6 +61,46 @@ terminal. Everything a plugin needs is there and nothing else is.
 4. The scheduler re-plans immediately. No restart, no polling.
 5. The CLI prints what was created.
 
+## Growing past one machine
+
+The default deployment is one process with an embedded database, and the whole
+design leans on that: there is exactly one writer, the store is a function call
+rather than a network hop, and the operator has one thing to run.
+
+The first scaling limit is not the crawl. It is that one process owns one
+database file, so a second daemon cannot exist. That is the constraint
+`[database].url` removes:
+
+```toml
+[database]
+url      = "ws://surreal.internal:8000"
+username = "rssa"
+password = "…"
+```
+
+Pointing at an external SurrealDB server changes nothing above `rssa-store` —
+the repositories, the catalog gate and every guard are the same code, because no
+SurrealDB type escapes that crate. What it buys is that **several daemons share
+one graph**: split the two thousand sites between them by domain, and each
+crawls its own share while every object and edge lands in the same place. The
+API, the TUI and any agent can talk to any of them.
+
+Three things that are not solved by doing it, and are worth knowing before you
+do:
+
+- **Nothing partitions the sites for you.** Each daemon crawls what its own
+  database says it should, so two daemons sharing a store will both fetch every
+  feed. Splitting the work means each having its own idea of which URIs are
+  theirs, which is a feature that does not exist yet.
+- **The per-host politeness limit is per process.** Two daemons crawling the
+  same publisher are twice as rude as one, and neither knows about the other.
+- **The embedded store is faster.** Every read becomes a network round trip,
+  and the read-per-scheduler-fire that makes backoff and ETags apply is on the
+  hot path. This is a capacity trade, not a performance one.
+
+Until those matter, one process with `surrealkv://` is the right answer, and the
+upgrade path is a URL.
+
 ## Next
 
 - [Engine](engine.md) — what happens once a schedule fires
