@@ -54,6 +54,20 @@ pub struct Domain {
     pub title: Option<String>,
     pub enabled: bool,
     pub tags: Vec<String>,
+    /// The language this site publishes in, as a BCP-47 tag: `en`, `fr`,
+    /// `pt-BR`.
+    ///
+    /// A site's language is a property of the site, and knowing it up front is
+    /// worth more than detecting it per article: it seeds the detector, it lets
+    /// a reader filter by language before anything has been fetched, and it is
+    /// the difference between "a global news service" and "a news service that
+    /// assumes English".
+    ///
+    /// `None` means unknown, not English. The `language` stage still detects
+    /// per object, because a site can carry a wire story in another language and
+    /// the article is the thing being searched.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 

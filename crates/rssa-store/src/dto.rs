@@ -52,6 +52,10 @@ pub struct DomainRow {
     pub title: Option<String>,
     pub enabled: bool,
     pub tags: Vec<String>,
+    /// `Option` at the row level too: a domain written before languages existed
+    /// simply has no value, and that decodes as "unknown" rather than failing
+    /// the row.
+    pub lang: Option<String>,
     pub created_at: Datetime,
 }
 
@@ -63,6 +67,7 @@ impl From<DomainRow> for Domain {
             title: r.title,
             enabled: r.enabled,
             tags: r.tags,
+            lang: r.lang,
             created_at: from_dt(r.created_at),
         }
     }

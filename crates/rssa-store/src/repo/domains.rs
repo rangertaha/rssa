@@ -115,7 +115,7 @@ impl<'a> Domains<'a> {
             .db()
             .query(
                 "CREATE domain SET host = $host, title = NONE, enabled = true,
-                 tags = [], created_at = $now",
+                 tags = [], lang = NONE, created_at = $now",
             )
             .bind(("host", key.0.clone()))
             .bind(("now", Datetime::from(chrono::Utc::now())))
@@ -143,6 +143,29 @@ impl<'a> Domains<'a> {
     /// changes over time. Without this the API accepted the instruction, acted
     /// on the children, and then handed back a record that still said
     /// `enabled: true`, so every later `GET /api/v1/domains` repeated the lie.
+    /// Record the language a site publishes in, as a BCP-47 tag.
+    ///
+    /// `None` clears it back to unknown, which is deliberately distinct from
+    /// English — a global news service that cannot tell "we do not know" from
+    /// "it is English" will quietly file every unlabelled site as English.
+    pub async fn set_language(&self, id: &DomainId, lang: Option<&str>) -> Result<Domain> {
+        let mut res = self
+            .store
+            .db()
+            .query("UPDATE type::record($tb, $id) SET lang = $lang")
+            .bind(("tb", table::DOMAIN))
+            .bind(("id", id.0.clone()))
+            .bind(("lang", lang.map(|s| s.to_string())))
+            .await
+            .map_err(|e| db_err("setting a domain's language", e))?;
+
+        let row: Option<DomainRow> = res
+            .take(0)
+            .map_err(|e| db_err("setting a domain's language", e))?;
+        row.map(Domain::from)
+            .ok_or_else(|| Error::NotFound(format!("domain {id}")))
+    }
+
     pub async fn set_enabled(&self, id: &DomainId, enabled: bool) -> Result<Domain> {
         let mut res = self
             .store
