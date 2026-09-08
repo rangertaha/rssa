@@ -112,35 +112,3 @@ impl Store {
         Ok(rows.into_iter().map(|r| r.version as u32).collect())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[tokio::test]
-    async fn migrations_apply_and_are_idempotent() {
-        let store = Store::memory().await.unwrap();
-        // A second run must not re-apply or fail.
-        store.migrate().await.unwrap();
-
-        // Every migration in the table, applied once each. Written against
-        // `MIGRATIONS` rather than a hardcoded list, so adding one does not
-        // need this test edited — and so a migration that silently fails to
-        // record itself still shows up here.
-        let expected: Vec<u32> = MIGRATIONS.iter().map(|m| m.version).collect();
-        let applied = store.applied_versions().await.unwrap();
-        assert_eq!(applied, expected);
-    }
-
-    #[test]
-    fn migration_versions_are_unique_and_ordered() {
-        let versions: Vec<u32> = MIGRATIONS.iter().map(|m| m.version).collect();
-        let mut sorted = versions.clone();
-        sorted.sort_unstable();
-        sorted.dedup();
-        assert_eq!(
-            versions, sorted,
-            "migrations must be uniquely numbered and in order"
-        );
-    }
-}

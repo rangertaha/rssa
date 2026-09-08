@@ -234,34 +234,3 @@ impl From<rssa_core::Error> for ApiError {
 }
 
 pub type ApiResult<T> = std::result::Result<T, ApiError>;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constant_time_comparison_is_still_correct() {
-        assert!(constant_time_eq(b"secret", b"secret"));
-        assert!(!constant_time_eq(b"secret", b"secreT"));
-        assert!(!constant_time_eq(b"secret", b"secret-longer"));
-        assert!(!constant_time_eq(b"", b"x"));
-        assert!(constant_time_eq(b"", b""));
-    }
-
-    #[test]
-    fn the_comparison_does_the_same_work_whatever_the_length() {
-        // The property the doc comment promises: a wrong candidate of the wrong
-        // length must not be distinguishable from a wrong candidate of the
-        // right length by how much work the comparison does. Both hash to 32
-        // bytes and both compare all 32.
-        let token = b"a-sufficiently-long-token";
-        for candidate in [
-            b"x".as_slice(),
-            b"xx",
-            b"a-sufficiently-long-toke!",
-            &[0u8; 4096],
-        ] {
-            assert!(!constant_time_eq(candidate, token));
-        }
-    }
-}

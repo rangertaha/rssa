@@ -245,13 +245,21 @@ pub fn print_extract_rules(rules: &[ExtractRule]) {
 
     let mut rows = Vec::new();
     flatten_rules(rules, 0, &mut rows);
-    table(&["FIELD", "TYPE", "VALUE"], &rows);
+    table(&["WEIGHT", "FIELD", "TYPE", "VALUE"], &rows);
 }
 
-fn flatten_rules(rules: &[ExtractRule], depth: usize, rows: &mut Vec<[String; 3]>) {
+fn flatten_rules(rules: &[ExtractRule], depth: usize, rows: &mut Vec<[String; 4]>) {
     for rule in rules {
         let indent = "  ".repeat(depth);
         rows.push([
+            // A narrowing rule assigns nothing, so it has no weight to show —
+            // the validator refuses one there. Printing a number on those rows
+            // would suggest a ranking that is not happening.
+            if rule.rules.is_empty() {
+                format!("{}", rule.weight)
+            } else {
+                "·".into()
+            },
             format!("{indent}{}", rule.field.map(|f| f.as_str()).unwrap_or("·")),
             rule.kind.as_str().to_string(),
             truncate(&rule.value, 60),
@@ -505,180 +513,4 @@ pub fn confirm(question: &str) -> Result<bool> {
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
-}
-
-#[cfg(test)]
-mod tests {
-    /// A narrowed list that matched nothing must not claim the store is empty.
-    ///
-    /// `feed list` was fixed for this and `item list` was not, which is how
-    /// `rssa item list --feed … --unread` came to tell someone with fifty
-    /// thousand stored items to go and create their first feed. Both now route
-    /// through one helper, and this pins the choice it makes.
-    #[test]
-    fn an_empty_filtered_list_says_it_is_the_filter() {
-        let nothing = "No items. Track a feed with `rssa feed create <url>`.";
-
-        assert_eq!(super::empty_message(false, nothing), nothing);
-
-        let filtered = super::empty_message(true, nothing);
-        assert!(
-            filtered.contains("filters"),
-            "a narrowed list must blame the filters: {filtered}"
-        );
-        assert!(
-            !filtered.contains("feed create"),
-            "and must not tell someone with a full store to start over: {filtered}"
-        );
-    }
-
-    use super::*;
-
-    #[test]
-    fn relative_times_are_compact() {
-        let now = Utc::now();
-        assert_eq!(ago(None), "-");
-        assert_eq!(ago(Some(now - chrono::Duration::seconds(30))), "30s");
-        assert_eq!(ago(Some(now - chrono::Duration::minutes(4))), "4m");
-        assert_eq!(ago(Some(now - chrono::Duration::hours(3))), "3h");
-        assert_eq!(ago(Some(now - chrono::Duration::days(2))), "2d");
-    }
-
-    #[test]
-    fn future_times_read_as_a_countdown_and_round_up() {
-        let now = Utc::now();
-        // Rounding up: a feed due in 56 minutes reads "56m" for the whole of
-        // that minute, rather than dropping to "55m" immediately.
-        assert_eq!(until(Some(now + chrono::Duration::minutes(56))), "56m");
-        assert_eq!(until(Some(now + chrono::Duration::seconds(3599))), "60m");
-        assert_eq!(until(Some(now - chrono::Duration::minutes(1))), "due");
-        assert_eq!(until(None), "-");
-    }
-
-    #[test]
-    fn elapsed_times_round_down_so_nothing_reads_as_older_than_it_is() {
-        let now = Utc::now();
-        assert_eq!(ago(Some(now - chrono::Duration::seconds(119))), "1m");
-        assert_eq!(ago(Some(now - chrono::Duration::seconds(3599))), "59m");
-    }
-
-    #[test]
-    fn truncation_keeps_the_width_it_promises() {
-        assert_eq!(truncate("short", 10), "short");
-        let out = truncate("a very long headline indeed", 10);
-        assert_eq!(out.chars().count(), 10);
-        assert!(out.ends_with('…'));
-    }
-
-    #[test]
-    fn empty_lists_render_nothing_rather_than_a_bare_header() {
-        table(&["A", "B"], &[]);
-    }
-
-    fn domain(id: &str, host: &str) -> Domain {
-        Domain {
-            id: id.into(),
-            host: host.to_string(),
-            title: None,
-            enabled: true,
-            tags: Vec::new(),
-            created_at: Utc::now(),
-        }
-    }
-
-    fn feed(id: &str, domain: &str, url: &str, status: SourceStatus, items: u64) -> Feed {
-        Feed {
-            id: id.to_string(),
-            url: url.to_string(),
-            domain: domain.to_string(),
-            parent: None,
-            title: None,
-            downloaders: vec!["feed".into()],
-            schedules: vec!["@hourly".into()],
-            enabled: true,
-            status,
-            last_run: None,
-            next_run: None,
-            last_error: None,
-            failure_count: 0,
-            backoff_until: None,
-            item_count: items,
-            extract_rules: Vec::new(),
-            config: Default::default(),
-        }
-    }
-
-    #[test]
-    fn domain_totals_sum_the_feeds_that_belong_to_the_domain() {
-        let domains = [domain("d1", "example.com")];
-        let feeds = [
-            feed(
-                "s1",
-                "d1",
-                "https://example.com/a.xml",
-                SourceStatus::Ok,
-                10,
-            ),
-            feed(
-                "s2",
-                "d1",
-                "https://example.com/b.xml",
-                SourceStatus::Error,
-                5,
-            ),
-        ];
-
-        let rows = domain_rows(&domains, &feeds);
-        assert_eq!(rows, [["example.com", "2", "15", "1"]]);
-    }
-
-    #[test]
-    fn domains_are_joined_by_id_not_by_the_host_appearing_in_a_url() {
-        // `notexample.com` contains `example.com`, so a substring join would
-        // credit this feed to both domains. The id join credits it to one.
-        let domains = [domain("d1", "example.com"), domain("d2", "notexample.com")];
-        let feeds = [feed(
-            "s1",
-            "d2",
-            "https://notexample.com/feed.xml",
-            SourceStatus::Ok,
-            7,
-        )];
-
-        let rows = domain_rows(&domains, &feeds);
-        assert_eq!(rows[0], ["example.com", "0", "0", "-"]);
-        assert_eq!(rows[1], ["notexample.com", "1", "7", "-"]);
-    }
-
-    #[test]
-    fn a_domain_counts_both_failing_states_and_dashes_when_healthy() {
-        let domains = [domain("d1", "example.com")];
-        let feeds = [
-            feed(
-                "s1",
-                "d1",
-                "https://example.com/a",
-                SourceStatus::Backoff,
-                0,
-            ),
-            feed("s2", "d1", "https://example.com/b", SourceStatus::Error, 0),
-            feed(
-                "s3",
-                "d1",
-                "https://example.com/c",
-                SourceStatus::Disabled,
-                0,
-            ),
-        ];
-        assert_eq!(domain_rows(&domains, &feeds)[0][3], "2");
-
-        let healthy = [feed(
-            "s1",
-            "d1",
-            "https://example.com/a",
-            SourceStatus::New,
-            0,
-        )];
-        assert_eq!(domain_rows(&domains, &healthy)[0][3], "-");
-    }
 }

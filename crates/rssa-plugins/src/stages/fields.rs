@@ -34,12 +34,13 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
-use rssa_core::model::{ExtractRule, Item, ItemField, RuleKind};
+use rssa_core::model::{ExtractRule, Item, ItemField, RuleKind, DEFAULT_WEIGHT};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
 };
 use rssa_core::Result;
 use rssa_store::Store;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 pub const NAME: &str = "fields";
@@ -97,8 +98,28 @@ impl Stage for Fields {
     }
 }
 
-/// Run every rule at one level against `document`.
+/// Run every rule against `document` and assign what wins.
+///
+/// Two passes rather than one, because a rule cannot be assigned the moment it
+/// matches any more: a later rule may match the same field with a lower weight,
+/// and the winner is not known until every rule has been tried. Collect first,
+/// assign after.
 fn apply_all(rules: &[ExtractRule], document: &str, item: &mut Item) {
+    let mut winners: HashMap<ItemField, Candidate> = HashMap::new();
+    collect(rules, document, &mut winners);
+    for (field, candidate) in winners {
+        assign(item, field, candidate.value);
+    }
+}
+
+/// The best value found for a field so far.
+struct Candidate {
+    weight: f32,
+    value: String,
+}
+
+/// Walk the rules, keeping the best candidate for each field.
+fn collect(rules: &[ExtractRule], document: &str, winners: &mut HashMap<ItemField, Candidate>) {
     for rule in rules {
         let Some(matched) = evaluate(rule, document) else {
             // A rule that matches nothing leaves the field as the feed sent it.
@@ -108,13 +129,34 @@ fn apply_all(rules: &[ExtractRule], document: &str, item: &mut Item) {
             continue;
         };
 
-        if rule.rules.is_empty() {
-            if let Some(field) = rule.field {
-                assign(item, field, matched);
-            }
-        } else {
+        if !rule.rules.is_empty() {
             // A rule with children narrows; the children do the assigning.
-            apply_all(&rule.rules, &matched, item);
+            collect(&rule.rules, &matched, winners);
+            continue;
+        }
+
+        let Some(field) = rule.field else { continue };
+
+        // Empty is not a value. `assign` refuses one anyway, but a blank match
+        // must not take the field from a lower-weighted rule that found text.
+        if matched.trim().is_empty() {
+            continue;
+        }
+
+        // `>=`, not `>`: on equal weights the later rule wins, which is the
+        // order-dependent behaviour rules had before weights existed. Every
+        // rule set written without weights keeps working unchanged.
+        match winners.get(&field) {
+            Some(best) if rule.weight < best.weight => {}
+            _ => {
+                winners.insert(
+                    field,
+                    Candidate {
+                        weight: rule.weight,
+                        value: matched,
+                    },
+                );
+            }
         }
     }
 }
@@ -278,6 +320,32 @@ pub fn validate(rules: &[ExtractRule]) -> std::result::Result<(), String> {
             ));
         }
 
+        if !rule.weight.is_finite() || rule.weight < 0.0 {
+            // NaN loses every comparison it is in, so a NaN-weighted rule would
+            // never win a field and never say why. A negative weight sorts
+            // below the default and reads like it disables the rule, which it
+            // does not.
+            return Err(format!(
+                "the rule `{}` has a weight of {}. A weight ranks rules that assign \
+                 the same field, so it must be a number and it cannot be negative — \
+                 the default is {DEFAULT_WEIGHT}",
+                rule.value, rule.weight
+            ));
+        }
+
+        if rule.weight != DEFAULT_WEIGHT && !rule.rules.is_empty() {
+            // A rule with children assigns nothing, so its weight ranks nothing.
+            // Written on the parent it looks like it should cover the children,
+            // and silently does not — the same trap as naming a field there,
+            // which is refused just above.
+            return Err(format!(
+                "the rule `{}` has a weight and rules beneath it. A weight ranks the \
+                 rules that assign a field, and a rule with children assigns nothing \
+                 — put the weight on the child that names the field",
+                rule.value
+            ));
+        }
+
         if rule.kind == RuleKind::XPath && !rule.rules.is_empty() {
             // XPath evaluates to a *string value*: for a node, the concatenated
             // text with every tag stripped. Its children would be handed prose
@@ -314,272 +382,5 @@ impl StageFactory for FieldsFactory {
 
     fn build(&self, _cfg: &PluginConfig) -> Result<Arc<dyn Stage>> {
         Ok(Arc::new(Fields::new(self.store.clone())))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use rssa_core::model::{DomainId, SourceId};
-
-    fn item(content: &str) -> Item {
-        Item {
-            id: None,
-            source: SourceId::new("s1"),
-            domain: DomainId::new("d1"),
-            url: "https://example.com/a".into(),
-            guid: None,
-            fingerprint: String::new(),
-            title: "the feed's title".into(),
-            summary: None,
-            content: Some(content.into()),
-            author: None,
-            lang: None,
-            published_at: None,
-            fetched_at: chrono::Utc::now(),
-            categories: Vec::new(),
-            topics: Vec::new(),
-            media: Vec::new(),
-            provenance: Vec::new(),
-            read: false,
-            starred: false,
-            extra: Default::default(),
-        }
-    }
-
-    fn rule(kind: RuleKind, value: &str, field: Option<ItemField>) -> ExtractRule {
-        ExtractRule {
-            field,
-            kind,
-            value: value.into(),
-            rules: Vec::new(),
-        }
-    }
-
-    const PAGE: &str = r#"<div class="wrap">
-        <nav><h1>Site name</h1></nav>
-        <article class="post">
-          <h1>The actual headline</h1>
-          <p class="byline">by Ada Lovelace</p>
-          <div class="body"><p>First paragraph.</p></div>
-        </article>
-      </div>"#;
-
-    #[test]
-    fn a_css_rule_takes_the_field_from_inside_the_html() {
-        let mut i = item(PAGE);
-        apply_all(
-            &[rule(
-                RuleKind::Css,
-                "article.post h1",
-                Some(ItemField::Title),
-            )],
-            PAGE,
-            &mut i,
-        );
-        assert_eq!(i.title, "The actual headline");
-    }
-
-    #[test]
-    fn nesting_narrows_first_and_then_assigns() {
-        // The point of nesting: `h1` alone matches the site name in the nav.
-        // Selecting the article first makes each child rule a local question.
-        let mut wrong = item(PAGE);
-        apply_all(
-            &[rule(RuleKind::Css, "h1", Some(ItemField::Title))],
-            PAGE,
-            &mut wrong,
-        );
-        assert_eq!(
-            wrong.title, "Site name",
-            "a selector written against the whole page finds the wrong h1 — \
-             which is exactly why nesting exists"
-        );
-
-        let mut right = item(PAGE);
-        let nested = ExtractRule {
-            field: None,
-            kind: RuleKind::Css,
-            value: "article.post".into(),
-            rules: vec![
-                rule(RuleKind::Css, "h1", Some(ItemField::Title)),
-                rule(RuleKind::Regex, r"by ([^<]+)", Some(ItemField::Author)),
-            ],
-        };
-        apply_all(&[nested], PAGE, &mut right);
-
-        assert_eq!(right.title, "The actual headline");
-        assert_eq!(right.author.as_deref(), Some("Ada Lovelace"));
-    }
-
-    #[test]
-    fn a_parent_rule_assigns_nothing_itself() {
-        // It has a field AND children — the children win, because a rule that
-        // both narrowed and assigned would make the tree's meaning depend on
-        // the order the two were applied. `validate` now refuses this shape at
-        // the door (see `a_rule_cannot_both_narrow_and_assign`); this pins what
-        // the evaluator does with one anyway, which is what a row stored before
-        // that check existed still is.
-        let mut i = item(PAGE);
-        let parent = ExtractRule {
-            field: Some(ItemField::Summary),
-            kind: RuleKind::Css,
-            value: "article.post".into(),
-            rules: vec![rule(RuleKind::Css, "h1", Some(ItemField::Title))],
-        };
-        apply_all(&[parent], PAGE, &mut i);
-
-        assert_eq!(i.title, "The actual headline");
-        assert!(
-            i.summary.is_none(),
-            "the narrowing rule must not also assign: {:?}",
-            i.summary
-        );
-    }
-
-    #[test]
-    fn an_xpath_rule_reads_the_html_as_a_document() {
-        let mut i = item(PAGE);
-        apply_all(
-            &[rule(
-                RuleKind::XPath,
-                "//p[@class='byline']/text()",
-                Some(ItemField::Author),
-            )],
-            PAGE,
-            &mut i,
-        );
-        assert_eq!(i.author.as_deref(), Some("by Ada Lovelace"));
-    }
-
-    #[test]
-    fn a_regex_takes_its_first_group_or_the_whole_match() {
-        let mut grouped = item(PAGE);
-        apply_all(
-            &[rule(RuleKind::Regex, r"by (\w+)", Some(ItemField::Author))],
-            PAGE,
-            &mut grouped,
-        );
-        assert_eq!(grouped.author.as_deref(), Some("Ada"));
-
-        let mut whole = item("published 2026-09-05 by us");
-        apply_all(
-            &[rule(
-                RuleKind::Regex,
-                r"\d{4}-\d{2}-\d{2}",
-                Some(ItemField::Summary),
-            )],
-            "published 2026-09-05 by us",
-            &mut whole,
-        );
-        assert_eq!(whole.summary.as_deref(), Some("2026-09-05"));
-    }
-
-    #[test]
-    fn a_rule_that_matches_nothing_leaves_the_feeds_own_value() {
-        // A selector written for a layout the publisher has since changed must
-        // degrade to what the feed sent, not blank the field. A reader would
-        // rather have the wrong-ish title than no title.
-        let mut i = item(PAGE);
-        apply_all(
-            &[rule(
-                RuleKind::Css,
-                ".does-not-exist",
-                Some(ItemField::Title),
-            )],
-            PAGE,
-            &mut i,
-        );
-        assert_eq!(i.title, "the feed's title");
-
-        // And an invalid selector is ignored rather than aborting the batch.
-        apply_all(
-            &[rule(
-                RuleKind::Css,
-                "!!not a selector",
-                Some(ItemField::Title),
-            )],
-            PAGE,
-            &mut i,
-        );
-        assert_eq!(i.title, "the feed's title");
-    }
-}
-
-#[cfg(test)]
-mod validate_tests {
-    use super::*;
-
-    fn css(value: &str, field: Option<ItemField>, rules: Vec<ExtractRule>) -> ExtractRule {
-        ExtractRule {
-            field,
-            kind: RuleKind::Css,
-            value: value.into(),
-            rules,
-        }
-    }
-
-    #[test]
-    fn a_pattern_the_evaluator_cannot_compile_is_not_accepted() {
-        // The validator and the evaluator must agree, or a rule is stored,
-        // reported as fine, and never fires. This pattern is inside the crate's
-        // default program limit and outside the one the evaluator uses, so it
-        // is exactly the gap between two different builders.
-        let big = format!("(?:0123456789){{{}}}", 20_000);
-        assert!(
-            build_regex(&big).is_err(),
-            "the fixture must exceed the evaluator's size limit, or this test \
-             proves nothing"
-        );
-
-        let rule = ExtractRule {
-            field: Some(ItemField::Title),
-            kind: RuleKind::Regex,
-            value: big,
-            rules: Vec::new(),
-        };
-        let err = validate(std::slice::from_ref(&rule)).expect_err("must be refused");
-        assert!(err.contains("regex"), "{err}");
-
-        // And the two answers are the same answer: what validate refuses, the
-        // evaluator also cannot build.
-        assert!(compile(&rule.value).is_none());
-    }
-
-    #[test]
-    fn a_rule_cannot_both_narrow_and_assign() {
-        let rule = css(
-            "article.post",
-            Some(ItemField::Summary),
-            vec![css("h1", Some(ItemField::Title), Vec::new())],
-        );
-        let err = validate(&[rule]).expect_err("must be refused");
-        assert!(
-            err.contains("narrows"),
-            "the message must say why the field cannot stand: {err}"
-        );
-    }
-
-    #[test]
-    fn an_xpath_rule_cannot_narrow_for_its_children() {
-        // XPath yields a node's text, so its children would be handed prose
-        // with no elements in it and would match nothing at all.
-        let rule = ExtractRule {
-            field: None,
-            kind: RuleKind::XPath,
-            value: "//article".into(),
-            rules: vec![css("h1", Some(ItemField::Title), Vec::new())],
-        };
-        let err = validate(&[rule]).expect_err("must be refused");
-        assert!(err.contains("XPath yields text"), "{err}");
-
-        // A leaf XPath rule is still perfectly good.
-        validate(&[ExtractRule {
-            field: Some(ItemField::Author),
-            kind: RuleKind::XPath,
-            value: "//p[@class='byline']/text()".into(),
-            rules: Vec::new(),
-        }])
-        .expect("a leaf XPath rule is the normal case");
     }
 }

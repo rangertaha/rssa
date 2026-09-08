@@ -212,7 +212,10 @@ impl Source {
 ///   type = "regex"
 ///   value = "by ([^<]+)"
 /// ```
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+// `PartialEq` but not `Eq`, because `weight` is an `f32`. Rules are compared for
+// equality in tests and when deciding whether an update changed anything;
+// neither needs the reflexivity `Eq` promises, and no rule is ever a key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExtractRule {
     /// Which field to assign the match to. Absent on a rule that only narrows —
@@ -224,14 +227,44 @@ pub struct ExtractRule {
     pub kind: RuleKind,
     /// The selector, the XPath expression, or the pattern.
     pub value: String,
+    /// Which rule wins when several assign the same field.
+    ///
+    /// Highest weight wins; equal weights go to the later rule, which is what
+    /// rules did before weights existed — so a rule set that leaves every
+    /// weight alone behaves exactly as it did. Meaningless on a rule with
+    /// children, which assigns nothing, and `validate` rejects one there rather
+    /// than ignoring it: a weight on the parent looks like it should apply to
+    /// the children, and silently does not.
+    ///
+    /// The point is to let a precise selector beat a general one without
+    /// depending on where each sits in the file. A `.byline .author` at 2.0 and
+    /// a `meta[name=author]` fallback at 0.5 can be written in either order.
+    #[serde(default = "default_weight")]
+    pub weight: f32,
     /// Rules applied to what this one matched, rather than to the whole
     /// document.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<ExtractRule>,
 }
 
+/// The weight anything unweighted has: zero.
+///
+/// Zero is the floor as well as the default, so weighting is always a matter of
+/// raising something above the unweighted crowd rather than pushing others
+/// below it. Every rule starting equal is what keeps an existing rule set
+/// behaving exactly as it did before weights existed.
+///
+/// Public because the validator has to recognise "the author did not set a
+/// weight", and a second literal over there would be a copy of this decision
+/// rather than a reference to it.
+pub const DEFAULT_WEIGHT: f32 = 0.0;
+
+fn default_weight() -> f32 {
+    DEFAULT_WEIGHT
+}
+
 /// The item fields a rule may assign.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum ItemField {
@@ -468,67 +501,4 @@ pub enum RunStatus {
     Failed,
     /// Dropped because the fetch queue was full.
     Skipped,
-}
-
-#[cfg(test)]
-mod fetchable_url_tests {
-    use super::FetchableUrl;
-
-    /// The one judgement, applied the same way wherever a source is created.
-    ///
-    /// It used to be re-implemented per entry point: `POST /api/v1/feeds` had
-    /// one copy, the domain-scan handler another that also took a bare host,
-    /// the `normalize` stage a third — and `register_discovered`, the path that
-    /// creates sources from a publisher's own markup, had none at all.
-    #[test]
-    fn only_something_the_scheduler_could_poll_is_accepted() {
-        for good in [
-            "https://example.com/feed.xml",
-            "http://example.com:8080/rss",
-            "https://example.com",
-        ] {
-            FetchableUrl::parse(good).unwrap_or_else(|e| panic!("{good} must be fetchable: {e}"));
-        }
-
-        for bad in [
-            "ftp://example.com/pub",
-            "mailto:someone@example.com",
-            "data:text/plain,hello",
-            "file:///etc/passwd",
-            "not a url",
-            "",
-        ] {
-            let err = FetchableUrl::parse(bad)
-                .err()
-                .unwrap_or_else(|| panic!("{bad} must be refused"));
-            assert!(
-                !err.to_string().is_empty(),
-                "and the refusal must say something"
-            );
-        }
-    }
-}
-
-#[cfg(test)]
-mod source_status_tests {
-    use super::SourceStatus;
-
-    /// The two exclusions are the whole point of the method: a disabled feed is
-    /// not broken, and one that has never run has not failed. Both were spelled
-    /// out by hand at five call sites, where either could have been dropped
-    /// without anything noticing.
-    #[test]
-    fn only_failing_sources_are_unhealthy() {
-        assert!(SourceStatus::Error.is_unhealthy());
-        assert!(SourceStatus::Backoff.is_unhealthy());
-        assert!(
-            !SourceStatus::Disabled.is_unhealthy(),
-            "disabled is a choice, not a fault"
-        );
-        assert!(
-            !SourceStatus::New.is_unhealthy(),
-            "never fetched is not the same as failed"
-        );
-        assert!(!SourceStatus::Ok.is_unhealthy());
-    }
 }

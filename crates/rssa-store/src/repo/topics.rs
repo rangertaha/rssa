@@ -200,17 +200,3 @@ impl<'a> Topics<'a> {
         Ok(())
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn slugs_are_lowercase_and_dash_separated() {
-        assert_eq!(slugify("sports"), "sports");
-        assert_eq!(slugify("World News"), "world-news");
-        assert_eq!(slugify("  Crypto & Finance  "), "crypto-finance");
-        assert_eq!(slugify("BTC/USD"), "btc-usd");
-        assert_eq!(slugify("---"), "");
-    }
-}

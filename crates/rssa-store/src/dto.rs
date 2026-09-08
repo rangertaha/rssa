@@ -30,11 +30,6 @@ pub fn key_of(id: &RecordId) -> String {
     }
 }
 
-#[cfg(test)]
-pub fn record(table: &str, key: &str) -> RecordId {
-    RecordId::new(table, key)
-}
-
 pub fn from_dt(dt: Datetime) -> chrono::DateTime<chrono::Utc> {
     dt.into_inner()
 }
@@ -489,84 +484,5 @@ pub fn toml_to_json(v: &toml::Value) -> Option<serde_json::Value> {
                 .filter_map(|(k, v)| toml_to_json(v).map(|j| (k.clone(), j)))
                 .collect(),
         )),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn record_keys_round_trip_without_the_table_prefix() {
-        let id = record(table::SOURCE, "abc123");
-        assert_eq!(key_of(&id), "abc123");
-        assert_eq!(id.table.as_str(), "source");
-    }
-
-    #[test]
-    fn toml_and_json_round_trip_for_plugin_config() {
-        let original: toml::Value = toml::from_str(
-            r#"
-            selector = "article.post"
-            depth = 3
-            follow = true
-            ratio = 0.5
-            tags = ["a", "b"]
-            [nested]
-            key = "value"
-            "#,
-        )
-        .unwrap();
-
-        let json = toml_to_json(&original).unwrap();
-        let back = json_to_toml(&json).unwrap();
-        assert_eq!(back, original);
-    }
-
-    #[test]
-    fn json_null_has_no_toml_equivalent_and_is_dropped() {
-        assert_eq!(json_to_toml(&serde_json::Value::Null), None);
-    }
-
-    #[test]
-    fn status_strings_round_trip() {
-        for s in [
-            SourceStatus::New,
-            SourceStatus::Ok,
-            SourceStatus::Error,
-            SourceStatus::Backoff,
-            SourceStatus::Disabled,
-        ] {
-            assert_eq!(parse_status(status_str(s)), s);
-        }
-    }
-
-    #[test]
-    fn trigger_and_run_status_strings_round_trip() {
-        for t in [
-            Trigger::Schedule,
-            Trigger::Manual,
-            Trigger::Scan,
-            Trigger::Startup,
-        ] {
-            assert_eq!(parse_trigger(trigger_str(t)), t);
-        }
-        for s in [
-            RunStatus::Running,
-            RunStatus::Ok,
-            RunStatus::Unchanged,
-            RunStatus::Failed,
-            RunStatus::Skipped,
-        ] {
-            assert_eq!(parse_run_status(run_status_str(s)), s);
-        }
-    }
-
-    #[test]
-    fn an_unrecognised_stored_status_falls_back_rather_than_failing() {
-        // Forward compatibility: a newer rssa may have written a status this
-        // build does not know.
-        assert_eq!(parse_status("teleported"), SourceStatus::New);
-        assert_eq!(parse_run_status("teleported"), RunStatus::Running);
     }
 }

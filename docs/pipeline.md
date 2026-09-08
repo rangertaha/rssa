@@ -166,6 +166,44 @@ written for a layout the publisher has since changed degrades to the feed's own
 value rather than blanking the field, and an invalid expression is skipped
 rather than failing the batch.
 
+### Weight — which rule wins
+
+Several rules may assign the same field. `weight` says which one the item keeps:
+**the heaviest match wins**, and equal weights go to the rule written later.
+The default is `1`.
+
+Without weights the answer was purely positional — the last matching rule took
+the field — so a precise selector and a general fallback had to be kept in the
+right order, and adding a rule at the end could quietly take a field away from
+a better one. A weight lets you say which rule is better than the other and stop
+depending on where each one sits:
+
+```toml rules
+# The real byline when the page has one.
+[[rules]]
+field  = "author"
+type   = "css"
+value  = ".article .byline .author"
+weight = 2
+
+# Anything is better than nothing, but only just.
+[[rules]]
+field  = "author"
+type   = "css"
+value  = "meta[name=author]"
+weight = 0.5
+```
+
+A heavier rule that matches nothing does not hold the field empty — it simply
+does not compete, and the best rule that *did* match wins. A weight must be a
+number and cannot be negative.
+
+A rule with children assigns nothing, so it has nothing to rank, and the server
+refuses a weight there rather than ignoring it: written on the parent it looks
+as though it should cover the children, and it does not. Put the weight on the
+child that names the field. `rssa feed rules` prints `·` in the weight column
+for those rows, for the same reason it does in the field column.
+
 Rules are set from a TOML file, and replaced as a set:
 
 ```toml rules
