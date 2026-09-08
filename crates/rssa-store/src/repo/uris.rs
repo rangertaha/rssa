@@ -367,6 +367,30 @@ impl<'a> Uris<'a> {
         Ok(())
     }
 
+    /// Raise a URI's object counter without touching its health.
+    ///
+    /// [`Self::record_success`] is the fetch path: it also stamps `last_run`,
+    /// clears the failure count and marks the URI healthy. An import has done
+    /// none of those things — nothing was fetched — so it uses this instead. A
+    /// URI that arrived with objects and no health history should read as NEW
+    /// and still show how many objects it holds.
+    pub async fn add_objects(&self, id: &UriId, n: u64) -> Result<()> {
+        if n == 0 {
+            return Ok(());
+        }
+        self.store
+            .db()
+            .query("UPDATE type::record($tb, $id) SET object_count = object_count + $n")
+            .bind(("tb", table::URI))
+            .bind(("id", id.0.clone()))
+            .bind(("n", n as i64))
+            .await
+            .map_err(|e| db_err("counting imported objects", e))?
+            .check()
+            .map_err(|e| db_err("counting imported objects", e))?;
+        Ok(())
+    }
+
     /// Replace a URI's extraction rules.
     ///
     /// Whole-list replacement rather than a merge: the rules are a tree, and

@@ -359,21 +359,42 @@ pub struct ImportReport {
 }
 
 impl ImportReport {
+    /// What was created, by kind, in the order it is worth reading.
+    ///
+    /// **The single place the breakdown is enumerated.** A caller that lists
+    /// the fields itself drifts the moment a new counter is added — which is
+    /// exactly what happened: objects and links were counted, summed into
+    /// [`Self::created`], and then left out of the line the CLI printed, so an
+    /// import of two thousand objects said "created 2005" and itemised five of
+    /// them. Anything that reports a breakdown iterates this.
+    pub fn created_counts(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("types", self.types_created),
+            ("relations", self.relations_created),
+            ("topics", self.topics_created),
+            ("domains", self.domains_created),
+            ("uris", self.uris_created),
+            ("objects", self.objects_created),
+            ("links", self.links_created),
+        ]
+    }
+
+    /// What already existed and was refreshed, by kind.
+    pub fn updated_counts(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("types", self.types_updated),
+            ("relations", self.relations_updated),
+            ("domains", self.domains_updated),
+            ("uris", self.uris_updated),
+            ("objects", self.objects_updated),
+        ]
+    }
+
     pub fn created(&self) -> usize {
-        self.types_created
-            + self.relations_created
-            + self.topics_created
-            + self.domains_created
-            + self.uris_created
-            + self.objects_created
-            + self.links_created
+        self.created_counts().iter().map(|(_, n)| n).sum()
     }
 
     pub fn updated(&self) -> usize {
-        self.types_updated
-            + self.relations_updated
-            + self.domains_updated
-            + self.uris_updated
-            + self.objects_updated
+        self.updated_counts().iter().map(|(_, n)| n).sum()
     }
 }

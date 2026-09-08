@@ -655,8 +655,12 @@ impl Objects<'_> {
         // Not `check()`: the THROW above is the whole point of the statement,
         // and `check()` would report the transaction wrapper's error instead of
         // the sentence it carries.
-        if let Some(message) = crate::repo::thrown(res.take_errors()) {
-            return Err(db_err("tagging an object", message));
+        let failures = crate::repo::failures(res.take_errors());
+        if !failures.is_empty() {
+            return Err(db_err(
+                "tagging an object",
+                crate::repo::failure_message(&failures),
+            ));
         }
         Ok(())
     }

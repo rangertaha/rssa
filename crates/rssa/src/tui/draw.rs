@@ -353,10 +353,10 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(16),
             Constraint::Length(6),
             Constraint::Length(6),
-            Constraint::Length(7),
+            Constraint::Length(8),
             Constraint::Length(5),
         ],
-        ["ID", "FEED", "SCHEDULE", "LAST", "NEXT", "ITEMS", "ST"],
+        ["ID", "FEED", "SCHEDULE", "LAST", "NEXT", "OBJECTS", "ST"],
     )
     .block(table_block(title))
     .row_highlight_style(
@@ -515,7 +515,7 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(9),
             Constraint::Length(8),
         ],
-        ["DOMAIN", "FEEDS", "ITEMS", "FAILING"],
+        ["DOMAIN", "FEEDS", "OBJECTS", "FAILING"],
     )
     .block(table_block(format!(" Domains ({}) ", groups.len())))
     .row_highlight_style(

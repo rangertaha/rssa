@@ -330,3 +330,376 @@ async fn the_definition_selection_carries_no_objects() {
     );
     assert!(records.iter().any(|r| matches!(r, Record::Uri(_))));
 }
+
+// ---------------------------------------------------------------- the graph
+//
+// Objects and links are the half of the format that has to survive being
+// re-keyed. Everything in it is addressed by *natural* identity — an object by
+// its content key, an edge by its endpoints' keys, a topic by its name — because
+// a record id from one installation means nothing in another. The failure that
+// causes is not an error: the import succeeds, and the graph comes out
+// disconnected.
+
+use rssa_core::entity::PropertyValue;
+use rssa_core::model::{DomainId, ObjectId, UriId};
+use std::collections::BTreeMap;
+
+fn text(s: &str) -> PropertyValue {
+    PropertyValue::Text(s.to_string())
+}
+
+/// Store one object of `kind`, and hand back its id.
+async fn object(
+    store: &Store,
+    uri: &UriId,
+    domain: &DomainId,
+    kind: &str,
+    key: &str,
+    properties: BTreeMap<String, PropertyValue>,
+) -> ObjectId {
+    let typed = store
+        .types()
+        .object(kind, properties)
+        .expect("a valid object");
+    store
+        .objects()
+        .insert(&typed, uri, domain, key, &["feed".into()], &BTreeMap::new())
+        .await
+        .expect("storing")
+        .expect("a new key must store")
+}
+
+/// A store holding an article, its author, and the edge between them.
+async fn with_a_graph() -> Store {
+    let store = populated().await;
+    let url = Url::parse("https://example.com/feed.xml").expect("url");
+    let uri = store
+        .uris()
+        .by_url(&url)
+        .await
+        .expect("looking up")
+        .expect("the feed");
+
+    let article = object(
+        &store,
+        &uri.id,
+        &uri.domain,
+        "article",
+        "key-article",
+        BTreeMap::from([
+            ("title".to_string(), text("Fed holds rates steady")),
+            ("url".to_string(), text("https://example.com/1")),
+            ("author".to_string(), text("Jane Smith")),
+        ]),
+    )
+    .await;
+
+    let person = object(
+        &store,
+        &uri.id,
+        &uri.domain,
+        "person",
+        "key-person",
+        BTreeMap::from([("full_name".to_string(), text("Jane Smith"))]),
+    )
+    .await;
+
+    let topic = store
+        .topics()
+        .create("business", None)
+        .await
+        .expect("creating a topic");
+    store
+        .objects()
+        .add_topic(&article, &topic.id, false)
+        .await
+        .expect("tagging");
+
+    let edge = store
+        .types()
+        .edge("authored_by", "article", "person", BTreeMap::new())
+        .expect("article -authored_by-> person is declared");
+    store
+        .links()
+        .relate(&edge, &article, &person)
+        .await
+        .expect("relating");
+
+    store
+}
+
+#[tokio::test]
+async fn an_object_survives_a_round_trip_with_its_properties_and_tags() {
+    let source = with_a_graph().await;
+    let destination = store().await;
+    let report = destination
+        .import(export(&source, Selection::all()).await)
+        .await
+        .expect("importing");
+
+    assert!(
+        report.skipped.is_empty(),
+        "nothing should have been refused: {:?}",
+        report.skipped
+    );
+    assert_eq!(report.objects_created, 2);
+
+    let id = destination
+        .objects()
+        .id_by_key("key-article")
+        .await
+        .expect("looking up")
+        .expect("the article must exist in the destination");
+    let got = destination
+        .objects()
+        .get(&id)
+        .await
+        .expect("fetching")
+        .expect("it");
+
+    assert_eq!(got.title(), "Fed holds rates steady");
+    assert_eq!(
+        got.author(),
+        Some("Jane Smith"),
+        "properties are flattened into one map on the wire; the spine/bag split \
+         is a storage detail of whoever wrote the file, not something the reader \
+         inherits"
+    );
+
+    let topics = destination.topics().list().await.expect("listing");
+    let business = topics
+        .iter()
+        .find(|t| t.name == "business")
+        .expect("a topic named in an object must be created if it is missing");
+    assert_eq!(
+        got.topics,
+        vec![business.id.clone()],
+        "tags are carried by NAME, since a topic id from another installation \
+         addresses nothing here"
+    );
+}
+
+#[tokio::test]
+async fn an_edge_survives_and_still_points_at_the_right_objects() {
+    let source = with_a_graph().await;
+    let destination = store().await;
+    let report = destination
+        .import(export(&source, Selection::all()).await)
+        .await
+        .expect("importing");
+
+    assert_eq!(report.links_created, 1);
+
+    let article = destination
+        .objects()
+        .id_by_key("key-article")
+        .await
+        .expect("looking up")
+        .expect("the article");
+    let person = destination
+        .objects()
+        .id_by_key("key-person")
+        .await
+        .expect("looking up")
+        .expect("the person");
+
+    let edges = destination
+        .links()
+        .out_of(&article)
+        .await
+        .expect("traversing");
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].kind, "authored_by");
+    assert_eq!(
+        edges[0].to, person,
+        "endpoints travel as object KEYS and are resolved on arrival; a record \
+         id would have imported cleanly and pointed at nothing"
+    );
+}
+
+#[tokio::test]
+async fn re_importing_a_graph_creates_no_second_copy() {
+    let source = with_a_graph().await;
+    let records = export(&source, Selection::all()).await;
+
+    let destination = store().await;
+    destination.import(records.clone()).await.expect("first");
+    let second = destination.import(records).await.expect("second");
+
+    assert_eq!(second.objects_created, 0);
+    assert_eq!(
+        second.links_created, 0,
+        "the unique index on (in, out, kind) is what makes an edge idempotent; \
+         a second copy would double every traversal's results for ever"
+    );
+    assert_eq!(destination.objects().count().await.expect("counting"), 2);
+    assert_eq!(destination.links().count().await.expect("counting"), 1);
+}
+
+#[tokio::test]
+async fn an_edge_the_relationship_forbids_is_refused_on_import() {
+    // An import is not a privileged writer. It goes through `Catalog::edge`
+    // like an agent's request, so a hand-edited file cannot introduce an edge
+    // the catalog says is impossible — which is the entire argument for the
+    // sole-constructor design.
+    let source = with_a_graph().await;
+    let mut records = export(&source, Selection::all()).await;
+    records.push(Record::Link(rssa_core::portable::LinkRecord {
+        // `works_for` runs person -> organization; this asserts it the wrong
+        // way round between two things that are neither.
+        relation: "works_for".into(),
+        from: "key-article".into(),
+        to: "key-person".into(),
+        properties: Default::default(),
+    }));
+
+    let destination = store().await;
+    let report = destination.import(records).await.expect("importing");
+
+    assert_eq!(
+        report.links_created, 1,
+        "the legitimate edge must still be created"
+    );
+    assert_eq!(report.skipped.len(), 1);
+    assert!(
+        report.skipped[0].contains("works_for"),
+        "the refusal must name the relationship: {:?}",
+        report.skipped
+    );
+}
+
+#[tokio::test]
+async fn an_object_whose_uri_is_not_tracked_here_is_reported_not_guessed_at() {
+    let source = with_a_graph().await;
+    let records = export(&source, Selection::all()).await;
+
+    // A destination with the catalog and the topics but none of the crawl.
+    let destination = store().await;
+    let report = destination
+        .import(
+            records
+                .into_iter()
+                .filter(|r| !matches!(r, Record::Uri(_) | Record::Domain(_)))
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .expect("importing");
+
+    assert_eq!(report.objects_created, 0);
+    assert!(
+        report.skipped.iter().any(|s| s.contains("is not tracked")),
+        "attaching an object to some other URI would corrupt both the record \
+         link and that URI's object count, so it is refused and said out loud: \
+         {:?}",
+        report.skipped
+    );
+}
+
+#[tokio::test]
+async fn a_type_declared_by_the_stream_can_describe_the_objects_in_it() {
+    // The ordering contract earns its keep here: types come before objects, and
+    // the catalog an object is validated against is the one the stream has
+    // built up so far — not the one this installation happened to start with.
+    let source = with_a_graph().await;
+    let records = export(&source, Selection::all()).await;
+
+    let destination = store().await;
+    let report = destination.import(records).await.expect("importing");
+    assert!(
+        report.skipped.is_empty(),
+        "an object of a type the stream declares must not be refused for a type \
+         the destination has not written yet: {:?}",
+        report.skipped
+    );
+}
+
+#[tokio::test]
+async fn the_definition_selection_carries_no_links_either() {
+    let records = export(&with_a_graph().await, Selection::definition()).await;
+    assert!(!records.iter().any(|r| matches!(r, Record::Object(_))));
+    assert!(!records.iter().any(|r| matches!(r, Record::Link(_))));
+}
+
+#[tokio::test]
+async fn asking_for_links_alone_widens_to_what_they_need() {
+    // `Selection::closed` is not a convenience. An export of edges whose
+    // objects are missing imports into a graph of dangling references, and the
+    // person who discovers that is whoever restores it.
+    let records = export(
+        &with_a_graph().await,
+        Selection {
+            catalog: false,
+            crawl: false,
+            objects: false,
+            links: true,
+        },
+    )
+    .await;
+
+    assert!(records.iter().any(|r| matches!(r, Record::Link(_))));
+    assert!(records.iter().any(|r| matches!(r, Record::Object(_))));
+    assert!(records.iter().any(|r| matches!(r, Record::Uri(_))));
+    assert!(records.iter().any(|r| matches!(r, Record::Type(_))));
+}
+
+#[tokio::test]
+async fn an_imported_feed_reports_how_many_objects_it_holds() {
+    let source = with_a_graph().await;
+    let destination = store().await;
+    destination
+        .import(export(&source, Selection::all()).await)
+        .await
+        .expect("importing");
+
+    let url = Url::parse("https://example.com/feed.xml").expect("url");
+    let uri = destination
+        .uris()
+        .by_url(&url)
+        .await
+        .expect("looking up")
+        .expect("the feed");
+
+    assert_eq!(
+        uri.object_count, 2,
+        "`object_count` is a cache of a count and it is maintained on the fetch \
+         path; an import that does not raise it leaves `rssa feed list` showing \
+         0 for a feed holding two thousand objects, with nothing anywhere to \
+         recompute it"
+    );
+}
+
+#[tokio::test]
+async fn the_breakdown_accounts_for_everything_the_total_counts() {
+    // The two were spelled out separately — `created()` summed seven fields and
+    // the CLI listed five — so an import of objects reported a total nothing on
+    // screen added up to. Both now come from one enumeration, and this is what
+    // says so.
+    let source = with_a_graph().await;
+    let destination = store().await;
+    let report = destination
+        .import(export(&source, Selection::all()).await)
+        .await
+        .expect("importing");
+
+    assert!(
+        report.objects_created > 0,
+        "the fixture must create objects"
+    );
+    assert_eq!(
+        report
+            .created_counts()
+            .iter()
+            .map(|(_, n)| n)
+            .sum::<usize>(),
+        report.created(),
+        "the itemised breakdown must add up to the total, or one of them is \
+         hiding a whole kind of record"
+    );
+    assert!(
+        report
+            .created_counts()
+            .iter()
+            .any(|(label, n)| *label == "objects" && *n > 0),
+        "and objects must appear in it by name"
+    );
+}

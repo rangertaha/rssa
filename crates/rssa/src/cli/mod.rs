@@ -84,10 +84,13 @@ pub enum Command {
     ///
     /// Entity types, sites, URIs and their extraction rules, as JSON Lines in
     /// dependency order. Meant to be read, diffed, kept in version control and
-    /// imported elsewhere — importing is an upsert keyed on host and URL, so a
-    /// curated list merges into an installation that already has data.
+    /// imported elsewhere — importing is an upsert keyed on natural identity
+    /// (host, URL, object key, topic name), so a curated list merges into an
+    /// installation that already has data.
     ///
-    /// This is not a database backup: it carries no objects and no fetch history.
+    /// `--objects` and `--links` add the extracted graph. Even then this is not
+    /// a database backup: it carries no fetch history and no read or starred
+    /// flags.
     Export {
         /// Write here instead of standard output.
         #[arg(long, short, value_name = "FILE")]

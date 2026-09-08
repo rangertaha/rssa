@@ -2,6 +2,7 @@
 
 mod catalog;
 mod domains;
+mod links;
 mod objects;
 mod runs;
 mod subscriptions;
@@ -10,6 +11,7 @@ mod uris;
 
 pub use catalog::CatalogRepo;
 pub use domains::{DomainKey, Domains};
+pub use links::{Link, Links};
 pub use objects::{ObjectFilter, Objects, SearchHit};
 pub use runs::Runs;
 pub use subscriptions::Subscriptions;
@@ -51,10 +53,9 @@ pub(crate) fn atomic(statements: &str) -> String {
 }
 
 /// Map a SurrealDB error into the framework's error type.
-/// The message a `THROW` inside a transaction actually carries.
+/// Every error a failed transaction reported, in statement order.
 ///
-/// `Response::check()` reports whichever error it happens to find first, and a
-/// failed transaction produces one per statement:
+/// A transaction that fails produces one entry per statement, not one error:
 ///
 /// ```text
 /// 1  The query was not executed due to a failed transaction
@@ -64,32 +65,49 @@ pub(crate) fn atomic(statements: &str) -> String {
 /// 5  Cannot COMMIT: the transaction was aborted due to a prior error
 /// ```
 ///
-/// Only line 3 is a sentence somebody wrote on purpose, and `An error
-/// occurred: ` is the prefix SurrealDB puts on a `THROW`. That prefix is the
-/// marker; the surrounding wording is not, and two earlier attempts to find the
-/// throw by *excluding* the wrapper's text both failed intermittently — the
-/// wording differs between "failed" and "cancelled" depending on which
-/// statement lost the race, and the statement index is no help either, because
-/// the statements *before* the throw are reported too.
+/// `Response::check()` surfaces whichever it finds first, which is usually one
+/// of the wrappers — so "no such topic", a 400, reached the caller as "failed
+/// transaction", which reads like the database being broken.
 ///
-/// This matters because "no such topic" reaching the caller as "failed
-/// transaction" makes a 400 look like a 500: the user typed a name that is not
-/// there, and the message told them the database was broken.
-pub(crate) fn thrown(errors: std::collections::HashMap<usize, surrealdb::Error>) -> Option<String> {
+/// **This returns all of them and lets the caller ask its own question**, and
+/// that is the point rather than a convenience. Two earlier versions picked a
+/// single message and both were wrong intermittently: choosing by lowest
+/// statement index picks a wrapper, because the statements *before* the failure
+/// are reported too; choosing by excluding the wrapper's wording depends on
+/// wording that varies with which statement lost the race. The error map is a
+/// `HashMap`, so any "pick one" rule that is not total is a coin flip — and a
+/// coin flip is how a duplicate edge came to be reported as newly created about
+/// half the time.
+pub(crate) fn failures(errors: std::collections::HashMap<usize, surrealdb::Error>) -> Vec<String> {
+    let mut out: Vec<(usize, String)> = errors
+        .into_iter()
+        .map(|(at, e)| (at, e.to_string()))
+        .collect();
+    out.sort_by_key(|(at, _)| *at);
+    out.into_iter().map(|(_, m)| m).collect()
+}
+
+/// The message a `THROW` carries, out of [`failures`].
+///
+/// `An error occurred: ` is the prefix SurrealDB puts on a thrown value, and it
+/// is the only marker in the list that is not wording chosen for a wrapper.
+pub(crate) fn thrown(messages: &[String]) -> Option<&str> {
     /// What SurrealDB prefixes a `THROW`'s message with.
     const THROWN: &str = "An error occurred: ";
+    messages.iter().find_map(|m| m.strip_prefix(THROWN))
+}
 
-    let mut fallback = None;
-    for (_, error) in errors {
-        let message = error.to_string();
-        match message.strip_prefix(THROWN) {
-            Some(thrown) => return Some(thrown.to_string()),
-            // Something failed that was not a THROW — a constraint, a conflict.
-            // Worth reporting if no THROW turns up, but a THROW outranks it.
-            None => fallback.get_or_insert(message),
-        };
+/// The best sentence to hand an operator out of [`failures`].
+///
+/// A `THROW` if there was one — those are written for a person to read —
+/// otherwise everything, joined. Joining rather than picking is deliberate: the
+/// wrappers are noise, but a rule for telling them apart is exactly what kept
+/// being wrong, and a slightly noisy error beats a randomly chosen one.
+pub(crate) fn failure_message(messages: &[String]) -> String {
+    match thrown(messages) {
+        Some(message) => message.to_string(),
+        None => messages.join("; "),
     }
-    fallback
 }
 
 pub(crate) fn db_err(context: &str, e: impl std::fmt::Display) -> Error {

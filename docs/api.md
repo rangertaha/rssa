@@ -37,6 +37,10 @@ POST|DELETE /api/v1/objects/{id}/topics/{topic}   tag and untag
 GET|POST /api/v1/topics
 GET|PATCH|DELETE /api/v1/topics/{id}
 POST   /api/v1/topics/{id}/rename
+
+GET    /api/v1/export?objects=&links=      JSON Lines, streamed, in dependency
+                                           order — see docs/portable.md
+POST   /api/v1/import                      the same, upserted by natural key
 ```
 
 ## Identifiers are forgiving

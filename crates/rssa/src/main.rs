@@ -152,14 +152,11 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
             } else {
                 println!("created {}, updated {}", report.created(), report.updated());
                 // Named individually, because "created 2000" hides which half
-                // of a two-thousand-site list actually arrived.
-                for (label, n) in [
-                    ("types", report.types_created),
-                    ("relations", report.relations_created),
-                    ("topics", report.topics_created),
-                    ("domains", report.domains_created),
-                    ("uris", report.uris_created),
-                ] {
+                // of a two-thousand-site list actually arrived. The list comes
+                // from the report rather than being written out here — spelling
+                // the fields out at the call site is how objects and links came
+                // to be counted in the total and missing from the breakdown.
+                for (label, n) in report.created_counts() {
                     if n > 0 {
                         println!("  {n} {label}");
                     }

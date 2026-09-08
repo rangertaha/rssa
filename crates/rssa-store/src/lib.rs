@@ -165,6 +165,10 @@ impl Store {
         repo::Objects { store: self }
     }
 
+    pub fn links(&self) -> repo::Links<'_> {
+        repo::Links { store: self }
+    }
+
     pub fn subscriptions(&self) -> repo::Subscriptions<'_> {
         repo::Subscriptions { store: self }
     }

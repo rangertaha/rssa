@@ -674,7 +674,7 @@ impl App {
     /// The join is on the domain record id a feed carries, never on its URL
     /// text. Matching hosts by substring looked equivalent and is not: a feed on
     /// `notexample.com` contains the string `example.com`, so it was counted
-    /// under both hosts and every FEEDS and ITEMS figure on the row was inflated.
+    /// under both hosts and every FEEDS and OBJECTS figure on the row was inflated.
     ///
     /// Sorted by host so the row order is stable between frames, which is what
     /// keeps the cursor pointing at the row it pointed at last frame.

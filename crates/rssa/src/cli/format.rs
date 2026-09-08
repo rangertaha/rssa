@@ -162,7 +162,7 @@ pub fn print_feeds_filtered(feeds: &[Feed], filtered: bool) {
         .collect();
 
     table(
-        &["ID", "URL", "SCHEDULE", "LAST", "NEXT", "ITEMS", "ST"],
+        &["ID", "URL", "SCHEDULE", "LAST", "NEXT", "OBJECTS", "ST"],
         &rows,
     );
 
@@ -466,7 +466,7 @@ pub fn print_domains(domains: &[Domain], feeds: &[Feed]) {
     }
 
     table(
-        &["HOST", "FEEDS", "ITEMS", "FAILING"],
+        &["HOST", "FEEDS", "OBJECTS", "FAILING"],
         &domain_rows(domains, feeds),
     );
 }

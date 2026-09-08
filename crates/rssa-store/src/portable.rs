@@ -15,10 +15,12 @@
 //! that `skipped` is empty.
 
 use crate::Store;
+use rssa_core::entity::PropertyValue;
 use rssa_core::model::FetchableUrl;
+use rssa_core::model::ObjectId;
 use rssa_core::portable::{
-    DomainRecord, Header, ImportReport, PropertyRecord, Record, RelationRecord, Selection,
-    TopicRecord, TypeRecord, UriRecord, FORMAT,
+    DomainRecord, Header, ImportReport, LinkRecord, ObjectRecord, PropertyRecord, Record,
+    RelationRecord, Selection, TopicRecord, TypeRecord, UriRecord, FORMAT,
 };
 use rssa_core::Result;
 
@@ -136,12 +138,152 @@ impl Store {
             }
         }
 
-        // Objects and links are not emitted yet: the `object` table has no
-        // repository and nothing writes it. The format carries their shape so
-        // they slot in without a version bump, and `Selection::closed` already
-        // pulls in what they will depend on.
+        if selection.objects {
+            // Keyset paging, not a `list()`. A crawl of two thousand sites
+            // holds millions of objects with their article bodies attached, and
+            // the whole reason `export` takes a callback is that the caller
+            // writes each record to a socket rather than accumulating them. A
+            // `SELECT *` here would undo that in one line.
+            //
+            // It is also the only paging that survives the engine inserting
+            // while the export runs: an offset scan silently skips or repeats
+            // rows and reports having exported everything either way.
+            let uri_url: std::collections::HashMap<_, _> = self
+                .uris()
+                .list()
+                .await?
+                .into_iter()
+                .map(|u| (u.id, u.url.to_string()))
+                .collect();
+            let topic_name: std::collections::HashMap<_, _> = self
+                .topics()
+                .list()
+                .await?
+                .into_iter()
+                .map(|t| (t.id, t.name))
+                .collect();
+
+            const PAGE: usize = 500;
+            let mut cursor = None;
+            loop {
+                let page = self.objects().scan_after(cursor.as_ref(), PAGE).await?;
+                if page.is_empty() {
+                    break;
+                }
+                cursor = page.last().and_then(|o| o.id.clone());
+                let short = page.len() < PAGE;
+
+                for object in page {
+                    emit(Record::Object(ObjectRecord {
+                        key: object.key,
+                        type_name: object.kind,
+                        uri: uri_url.get(&object.uri).cloned(),
+                        properties: object
+                            .properties
+                            .into_iter()
+                            .map(|(name, value)| {
+                                let json =
+                                    serde_json::to_value(&value).unwrap_or(serde_json::Value::Null);
+                                (name, json)
+                            })
+                            .collect(),
+                        property_source: object.property_source,
+                        // Names, not ids: a topic in the destination is the
+                        // same topic if it is called the same thing, and an id
+                        // from another installation means nothing here.
+                        topics: object
+                            .topics
+                            .iter()
+                            .filter_map(|t| topic_name.get(t).cloned())
+                            .collect(),
+                        fetched_at: Some(object.fetched_at),
+                    }))?;
+                }
+
+                if short {
+                    break;
+                }
+            }
+        }
+
+        if selection.links {
+            // Endpoints are emitted as object KEYS, so the whole graph is
+            // addressable by natural identity and an edge means the same thing
+            // in the destination as it did here. Record ids would not survive
+            // the trip.
+            let keys = self.object_keys().await?;
+
+            const PAGE: usize = 500;
+            let mut cursor: Option<String> = None;
+            loop {
+                let page = self.links().scan_after(cursor.as_deref(), PAGE).await?;
+                if page.is_empty() {
+                    break;
+                }
+                let short = page.len() < PAGE;
+                cursor = match page.last() {
+                    Some(last) => self.links().cursor(last).await?,
+                    None => break,
+                };
+
+                for link in page {
+                    // An edge whose endpoint has been pruned is dropped rather
+                    // than emitted with a dangling key: an importer could not
+                    // place it, and inventing the object would be worse.
+                    let (Some(from), Some(to)) = (keys.get(&link.from), keys.get(&link.to)) else {
+                        continue;
+                    };
+                    emit(Record::Link(LinkRecord {
+                        relation: link.kind,
+                        from: from.clone(),
+                        to: to.clone(),
+                        properties: link
+                            .properties
+                            .into_iter()
+                            .map(|(name, value)| {
+                                (
+                                    name,
+                                    serde_json::to_value(&value).unwrap_or(serde_json::Value::Null),
+                                )
+                            })
+                            .collect(),
+                    }))?;
+                }
+
+                if short || cursor.is_none() {
+                    break;
+                }
+            }
+        }
 
         Ok(())
+    }
+
+    /// Every object's id and key.
+    ///
+    /// Held in memory on purpose, unlike the objects themselves: an id and a
+    /// hex key are a hundred bytes where an article is kilobytes, and the
+    /// alternative is a lookup per edge.
+    async fn object_keys(&self) -> Result<std::collections::HashMap<ObjectId, String>> {
+        let mut out = std::collections::HashMap::new();
+        let mut cursor = None;
+        loop {
+            let page = self.objects().scan_after(cursor.as_ref(), 1000).await?;
+            if page.is_empty() {
+                break;
+            }
+            cursor = page.last().and_then(|o| o.id.clone());
+            let short = page.len() < 1000;
+            for object in page {
+                if let Some(id) = object.id {
+                    out.insert(id, object.key);
+                }
+            }
+            if short {
+                break;
+            }
+        }
+        Ok(out)
     }
 
     /// Apply an export, upserting by natural key.
@@ -154,6 +296,11 @@ impl Store {
         // Applied after every URI exists, since a parent may be named before it
         // is defined.
         let mut parents: Vec<(String, String)> = Vec::new();
+        // Applied after every object exists, since an edge may name one before
+        // it is defined.
+        let mut links: Vec<LinkRecord> = Vec::new();
+        // How many objects each URI gained, so its counter can be raised once.
+        let mut counted: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
         let mut catalog_changed = false;
         let mut catalog = self.catalog().load().await?;
 
@@ -258,17 +405,36 @@ impl Store {
                     }
                 }
 
-                // Not importable yet; the object repository does not exist.
-                // Counted as skipped rather than ignored, so a stream carrying
-                // them says so plainly instead of appearing to have worked.
-                Record::Object(o) => report.skipped.push(format!(
-                    "object `{}`: objects cannot be imported yet",
-                    o.key
-                )),
-                Record::Link(l) => report.skipped.push(format!(
-                    "link `{}` {} -> {}: links cannot be imported yet",
-                    l.relation, l.from, l.to
-                )),
+                Record::Object(o) => {
+                    let uri = o.uri.clone();
+                    // The catalog may have been widened by type records
+                    // earlier in this very stream, and it is only written
+                    // after the loop — so validate against the in-memory
+                    // snapshot rather than `self.types()`, which is still the
+                    // catalog this installation started with. Otherwise an
+                    // export that carries both a new type and its objects
+                    // refuses every one of them.
+                    match self.import_object(&catalog, &o).await {
+                        Ok(true) => {
+                            report.objects_created += 1;
+                            // Counted per URI and applied in one write at the
+                            // end, not once per object: a two-thousand-site
+                            // import would otherwise contend on the same few
+                            // URI rows for every article it carried.
+                            if let Some(uri) = uri {
+                                *counted.entry(uri).or_insert(0) += 1;
+                            }
+                        }
+                        Ok(false) => report.objects_updated += 1,
+                        Err(e) => report.skipped.push(format!("object `{}`: {e}", o.key)),
+                    }
+                }
+
+                // Held back until every object exists. An edge names its
+                // endpoints by key, and a stream may legitimately name one
+                // before it is defined — the dependency ORDER puts objects
+                // first, but a hand-written file need not.
+                Record::Link(l) => links.push(l),
             }
         }
 
@@ -282,7 +448,213 @@ impl Store {
         }
 
         self.apply_parents(&parents, &mut report).await;
+        self.apply_links(&links, &mut report).await;
+        self.apply_counts(&counted, &mut report).await;
         Ok(report)
+    }
+
+    /// Write one object, keyed by its natural identity.
+    ///
+    /// Returns whether it was created. An object that is already present is
+    /// **left alone**, not rewritten: `key` is a content fingerprint, so a
+    /// second copy of it is the same story, and overwriting would replace what
+    /// this installation extracted — possibly with better rules — with whatever
+    /// the file happened to carry.
+    async fn import_object(
+        &self,
+        catalog: &rssa_core::entity::Catalog,
+        record: &ObjectRecord,
+    ) -> Result<bool> {
+        if self.objects().id_by_key(&record.key).await?.is_some() {
+            return Ok(false);
+        }
+
+        // Which URI it came from. An object whose URI is not in this
+        // installation is refused rather than attached to an arbitrary one:
+        // `object.uri` is a `record<uri>` and the per-URI object count is
+        // maintained against it, so a wrong answer here corrupts both.
+        let Some(url) = &record.uri else {
+            return Err(rssa_core::Error::Invalid(
+                "no uri: an object must say which URI it came from".into(),
+            ));
+        };
+        let url = url::Url::parse(url)
+            .map_err(|e| rssa_core::Error::Invalid(format!("`{url}` is not a url: {e}")))?;
+        let Some(uri) = self.uris().by_url(&url).await? else {
+            return Err(rssa_core::Error::Invalid(format!(
+                "its uri `{url}` is not tracked here"
+            )));
+        };
+
+        let mut properties = std::collections::BTreeMap::new();
+        for (name, value) in &record.properties {
+            let parsed: PropertyValue = serde_json::from_value(value.clone()).map_err(|e| {
+                rssa_core::Error::Invalid(format!("property `{name}` is not a usable value: {e}"))
+            })?;
+            properties.insert(name.clone(), parsed);
+        }
+
+        let typed = catalog
+            .object(&record.type_name, properties)
+            .map_err(|e| rssa_core::Error::Invalid(e.to_string()))?;
+
+        let Some(id) = self
+            .objects()
+            .insert(
+                &typed,
+                &uri.id,
+                &uri.domain,
+                &record.key,
+                &["import".to_string()],
+                &record.property_source,
+            )
+            .await?
+        else {
+            // Another writer got there between the check and the insert. The
+            // unique index settled it, which is the whole reason the check is
+            // not the guarantee.
+            return Ok(false);
+        };
+
+        // Topics by name. One that does not exist here is created rather than
+        // dropped: the alternative is an import that succeeds and quietly loses
+        // the tags, which is exactly the failure the round-trip tests exist for.
+        for name in &record.topics {
+            let topic = match self.topics().by_name(name).await? {
+                Some(t) => t.id,
+                None => self.topics().create(name, None).await?.id,
+            };
+            self.objects().add_topic(&id, &topic, false).await?;
+        }
+
+        Ok(true)
+    }
+
+    /// Raise each URI's object counter by what the import gave it.
+    ///
+    /// `object_count` is a cache of a count, and a cache that is only
+    /// maintained on one of the two write paths is a number that drifts. It is
+    /// what `rssa feed list` prints and what the per-domain totals sum, so an
+    /// imported feed showing 0 while holding two thousand objects is the meter
+    /// being confidently wrong — worse than not having one.
+    async fn apply_counts(
+        &self,
+        counted: &std::collections::HashMap<String, u64>,
+        report: &mut ImportReport,
+    ) {
+        for (url, n) in counted {
+            let found = match url::Url::parse(url) {
+                Ok(parsed) => self.uris().by_url(&parsed).await,
+                Err(e) => Err(rssa_core::Error::Invalid(e.to_string())),
+            };
+            match found {
+                Ok(Some(uri)) => {
+                    if let Err(e) = self.uris().add_objects(&uri.id, *n).await {
+                        report
+                            .skipped
+                            .push(format!("object count for `{url}`: {e}"));
+                    }
+                }
+                // The objects imported; only the counter could not be raised.
+                // Said out loud rather than swallowed, because the number it
+                // leaves behind is wrong and nothing recomputes it.
+                Ok(None) => report
+                    .skipped
+                    .push(format!("object count for `{url}`: the uri is gone")),
+                Err(e) => report
+                    .skipped
+                    .push(format!("object count for `{url}`: {e}")),
+            }
+        }
+    }
+
+    /// Create the edges, once every object exists.
+    ///
+    /// Failures are reported per edge rather than aborting: a graph that names
+    /// one object nobody tracks should still import the rest of itself.
+    async fn apply_links(&self, links: &[LinkRecord], report: &mut ImportReport) {
+        if links.is_empty() {
+            return;
+        }
+        let catalog = self.types();
+
+        for link in links {
+            let (from, to) = match self.endpoints(link).await {
+                Ok(pair) => pair,
+                Err(e) => {
+                    report.skipped.push(format!(
+                        "link `{}` {} -> {}: {e}",
+                        link.relation, link.from, link.to
+                    ));
+                    continue;
+                }
+            };
+
+            let mut properties = std::collections::BTreeMap::new();
+            for (name, value) in &link.properties {
+                match serde_json::from_value::<PropertyValue>(value.clone()) {
+                    Ok(v) => {
+                        properties.insert(name.clone(), v);
+                    }
+                    Err(e) => {
+                        report
+                            .skipped
+                            .push(format!("link `{}` property `{name}`: {e}", link.relation));
+                    }
+                }
+            }
+
+            // Through `Catalog::edge`, like everything else that writes an
+            // edge. An import is not a privileged writer: a file asserting
+            // `authored_by` from a place to a topic is refused here exactly as
+            // an agent's request would be.
+            let edge = match catalog.edge(&link.relation, &from.1, &to.1, properties) {
+                Ok(edge) => edge,
+                Err(e) => {
+                    report
+                        .skipped
+                        .push(format!("link `{}`: {e}", link.relation));
+                    continue;
+                }
+            };
+
+            match self.links().relate(&edge, &from.0, &to.0).await {
+                Ok(true) => report.links_created += 1,
+                // Already there. Not counted, and not an error: an edge is an
+                // assertion, and asserting it twice is the expected outcome of
+                // re-importing a file. `Ok(_)` here reported a re-import as
+                // having created every edge again.
+                Ok(false) => {}
+                Err(e) => report.skipped.push(format!(
+                    "link `{}` {} -> {}: {e}",
+                    link.relation, link.from, link.to
+                )),
+            }
+        }
+    }
+
+    /// Both ends of an edge, as an id and the kind the catalog will check.
+    async fn endpoints(
+        &self,
+        link: &LinkRecord,
+    ) -> Result<((ObjectId, String), (ObjectId, String))> {
+        let mut ends = Vec::with_capacity(2);
+        for key in [&link.from, &link.to] {
+            let Some(id) = self.objects().id_by_key(key).await? else {
+                return Err(rssa_core::Error::Invalid(format!(
+                    "no object with key `{key}`"
+                )));
+            };
+            let Some(object) = self.objects().get(&id).await? else {
+                return Err(rssa_core::Error::Invalid(format!(
+                    "no object with key `{key}`"
+                )));
+            };
+            ends.push((id, object.kind));
+        }
+        let to = ends.pop().expect("two endpoints");
+        let from = ends.pop().expect("two endpoints");
+        Ok((from, to))
     }
 
     /// Returns whether the domain was created.

@@ -1,0 +1,112 @@
+# Import and export
+
+```
+rssa export                       the crawl definition: types, sites, URIs, rules
+rssa export --objects             plus everything extracted
+rssa export --links               plus the edges between objects (implies --objects)
+rssa import <file>                apply one, upserting by natural identity
+```
+
+An export is **JSON Lines in dependency order**: one record per line, and
+nothing appears before the thing it refers to. That ordering is the contract,
+which is what lets a reader apply the stream top to bottom without holding it
+in memory or making a second pass.
+
+```
+{"kind":"header","rssa":1,"contains":["type","relation","topic","domain","uri","object"]}
+{"kind":"type","name":"article","properties":[…]}
+{"kind":"relation","name":"authored_by","from_types":["article"],"to_types":["person"]}
+{"kind":"topic","name":"business"}
+{"kind":"domain","host":"example.com","lang":"en"}
+{"kind":"uri","url":"https://example.com/feed.xml","domain":"example.com","rules":[…]}
+{"kind":"object","key":"d395a0c2…","type":"article","uri":"https://example.com/feed.xml",…}
+{"kind":"link","relation":"authored_by","from":"d395a0c2…","to":"9f1e77b0…"}
+```
+
+## Everything is keyed by natural identity
+
+A domain by its host, a URI by its URL, an object by its content key, a topic
+and a type by their names, and an **edge by its endpoints' keys**. Never by a
+record id.
+
+That is the whole reason an export is portable. A record id is meaningful only
+in the database that issued it, so a file keyed by ids imports without error and
+produces a graph pointing at nothing — the objects arrive, the edges arrive, and
+every traversal returns empty. Natural keys also make an import an **upsert**: a
+curated list of two thousand news sites merges into an installation that already
+has its own, and running it twice changes nothing the second time.
+
+## What a selection includes, and what it drags in with it
+
+| Selection | Records |
+|---|---|
+| default | types, relations, topics, domains, URIs, rules |
+| `--objects` | the above, plus every extracted object and its tags |
+| `--links` | the above, plus the edges |
+
+Asking for links alone is not a smaller export, it is a broken one, so
+`Selection::closed` widens a selection until every reference it can emit is
+satisfied: links need objects, objects need the types that describe them and the
+URIs they came from, URIs need their domains. That is enforced rather than
+documented, because the person who discovers an export missing its own
+references is whoever is restoring it.
+
+**It is not a database backup.** It carries no fetch history, no read or starred
+flags, and no HTTP validators. The definition half is meant to be read, diffed
+and kept in version control.
+
+## The import is not a privileged writer
+
+Objects go through `Catalog::object` and edges through `Catalog::edge`, exactly
+as an agent's API request does. A hand-edited file asserting `works_for` from an
+article to a topic is refused with the same message and for the same reason —
+the sole-constructor design is worth nothing if the importer has a side door.
+[`the_catalog_gate_is_the_only_door.rs`](../crates/rssa-store/tests/the_catalog_gate_is_the_only_door.rs)
+is what keeps that true.
+
+Two things follow from validating against the **stream's** catalog rather than
+the destination's: an export carrying a new type and its objects imports in one
+pass, and an object of a type nobody declared is refused rather than stored as
+something nothing can render.
+
+## Failures are reported, not fatal
+
+One malformed URL in a list of two thousand must not discard the other 1,999, so
+a record that cannot be applied is counted in `skipped` with the reason and the
+run continues. A caller that wants strictness checks that `skipped` is empty.
+
+The report counts what happened by kind rather than reporting success, because
+"imported 2,000 sites" and "imported 2,000 sites, every one of which already
+existed" are different outcomes and only one of them means anything changed.
+
+```
+$ rssa import sites.jsonl
+created 2004, updated 0
+  4 types
+  2000 uris
+```
+
+Records refused for reasons worth stating out loud:
+
+- **An object whose URI is not tracked here.** Attaching it to some other URI
+  would corrupt both the record link and that URI's object count.
+- **An edge whose endpoint is missing**, or whose endpoints the relationship
+  forbids.
+- **A URL that is not a URL.**
+
+## Streaming
+
+`Store::export` hands each record to a callback rather than building a `Vec`,
+and objects are read by keyset paging. A crawl of two thousand sites holds
+millions of objects with their article bodies attached; nothing here ever holds
+the whole export, and the API route writes each line to the socket as it is
+produced.
+
+Keyset paging is also the only kind that survives the engine inserting while an
+export runs. An offset scan silently skips or repeats rows when the table
+changes underneath it, and reports having exported everything either way.
+
+## Next
+
+- [Data model](data-model.md) — what the natural keys are keys *of*
+- [HTTP API](api.md) — `GET /api/v1/export`, `POST /api/v1/import`
