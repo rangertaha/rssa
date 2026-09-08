@@ -44,6 +44,24 @@ window are the feeds `rssa feed list` shows. Do not run both at once against one
 database — the store admits a single writer, which is the whole reason the
 daemon owns it.
 
+## When the daemon is already running
+
+The store takes a single writer — surrealkv holds an exclusive lock on the data
+directory — so two engines on one installation is not a thing that can work. It
+is also the normal case, because the app and `rssa server` are documented as the
+same installation.
+
+So the app asks before it binds. If something is answering `/healthz` on the
+`listen` address in the config, it joins that daemon and uses it; otherwise it
+starts an engine of its own on a loopback port the kernel picks. The window says
+which — "using the rssa server on …" against a daemon it joined, "listening on
+…" against its own — because it changes what quitting does: an engine the app
+started is stopped on the way out, and one it joined is left fetching.
+
+Before this, launching the app while the daemon was running failed inside
+Tauri's setup hook with `LOCK is already locked by another process`, which
+becomes a panic and no window at all.
+
 ## In the background
 
 Closing the window hides it; the engine keeps fetching. Quit from the tray icon.

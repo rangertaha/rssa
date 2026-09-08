@@ -13,7 +13,13 @@ async function refresh() {
     $("counts").textContent =
       `${s.feeds} feed${s.feeds === 1 ? "" : "s"} · ${s.items} item${s.items === 1 ? "" : "s"}` +
       (s.unhealthy ? ` · ${s.unhealthy} failing` : "");
-    $("address").textContent = s.error ? "" : `listening on ${s.address}`;
+    // Which engine this is matters: quitting stops one the app started, and
+    // leaves a daemon it joined still fetching.
+    $("address").textContent = s.error
+      ? ""
+      : s.attached
+        ? `using the rssa server on ${s.address}`
+        : `listening on ${s.address}`;
     $("dot").className = "dot" + (s.error || s.unhealthy ? " bad" : "");
     problem(s.error);
 

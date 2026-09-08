@@ -38,8 +38,12 @@ struct Running {
     /// The address the engine bound, for the client and for the window to show.
     addr: String,
     client: Client,
-    /// Cancelling this stops the engine.
-    shutdown: CancellationToken,
+    /// Cancelling this stops the engine we started.
+    ///
+    /// `None` when the app attached to a daemon that was already running: that
+    /// engine belongs to whoever started it, and quitting the window must not
+    /// stop the aggregator the machine was relying on.
+    shutdown: Option<CancellationToken>,
 }
 
 /// How the engine is doing, as the window shows it.
@@ -52,6 +56,10 @@ struct Status {
     items: u64,
     /// `None` while the engine is answering; `Some` when it is not.
     error: Option<String>,
+    /// True when this engine was already running and the app joined it, rather
+    /// than starting one. The window says which, because it changes what
+    /// quitting does.
+    attached: bool,
 }
 
 /// What the window can ask for.
@@ -62,6 +70,13 @@ struct Status {
 /// logic has a caller that is not a window, and the tests below drive exactly
 /// what the buttons drive.
 impl Running {
+    /// Stop the engine, if it is ours to stop.
+    fn stop(&self) {
+        if let Some(shutdown) = &self.shutdown {
+            shutdown.cancel();
+        }
+    }
+
     async fn status(&self) -> Status {
         tracing::debug!("window asked for status");
         let address = self.addr.clone();
@@ -77,6 +92,7 @@ impl Running {
                     unhealthy: 0,
                     items: 0,
                     error: Some(e.to_string()),
+                    attached: self.shutdown.is_none(),
                 }
             }
         };
@@ -90,6 +106,7 @@ impl Running {
             unhealthy,
             items,
             error: None,
+            attached: self.shutdown.is_none(),
         }
     }
 
@@ -183,7 +200,25 @@ fn main() {
 
     tauri::Builder::default()
         .setup(|app| {
-            let running = tauri::async_runtime::block_on(start_engine())?;
+            // Not `?`. Tauri turns an error out of the setup hook into a panic
+            // — "Failed to setup app: …" plus a backtrace, no window, exit 101
+            // — and the most likely cause here is mundane: another process
+            // holds the store lock. Say what happened and what to do about it,
+            // then leave quietly.
+            let running = match tauri::async_runtime::block_on(start_engine()) {
+                Ok(running) => running,
+                Err(e) => {
+                    eprintln!("rssa could not start: {e:#}");
+                    eprintln!(
+                        "\nThe data directory takes a single writer. If `rssa server` is \n\
+                         running, rssa will normally join it — check that it is answering \n\
+                         on the `listen` address in your config. A stale lock left by a \n\
+                         process that died can be cleared by removing the `LOCK` file in \n\
+                         the data directory."
+                    );
+                    std::process::exit(1);
+                }
+            };
             app.manage(Arc::new(running));
             build_tray(app.handle())?;
             Ok(())
@@ -199,7 +234,12 @@ fn main() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            status, feeds, items, add_feed, fetch_now, remove_feed
+            status,
+            feeds,
+            items,
+            add_feed,
+            fetch_now,
+            remove_feed
         ])
         .build(tauri::generate_context!())
         .expect("building the application")
@@ -208,7 +248,7 @@ fn main() {
             // no run row is left saying `running` for ever.
             if let tauri::RunEvent::ExitRequested { .. } = event {
                 if let Some(running) = app.try_state::<Arc<Running>>() {
-                    running.shutdown.cancel();
+                    running.stop();
                 }
             }
         });
@@ -221,7 +261,64 @@ fn main() {
 /// are the feeds `rssa feed list` shows.
 async fn start_engine() -> anyhow::Result<Running> {
     let (config, paths) = rssa_core::config::Config::load(None)?;
-    start(config, &paths.data_dir).await
+    attach_or_start(config, &paths.data_dir).await
+}
+
+/// Join a running daemon if there is one, otherwise start an engine.
+///
+/// The order is the whole point, and it is why this is a function rather than
+/// two lines inside `start_engine`: `start_engine` reads the user's home, so
+/// nothing could test the decision it was making.
+async fn attach_or_start(
+    config: rssa_core::config::Config,
+    data_dir: &std::path::Path,
+) -> anyhow::Result<Running> {
+    // Ask before binding. The store admits a single writer — surrealkv takes an
+    // exclusive lock on the data directory — so if `rssa server` is already
+    // running for this installation, starting a second engine cannot work: it
+    // fails inside the setup hook with "LOCK is already locked by another
+    // process", which Tauri turns into a panic and no window at all.
+    //
+    // Sharing the daemon is the better answer anyway, and costs nothing here,
+    // because the window was never talking to the engine directly — it is an
+    // HTTP client either way. So the app joins the running daemon and leaves it
+    // running on the way out.
+    if let Some(running) = attach(&config).await {
+        return Ok(running);
+    }
+
+    start(config, data_dir).await
+}
+
+/// Join a daemon already serving this installation, if one is.
+///
+/// `/healthz` needs no token, so this answers even if the configured token is
+/// stale — but the client is built with the token regardless, since every other
+/// route needs it. A daemon that answers `/healthz` and rejects the rest is a
+/// misconfiguration the window will show as an error, which is the truth.
+async fn attach(config: &rssa_core::config::Config) -> Option<Running> {
+    let listen = config.server.listen.trim();
+
+    // `0.0.0.0:8787` is a listen address, not a destination. Connecting to it
+    // happens to work on Linux and does not elsewhere, so ask for loopback.
+    let addr = match listen.rsplit_once(':') {
+        Some((host, port)) if host.is_empty() || host == "0.0.0.0" || host == "[::]" => {
+            format!("127.0.0.1:{port}")
+        }
+        _ => listen.to_string(),
+    };
+
+    let client = Client::new(&format!("http://{addr}"), config.server.token.clone()).ok()?;
+    if !client.healthy().await {
+        return None;
+    }
+
+    tracing::info!(%addr, "joined the daemon already running");
+    Some(Running {
+        addr,
+        client,
+        shutdown: None,
+    })
 }
 
 /// The half of startup that does not read the user's home.
@@ -231,7 +328,10 @@ async fn start_engine() -> anyhow::Result<Running> {
 /// returns, so a test that holds a `Running` is exercising the same path the
 /// `#[tauri::command]`s take — which is the only way to cover them without a
 /// webview to click in.
-async fn start(mut config: rssa_core::config::Config, data_dir: &std::path::Path) -> anyhow::Result<Running> {
+async fn start(
+    mut config: rssa_core::config::Config,
+    data_dir: &std::path::Path,
+) -> anyhow::Result<Running> {
     // Port 0: the kernel picks. Nothing else needs to know it, and hard-coding
     // 8787 would collide with a daemon the user is already running.
     config.server.listen = "127.0.0.1:0".into();
@@ -243,7 +343,10 @@ async fn start(mut config: rssa_core::config::Config, data_dir: &std::path::Path
     let shutdown = CancellationToken::new();
     let stopping = shutdown.clone();
     tauri::async_runtime::spawn(async move {
-        if let Err(e) = server.serve(async move { stopping.cancelled().await }).await {
+        if let Err(e) = server
+            .serve(async move { stopping.cancelled().await })
+            .await
+        {
             tracing::error!("the engine stopped: {e}");
         }
     });
@@ -254,7 +357,7 @@ async fn start(mut config: rssa_core::config::Config, data_dir: &std::path::Path
     Ok(Running {
         addr,
         client,
-        shutdown,
+        shutdown: Some(shutdown),
     })
 }
 
@@ -324,7 +427,7 @@ mod tests {
         assert_eq!(running.feeds().await.unwrap().as_array().unwrap().len(), 0);
         assert_eq!(running.items().await.unwrap().as_array().unwrap().len(), 0);
 
-        running.shutdown.cancel();
+        running.stop();
     }
 
     /// The window's write path: add, see it, remove, see it gone.
@@ -353,7 +456,10 @@ mod tests {
         // Adding the same feed twice is a mistake worth a message, not a silent
         // second row.
         let again = running.add_feed(url).await;
-        assert!(again.is_err(), "a duplicate must be refused, not duplicated");
+        assert!(
+            again.is_err(),
+            "a duplicate must be refused, not duplicated"
+        );
         assert_eq!(running.status().await.feeds, 1);
 
         running.remove_feed(url).await.expect("remove");
@@ -363,7 +469,7 @@ mod tests {
             "removing must empty the list the window redraws"
         );
 
-        running.shutdown.cancel();
+        running.stop();
     }
 
     /// A URL the API cannot accept must come back as a message the window can
@@ -387,6 +493,106 @@ mod tests {
             "a rejected feed must not leave the engine looking broken"
         );
 
-        running.shutdown.cancel();
+        running.stop();
+    }
+
+    /// An engine we started is ours: `status` says so, and quitting stops it.
+    #[tokio::test]
+    async fn an_engine_we_started_is_one_we_own() {
+        let (running, _dir) = running().await;
+        assert!(
+            !running.status().await.attached,
+            "the app started this engine, so quitting must be allowed to stop it"
+        );
+        running.stop();
+    }
+
+    /// A daemon already serving this installation is joined, not duplicated.
+    ///
+    /// The store takes a single writer, so a second engine on the same data
+    /// directory cannot start at all — it fails in the setup hook and the app
+    /// dies with no window. Attaching is what makes "the same installation as
+    /// the daemon" true rather than a collision.
+    #[tokio::test]
+    async fn a_daemon_already_running_is_joined_rather_than_duplicated() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let mut config = rssa_core::config::Config::default();
+
+        // Stand in for the daemon: one engine, holding the lock, listening.
+        let daemon = start(config.clone(), dir.path())
+            .await
+            .expect("the daemon must start");
+        config.server.listen = daemon.addr.clone();
+
+        let joined = attach(&config)
+            .await
+            .expect("a daemon that is answering must be joined");
+        assert_eq!(joined.addr, daemon.addr);
+        assert!(
+            joined.status().await.attached,
+            "a joined engine is not ours to stop"
+        );
+
+        // The window works against it, which is the point of joining.
+        joined
+            .add_feed("https://example.com/feed.xml")
+            .await
+            .expect("the window must be able to write through the daemon");
+        assert_eq!(daemon.status().await.feeds, 1, "same engine, same store");
+
+        // Quitting the window must leave the daemon fetching.
+        joined.stop();
+        assert_eq!(
+            daemon.status().await.error,
+            None,
+            "quitting the app must not stop a daemon it does not own"
+        );
+
+        daemon.stop();
+    }
+
+    /// The decision `start_engine` makes, against a data directory a daemon
+    /// already holds.
+    ///
+    /// This is the crash as it happened: `rssa server` running, the app
+    /// launched, surrealkv refusing a second writer with "LOCK is already
+    /// locked by another process", Tauri turning that into a panic, and no
+    /// window. Skipping the probe and going straight to `start` fails here with
+    /// exactly that error.
+    #[tokio::test]
+    async fn the_app_starts_when_a_daemon_already_holds_the_data_directory() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let mut config = rssa_core::config::Config::default();
+
+        let daemon = start(config.clone(), dir.path())
+            .await
+            .expect("the daemon must start");
+        config.server.listen = daemon.addr.clone();
+
+        // The same config and the same data directory the daemon is using —
+        // which is the normal case, not an unusual one, because the app is
+        // documented as the same installation as the daemon.
+        let app = attach_or_start(config, dir.path())
+            .await
+            .expect("the app must start with a daemon already running");
+
+        assert!(
+            app.status().await.attached,
+            "it must have joined the daemon, not bound a second engine"
+        );
+        assert_eq!(app.addr, daemon.addr);
+
+        app.stop();
+        daemon.stop();
+    }
+
+    /// Nothing listening means nothing to join — the app starts its own engine
+    /// rather than attaching to whatever else is on that port.
+    #[tokio::test]
+    async fn nothing_listening_is_not_something_to_join() {
+        let mut config = rssa_core::config::Config::default();
+        // Port 1 is privileged and unbound; the probe must fail, not hang.
+        config.server.listen = "127.0.0.1:1".into();
+        assert!(attach(&config).await.is_none());
     }
 }
