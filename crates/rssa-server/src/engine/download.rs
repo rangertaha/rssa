@@ -104,7 +104,31 @@ pub async fn run(
             // Reap finished fetches so the set does not grow without bound.
             Some(_) = tasks.join_next(), if !tasks.is_empty() => {}
 
-            job = jobs.recv() => {
+            // ADMITTED ONLY WHEN THERE IS ROOM TO RUN IT.
+            //
+            // This arm used to have no guard, so the lane emptied the channel
+            // as fast as the scheduler filled it and spawned a task per job.
+            // Every one of those tasks then waited on the per-host and global
+            // semaphores — so the backlog was real, and it was somewhere with
+            // no meter on it. Four things followed, and all four were confusing
+            // on their own:
+            //
+            // * `queue_depth` read ZERO while every run took a minute. It
+            //   measures the channel, and the channel was always empty.
+            // * `[engine].fetch_jobs` bounded nothing. Its own documentation
+            //   says "raise it if the TUI shows jobs being dropped", and
+            //   `JobDropped { QueueFull }` could essentially never fire.
+            // * Nothing bounded the spawned set. A stampede of 1,661 feeds
+            //   spawned 1,661 tasks, each holding its job, with no configured
+            //   limit anywhere in the way.
+            // * `RunStarted` is published inside the task, so a run's recorded
+            //   duration was mostly time spent queuing. A publisher that
+            //   answered in 200ms was recorded as a 60-second run, which makes
+            //   the run history useless for spotting a slow one.
+            //
+            // Waiting for room here puts the backlog back in the channel, where
+            // it is bounded, metered, and drops loudly when it overflows.
+            job = jobs.recv(), if tasks.len() < pool.config.max_concurrent => {
                 let Some(job) = job else { break };
                 let pool = pool.clone();
                 let channels = channels.clone();

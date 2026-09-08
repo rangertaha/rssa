@@ -137,3 +137,30 @@ carry it.
 - [Messaging](messaging.md) — the channels themselves
 - [Pipeline](pipeline.md) — merge semantics and the stage chain
 - [Scheduler](scheduler.md) — how firing times are decided
+
+## Backpressure
+
+The download lane takes a job off the channel **only when it has room to run
+it** — the `recv` arm is guarded on the spawned set being smaller than
+`max_concurrent`, and `biased` puts the reap arm first so a full set drains
+before the lane looks at the channel again.
+
+That one guard is what makes three other things true, and all three were false
+without it:
+
+- **`queue_depth` is the backlog.** The lane used to empty the channel as fast
+  as the scheduler filled it and spawn a task per job, which then waited on the
+  per-host and global semaphores. The work still waited; it waited somewhere
+  nothing was counting. An operator saw an idle engine while every run took a
+  minute.
+- **`[engine].fetch_jobs` bounds something.** Its own documentation says to
+  raise it if jobs are being dropped, and `JobDropped { QueueFull }` could
+  essentially never fire.
+- **A run's duration is the fetch.** `RunStarted` is published inside the task,
+  so a publisher answering in 200ms was recorded as a 60-second run — which
+  makes the run history useless for finding a slow one.
+
+Dropping a job when the queue is full is the right answer for a lane that cannot
+keep up; the defect was that it never happened and the work piled into memory
+instead. See [Scheduler](scheduler.md#how-many-feeds-the-defaults-carry) for the
+measured capacity.
