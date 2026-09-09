@@ -310,7 +310,11 @@ impl Stage for Extract {
             // whose article container this stage could not find still carries
             // the metadata a rule wants, in its head.
             if let Some(markup) = markup {
-                let key = batch.objects[index].key.clone();
+                // By URL, through the one function both sides use. This was
+                // `object.key`, which only `fingerprint` writes — so with
+                // `extract` before it, every key was empty and this silently
+                // dropped the markup it had just paid a request for.
+                let key = Batch::markup_key(&batch.objects[index]).to_string();
                 if !key.is_empty() {
                     batch.markup.insert(key, truncate(&markup, MARKUP_CHARS));
                 }

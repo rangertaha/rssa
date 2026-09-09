@@ -434,7 +434,21 @@ pub struct Batch {
     /// HTML page kept working produced a source that looked perfectly healthy
     /// for ever, with half of every fetch failing and nobody told.
     pub partial_error: Option<String>,
-    /// The **markup** a stage fetched, by object key, for later stages to read.
+    /// The **markup** a stage fetched, by the URL it came from, for later
+    /// stages to read.
+    ///
+    /// Keyed by URL and not by `Object::key`, which is what it used to be.
+    /// `key` is written by ONE stage — `fingerprint` — so keying by it made
+    /// this side channel depend on stage order in a way nothing checked: with
+    /// `extract` before `fingerprint`, every key is empty, `extract` dropped
+    /// the markup without a word, and `fields` fell back to reading the
+    /// tag-free prose `extract` had just produced. Every `<meta>`, canonical
+    /// link and JSON-LD rule then matched nothing, on every article, for ever —
+    /// which is precisely the failure this field was added to prevent, so it
+    /// would have failed at its own job.
+    ///
+    /// A URL is present for every object `extract` will fetch — it skips the
+    /// ones without — and it is what the markup actually identifies.
     ///
     /// A side channel within one batch, and deliberately not part of any
     /// object: it is never stored, never exported and never seen by a reader.
@@ -451,6 +465,17 @@ pub struct Batch {
     /// of magnitude larger than the object it describes, and storing it would
     /// multiply the database by the thing the extractor exists to throw away.
     pub markup: std::collections::BTreeMap<String, String>,
+}
+
+impl Batch {
+    /// The [`Self::markup`] key for an object: the URL it was fetched from.
+    ///
+    /// One function, used by the stage that writes and the stage that reads, so
+    /// the two cannot disagree about what the key is — which is exactly how the
+    /// side channel silently emptied itself before.
+    pub fn markup_key(object: &crate::model::Object) -> &str {
+        object.text("url").unwrap_or_default()
+    }
 }
 
 impl Batch {

@@ -175,9 +175,7 @@ fn a_ruleset_that_included_itself_would_be_reported_not_recursed_into() {
     )
     .expect("parses");
 
-    // `microdata` does not include `loop`, so this composes. The guard is that
-    // the resolver tracks what it has seen at all; the shipped tree is proof it
-    // does not false-positive on a diamond.
+    // `microdata` does not include `loop`, so this composes.
     assert!(cyclic.resolved().is_ok());
 
     let missing: rssa_data::RuleSet = toml::from_str(
@@ -193,5 +191,57 @@ fn a_ruleset_that_included_itself_would_be_reported_not_recursed_into() {
     assert!(
         error.contains("no-such-ruleset") && error.contains("Available"),
         "the error must name what was asked for and what exists: {error}"
+    );
+}
+
+#[test]
+fn a_diamond_resolves_instead_of_being_reported_as_a_cycle() {
+    // The claim this replaces was that "the shipped tree is proof it does not
+    // false-positive on a diamond". The shipped tree contains no diamond —
+    // only `microdata` composes — so it was proof of nothing, and the resolver
+    // did false-positive.
+    //
+    // One `seen` list answered two different questions. Threaded through
+    // SIBLING includes and never popped, it was a global visited-set being used
+    // as a path, so the second route to a shared set was reported as
+    // "`html` includes itself". `rssa_data::microdata()` `.expect()`s on that,
+    // so the first person to add a second composing ruleset would have got a
+    // panic on every call to `apply_rules`, at startup.
+    //
+    // `microdata` already includes `html`, so naming both is a diamond built
+    // entirely from shipped data.
+    let diamond: rssa_data::RuleSet = toml::from_str(
+        r#"
+        name = "diamond"
+        includes = ["microdata", "html"]
+        "#,
+    )
+    .expect("parses");
+
+    let rules = diamond
+        .resolved()
+        .expect("a diamond is an ordinary shape, not a cycle");
+    assert!(
+        !rules.is_empty(),
+        "resolving must still produce the rules of everything it includes"
+    );
+
+    // And the shared set contributes ONCE. Emitting `html`'s rules twice is
+    // noise the priority comparison then has to resolve for no reason.
+    let once = rssa_data::ruleset("html")
+        .expect("the html ruleset ships")
+        .resolved()
+        .expect("composes");
+    let duplicated = rules
+        .iter()
+        .filter(|r| {
+            once.iter()
+                .any(|o| o.field == r.field && o.value == r.value)
+        })
+        .count();
+    assert_eq!(
+        duplicated,
+        once.len(),
+        "`html` is reached twice and must contribute once"
     );
 }

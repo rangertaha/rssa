@@ -186,28 +186,62 @@ impl RuleSet {
     /// incidental all the same, so two rules at equal priority resolve the same
     /// way on every run.
     pub fn resolved(&self) -> Result<Vec<rssa_core::model::ExtractRule>, String> {
-        self.resolve_into(&mut Vec::new())
+        self.resolve_into(&mut Vec::new(), &mut Vec::new())
     }
 
+    /// # A cycle and a diamond are not the same thing
+    ///
+    /// Two collections, because the two questions are different and one
+    /// collection answered both — wrongly.
+    ///
+    /// `path` is the chain currently being walked. A name appearing on it again
+    /// is a genuine cycle: `a` includes `b` includes `a` recurses until the
+    /// stack goes, and reporting it names the two files instead. It is POPPED
+    /// on the way out, because leaving a sibling on the path is what turns the
+    /// next question into the wrong answer.
+    ///
+    /// `done` is every set already contributed. A name here is a DIAMOND —
+    /// `microdata` includes `amp` and `html`, `amp` also includes `html` — which
+    /// is legal, ordinary, and the natural shape once more than one set
+    /// composes. It is skipped rather than reported, because emitting `html`'s
+    /// rules twice is noise the priority comparison then has to resolve for no
+    /// reason.
+    ///
+    /// One `seen` list served as both, so a diamond was reported as
+    /// "`html` includes itself". `microdata()` `.expect()`s on that, so adding
+    /// a second composing ruleset would have panicked every call to
+    /// `apply_rules` — at startup, on a shape nobody would think to test. The
+    /// shipped tree has no diamond yet, which is exactly why this was invisible.
     fn resolve_into(
         &self,
-        seen: &mut Vec<String>,
+        path: &mut Vec<String>,
+        done: &mut Vec<String>,
     ) -> Result<Vec<rssa_core::model::ExtractRule>, String> {
-        if seen.contains(&self.name) {
+        if path.contains(&self.name) {
             // Reported, rather than recursed into. A naive walk of `a` includes
             // `b` includes `a` overflows the stack at startup, which says
             // nothing about which two files are the problem.
-            seen.push(self.name.clone());
+            path.push(self.name.clone());
             return Err(format!(
                 "`{}` includes itself: {}",
                 self.name,
-                seen.join(" -> ")
+                path.join(" -> ")
             ));
         }
-        seen.push(self.name.clone());
+        path.push(self.name.clone());
+        done.push(self.name.clone());
 
         let mut out = self.rules.clone();
         for name in &self.includes {
+            // Skip what is already contributed — UNLESS it is on the current
+            // path, which makes it a cycle rather than a diamond. Without the
+            // second half the dedupe short-circuits before the check at the top
+            // of this function can ever run, so `a` includes `b` includes `a`
+            // resolves quietly instead of naming the two files, and the cycle
+            // check becomes dead code that looks alive.
+            if done.contains(name) && !path.contains(name) {
+                continue;
+            }
             let set = ruleset(name).ok_or_else(|| {
                 format!(
                     "`{}` includes the ruleset `{name}`, which does not exist. Available: {}",
@@ -215,8 +249,9 @@ impl RuleSet {
                     ruleset_names().join(", ")
                 )
             })?;
-            out.extend(set.resolve_into(seen)?);
+            out.extend(set.resolve_into(path, done)?);
         }
+        path.pop();
         Ok(out)
     }
 }
