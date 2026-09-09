@@ -145,6 +145,15 @@ impl Stage for Fingerprint {
         &META
     }
 
+    /// Articles. The identity rules — a guid scoped to its feed unless it is a
+    /// URI, else the URL, else title and date — are about how news items
+    /// identify themselves. Another type identifies itself through its own
+    /// declared `identity` properties, which is a different computation and
+    /// belongs in a stage of its own rather than in these branches.
+    fn types(&self) -> &'static [&'static str] {
+        &["article"]
+    }
+
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         for object in &mut batch.objects {
             object.key = self.compute(object);

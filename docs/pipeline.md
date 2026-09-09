@@ -30,6 +30,36 @@ group becomes one **object**, of kind `article` unless the URI says otherwise:
 The result is order-independent: the same inputs produce the same object
 whichever downloader reports first.
 
+## A stage processes objects of a given type
+
+Every stage but one acts on **properties**: `normalize` cleans `content`,
+`language` writes `lang`, `extract` fetches `url` and fills the body. Those
+names are true of an `article` and of nothing else in particular — a `person`
+declared through the catalog calls its body something else entirely.
+
+So a stage **declares which object types it processes**, and the pipeline hands
+it only those. That is what makes naming a property honest: `normalize` says
+`"content"` because it processes articles, and that is its stated contract
+rather than an assumption about whatever it happens to be given.
+
+What it changes is the failure. Before, a stage handed a `person` looked for a
+property that was not there, did nothing, and said nothing — a type could be
+declared, stored and queried while the whole pipeline stepped over it in
+silence. Now the objects a stage will not touch are known, and an object that
+no stage handles is logged as such and passes through to the exporters
+unprocessed, which is a legitimate outcome for a type nobody has written a
+stage for.
+
+`dedupe` is the one stage that declares no scope, and the reason is the test
+for whether any stage may: it names no property at all. It compares `key`,
+which every object has, and asks the store which it already holds — so it works
+on a type that does not exist yet.
+
+Writing a stage for a new type means writing a stage. There is no way to point
+`normalize` at a `person` and have it work, and that is the point: it would
+have to be told which property is the body, and a stage that has to be told is
+a stage that can be told wrong.
+
 ## The stages
 
 Stages run in the order `[pipeline].stages` lists. The default order is not

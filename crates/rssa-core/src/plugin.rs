@@ -572,6 +572,40 @@ pub struct PipeCtx {
 pub trait Stage: Send + Sync {
     fn meta(&self) -> &'static PluginMeta;
 
+    /// The object types this stage processes. Empty means every type.
+    ///
+    /// # Why a stage is scoped to a type
+    ///
+    /// A stage acts on properties — cleans the body, resolves a relative image
+    /// URL, detects a language and stores it — and it can only do that if it
+    /// knows what the body is called. `article` calls it `content`; a `person`
+    /// an agent declares calls it something else.
+    ///
+    /// Declaring the scope is what makes naming those properties HONEST.
+    /// `normalize` says `"content"` because it processes articles, and that is
+    /// its stated contract rather than an assumption about every object it
+    /// happens to be handed. The alternative — one stage polymorphic over every
+    /// type, asking each object what its body is called — was tried and is
+    /// worse: it needs a vocabulary of property meanings compiled in
+    /// somewhere, which is the same hardcoding with more machinery.
+    ///
+    /// What this changes in practice is the FAILURE. Before, a stage was handed
+    /// a `person`, found no property called `content`, did nothing, and said
+    /// nothing — a type could be declared, stored and queried while every stage
+    /// silently stepped over it. Now the pipeline knows which objects a stage
+    /// will not touch, and can say so.
+    ///
+    /// Empty is for the stages that genuinely do not care: `dedupe` compares
+    /// `key`, which every object has whatever its type.
+    fn types(&self) -> &'static [&'static str] {
+        &[]
+    }
+
+    /// Whether this stage handles objects of `kind`.
+    fn handles(&self, kind: &str) -> bool {
+        self.types().is_empty() || self.types().contains(&kind)
+    }
+
     async fn process(&self, ctx: &PipeCtx, batch: Batch) -> Result<Batch>;
 
     async fn health(&self) -> Health {

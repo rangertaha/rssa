@@ -69,6 +69,12 @@ impl Stage for Fields {
         &META
     }
 
+    /// Articles. Rules target an article's properties, and the document a rule
+    /// reads is this stage's `content` or `summary`.
+    fn types(&self) -> &'static [&'static str] {
+        &["article"]
+    }
+
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         if batch.objects.is_empty() {
             return Ok(batch);

@@ -373,6 +373,13 @@ impl Stage for Normalize {
         &META
     }
 
+    /// Articles. It canonicalises `url`, clamps `published_at` and cleans
+    /// `title`/`summary`/`author`/`content` — every one of those a property
+    /// name only `article` is known to use.
+    fn types(&self) -> &'static [&'static str] {
+        &["article"]
+    }
+
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         let before = batch.objects.len();
         let now = chrono::Utc::now();

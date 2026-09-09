@@ -209,6 +209,12 @@ impl Stage for Extract {
         &META
     }
 
+    /// Articles. It fetches `url` and fills `content` — an article's body,
+    /// recovered from the page its feed truncated.
+    fn types(&self) -> &'static [&'static str] {
+        &["article"]
+    }
+
     async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         let wanted: Vec<usize> = batch
             .objects

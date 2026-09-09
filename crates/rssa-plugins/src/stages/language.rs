@@ -237,6 +237,11 @@ impl Stage for Language {
         &META
     }
 
+    /// Articles. It detects from `content`/`summary` and writes `lang`.
+    fn types(&self) -> &'static [&'static str] {
+        &["article"]
+    }
+
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         for object in &mut batch.objects {
             if object.text("lang").is_some() {

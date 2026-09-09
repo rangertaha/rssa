@@ -59,6 +59,16 @@ impl Stage for Dedupe {
         &META
     }
 
+    /// EVERY type, and this is the one stage that can honestly say so.
+    ///
+    /// It compares `key`, which every object has whatever its type, and asks
+    /// the store which of them it already holds. Nothing here reads a property,
+    /// so nothing here assumes a property name — which is exactly the test for
+    /// whether a stage may leave its scope open.
+    fn types(&self) -> &'static [&'static str] {
+        &[]
+    }
+
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         if batch.objects.is_empty() {
             return Ok(batch);
