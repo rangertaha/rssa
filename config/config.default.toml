@@ -219,6 +219,22 @@ scheduler_cmds = 64
 #   language     detect the item's language
 stages = ["fields", "normalize", "fingerprint", "dedupe", "language"]
 
+# Stages take options, in a table named for the stage. Every option and what it
+# costs is in docs/pipeline.md; these are the ones people reach for.
+#
+# [pipeline.options.fingerprint]
+# per_source = false   # true: the same story in two feeds is stored twice
+# prefer_guid = false  # true: trust the publisher's guid over the URL
+#
+# [pipeline.options.language]
+# min_confidence = 0.9        # the detector's own bar for a reliable answer
+# min_chars = 40
+# only = ["en", "de"]         # empty keeps everything
+#
+# [pipeline.options.extract]
+# min_content_chars = 600     # only fetch when the stored body is shorter
+# concurrency = 4
+
 
 # Downloaders produce raw items from a URI, which the pipeline turns into
 # objects. A source names the ones it wants; when

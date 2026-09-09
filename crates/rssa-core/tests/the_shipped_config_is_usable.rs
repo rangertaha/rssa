@@ -139,8 +139,13 @@ fn the_template_carries_no_key_the_config_would_refuse() {
 
     for line in template.lines() {
         let trimmed = line.trim();
-        if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            section = trimmed.to_string();
+        // A commented header — `# [pipeline.options.extract]` — opens a section
+        // as surely as a live one: it is what the user uncomments, together
+        // with the keys beneath it. Reading only live headers attributed those
+        // keys to the enclosing section and reported every one as unknown.
+        let header = trimmed.trim_start_matches('#').trim();
+        if header.starts_with('[') && header.ends_with(']') {
+            section = header.to_string();
             continue;
         }
         // A commented assignment, e.g. `# lease = "10d"`. Skipped when it is
@@ -255,5 +260,111 @@ fn the_two_per_host_limits_are_both_present_and_distinct() {
         broken.validate().is_err(),
         "zero is not `unlimited` here, it is a permit nobody can ever take — a \
          mistake that presents as a hang"
+    );
+}
+
+#[test]
+fn every_option_appears_in_the_template() {
+    // FIELD-level, where `every_configurable_section_appears_in_the_template`
+    // is section-level. That test says a field-by-field check "would need
+    // reflection the language does not give" — true of reflection, and this
+    // file's other tests show the way round it: read the source as text, which
+    // is what the template is anyway.
+    //
+    // The gap was not hypothetical. Two options shipped invisible — the
+    // `[http.cache]` disk tier, which turns an unbounded directory of every
+    // fetched page on or off, and `http.user_agents`, which changes what every
+    // publisher is told rssa is. Both sat inside sections the section-level
+    // test was happily finding.
+    //
+    // Serialising `Config::default()` would have missed both: each carries
+    // `skip_serializing_if`, so an empty one serialises to nothing at all, and
+    // the fields most easily forgotten are exactly the optional ones. Reading
+    // the struct definitions catches a field whatever its serde attributes say.
+    let source = include_str!("../src/config.rs");
+    let template = default_config_toml();
+
+    let mut fields: Vec<(String, String)> = Vec::new();
+    let mut current = String::new();
+    let mut depth = 0usize;
+
+    for line in source.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("pub struct ") {
+            if let Some(name) = rest.split_whitespace().next() {
+                if name.ends_with("Config") {
+                    current = name.trim_end_matches(" {").to_string();
+                    depth = 1;
+                    continue;
+                }
+            }
+        }
+        if current.is_empty() {
+            continue;
+        }
+        // Only the struct's own fields, not the bodies of anything nested.
+        depth += trimmed.matches('{').count();
+        depth -= trimmed.matches('}').count().min(depth);
+        if depth == 0 {
+            current.clear();
+            continue;
+        }
+        if depth != 1 {
+            continue;
+        }
+        let Some(rest) = trimmed.strip_prefix("pub ") else {
+            continue;
+        };
+        let Some((name, _)) = rest.split_once(':') else {
+            continue;
+        };
+        let name = name.trim();
+        if name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+            && !name.is_empty()
+        {
+            fields.push((current.clone(), name.to_string()));
+        }
+    }
+
+    assert!(
+        fields.len() > 40,
+        "the field scan found only {} fields, so it is not reading the structs \
+         it thinks it is and would pass vacuously",
+        fields.len()
+    );
+
+    let mentions = |name: &str| {
+        template.lines().any(|line| {
+            // `# ` and also `#     ` — the template indents an example inside
+            // a comment block, and that is still documentation.
+            let l = line.trim().trim_start_matches('#').trim();
+            // A key assignment, or a section header for a nested config.
+            l.starts_with(&format!("{name} ="))
+                || l.starts_with(&format!("{name}="))
+                || l.starts_with(&format!("[{name}]"))
+                || l.starts_with(&format!("[{name}."))
+                || l.contains(&format!(".{name}]"))
+                || l.contains(&format!(".{name}."))
+        })
+    };
+
+    let missing: Vec<String> = fields
+        .iter()
+        .filter(|(_, name)| !mentions(name))
+        .map(|(owner, name)| format!("{owner}::{name}"))
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "these options exist in `Config` and are named nowhere in \
+         config.default.toml:\n\n  {}\n\n\
+         The template is written verbatim into the user's config on first run \
+         and is the only place most people will ever read about an option. A \
+         field that is not in it is one nobody can discover — and the two that \
+         prompted this test both changed what rssa does to other people's \
+         servers.",
+        missing.join("\n  ")
     );
 }
