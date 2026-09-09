@@ -126,7 +126,7 @@ impl Engine {
             stages.push(registry.stage(name, &config.stage_config(name))?);
         }
 
-        let pipeline = Arc::new(pipeline::Pipeline::new(stages, http.clone()));
+        let pipeline = Arc::new(pipeline::Pipeline::new(stages, http.clone(), store.clone()));
 
         // Build the exporters.
         let mut exporters = Vec::new();

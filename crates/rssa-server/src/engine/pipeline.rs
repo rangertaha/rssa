@@ -16,11 +16,24 @@ use tokio_util::sync::CancellationToken;
 pub struct Pipeline {
     stages: Vec<Arc<dyn Stage>>,
     http: HttpClientRef,
+    /// Where the catalog comes from, per batch.
+    ///
+    /// The store and not a snapshot, because `Store::types()` re-reads the
+    /// catalog every call and the catalog is replaced when a type is written.
+    /// Holding one `Arc` from startup would mean a type an agent declares takes
+    /// effect on the next restart, which is not what "editable at runtime"
+    /// means. Reading it once per batch — not once per object — keeps the
+    /// declaration live without querying the type tables on the hot path.
+    store: rssa_store::Store,
 }
 
 impl Pipeline {
-    pub fn new(stages: Vec<Arc<dyn Stage>>, http: HttpClientRef) -> Self {
-        Self { stages, http }
+    pub fn new(stages: Vec<Arc<dyn Stage>>, http: HttpClientRef, store: rssa_store::Store) -> Self {
+        Self {
+            stages,
+            http,
+            store,
+        }
     }
 
     /// Health of each live stage, by name.
@@ -51,6 +64,7 @@ impl Pipeline {
         let ctx = PipeCtx {
             http: self.http.clone(),
             cancel: cancel.clone(),
+            catalog: self.store.types(),
         };
 
         for stage in &self.stages {

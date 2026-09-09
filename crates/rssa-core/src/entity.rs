@@ -609,6 +609,52 @@ impl Catalog {
         self.types.iter().find(|t| t.name == name)
     }
 
+    /// The property of `kind` that plays `role`, if the type declares one.
+    ///
+    /// # The column binding IS the role
+    ///
+    /// This is what lets a stage do its job without naming a property. A stage
+    /// does not want "the property called `url`" — it wants *the one that holds
+    /// this object's own address*, and for a `person` that is `homepage`. The
+    /// binding already says so: `article.url` and `person.homepage` both bind
+    /// [`Column::Url`], `article.title` and `person.full_name` both bind
+    /// [`Column::Title`], `article.summary` and `person.bio` both bind
+    /// [`Column::Summary`].
+    ///
+    /// So the eight columns are a vocabulary of ROLES that every type maps
+    /// itself onto, and they are stored on `property.column` in the database
+    /// like everything else. A type declared at runtime joins that vocabulary
+    /// by binding a column, and every stage starts handling it with no code
+    /// change — which is the whole point, and was not true while the stages
+    /// spelled `"url"` and `"content"` out.
+    ///
+    /// `None` where the type binds nothing to that role, and a stage that gets
+    /// `None` does nothing rather than guessing a name.
+    pub fn role(&self, kind: &str, role: Column) -> Option<&str> {
+        self.get_type(kind)?
+            .properties
+            .iter()
+            .find(|p| p.column == Some(role))
+            .map(|p| p.name.as_str())
+    }
+
+    /// Every property of `kind` whose values are of `of`.
+    ///
+    /// For the questions that are about the SHAPE of a value rather than the
+    /// job it does: which properties hold URLs that may need resolving, which
+    /// hold prose that may need cleaning. Ordered as the type declares them.
+    pub fn properties_of(&self, kind: &str, of: PropertyKind) -> Vec<&str> {
+        self.get_type(kind)
+            .map(|t| {
+                t.properties
+                    .iter()
+                    .filter(|p| p.kind == of)
+                    .map(|p| p.name.as_str())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     pub fn relation(&self, name: &str) -> Option<&RelationDef> {
         self.relations.iter().find(|r| r.name == name)
     }

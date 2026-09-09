@@ -1,6 +1,7 @@
 //! The `language` stage: detect the language of an item.
 
 use async_trait::async_trait;
+use rssa_core::entity::Column;
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use serde::Deserialize;
@@ -237,40 +238,68 @@ impl Stage for Language {
         &META
     }
 
-    async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
+    async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
+        let catalog = &ctx.catalog;
+
         for object in &mut batch.objects {
-            if object.text("lang").is_some() {
+            // Which property HOLDS the language, which hold the prose to read
+            // it from, and which names the thing — all asked of the type. They
+            // were `"lang"`, `"content"`, `"summary"` and `Object::title()`,
+            // which made the stage article-only: a `person` an agent declared
+            // never had a language detected from its `bio`, and nothing said so.
+            let kind = object.kind.clone();
+            let Some(lang) = catalog.role(&kind, Column::Lang).map(str::to_string) else {
+                // A type with nowhere to put a language is not a failure. It
+                // is a type this stage has nothing to do for.
+                continue;
+            };
+            if object.text(&lang).is_some() {
                 continue;
             }
-            // A bounded sample: trigram detection converges long before this,
-            // and a `<content:encoded>` may be megabytes. `format!` copied the
-            // whole body a second time and `whatlang` then scanned all of it,
-            // for one item, synchronously, in the lane every other source's
-            // batches queue behind.
-            let body = object
-                .text("content")
-                .or_else(|| object.text("summary"))
+
+            // The body, then the teaser: the type's `Content` role first, its
+            // `Summary` role second. A bounded sample either way — trigram
+            // detection converges long before this, and a `<content:encoded>`
+            // may be megabytes. `format!` copied the whole body a second time
+            // and `whatlang` then scanned all of it, for one item,
+            // synchronously, in the lane every other source's batches queue
+            // behind.
+            let body = catalog
+                .role(&kind, Column::Content)
+                .and_then(|n| object.text(n))
+                .or_else(|| {
+                    catalog
+                        .role(&kind, Column::Summary)
+                        .and_then(|n| object.text(n))
+                })
                 .unwrap_or_default();
             let head = match body.char_indices().nth(SAMPLE_CHARS) {
                 Some((cut, _)) => &body[..cut],
                 None => body,
             };
+            let title = catalog
+                .role(&kind, Column::Title)
+                .and_then(|n| object.text(n))
+                .unwrap_or_default();
             let sample = if head.is_empty() {
-                object.title().to_string()
+                title.to_string()
             } else {
-                format!("{} {}", object.title(), head)
+                format!("{title} {head}")
             };
 
-            if let Some(lang) = self.detect(&sample) {
-                object.set_text("lang", lang);
+            if let Some(detected) = self.detect(&sample) {
+                object.set_text(&lang, detected);
             }
         }
 
         if !self.only.is_empty() {
             let before = batch.objects.len();
-            batch
-                .objects
-                .retain(|object| self.keeps(object.text("lang")));
+            batch.objects.retain(|object| {
+                let lang = catalog
+                    .role(&object.kind, Column::Lang)
+                    .and_then(|n| object.text(n));
+                self.keeps(lang)
+            });
             batch.stats.filtered += (before - batch.objects.len()) as u64;
         }
 

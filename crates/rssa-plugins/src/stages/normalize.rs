@@ -7,7 +7,7 @@
 //! this stage having made those forms identical.
 
 use async_trait::async_trait;
-use rssa_core::entity::PropertyValue;
+use rssa_core::entity::{Catalog, Column, PropertyKind, PropertyValue};
 use rssa_core::model::Object;
 use rssa_core::plugin::*;
 use rssa_core::Result;
@@ -133,64 +133,40 @@ impl Normalize {
 /// rather than left as a path, on the same reasoning as the date NPR's
 /// text-only mirror publishes: an absent value is visibly absent, and a value
 /// that looks right and is not costs somebody an afternoon.
-fn resolve_relative_urls(object: &mut rssa_core::model::Object) {
-    let Some(base) = object.text("url").and_then(|u| url::Url::parse(u).ok()) else {
+fn resolve_relative_urls(object: &mut rssa_core::model::Object, catalog: &Catalog) {
+    let kind = object.kind.clone();
+    // The base is the property playing the address role — `url` on an article,
+    // `homepage` on a person — and the targets are every OTHER URL-valued
+    // property the type declares. Both come from the declaration, so a
+    // URL-valued property added to any type is covered without anyone
+    // remembering this function exists.
+    let Some(address) = catalog.role(&kind, Column::Url) else {
+        return;
+    };
+    let Some(base) = object.text(address).and_then(|u| url::Url::parse(u).ok()) else {
         // No usable base. Nothing can be resolved against it, and guessing a
         // scheme and host is how a story ends up crediting the wrong site.
         return;
     };
 
-    for name in url_properties(&object.kind) {
-        let Some(raw) = object.text(name) else {
+    let targets: Vec<String> = catalog
+        .properties_of(&kind, PropertyKind::Url)
+        .into_iter()
+        .filter(|name| *name != address)
+        .map(str::to_string)
+        .collect();
+
+    for name in targets {
+        let Some(raw) = object.text(&name) else {
             continue;
         };
         match base.join(raw) {
-            Ok(absolute) => object.set_text(name, absolute.to_string()),
+            Ok(absolute) => object.set_text(&name, absolute.to_string()),
             Err(_) => {
-                object.properties.remove(name);
+                object.properties.remove(&name);
             }
         }
     }
-}
-
-/// Which properties of `kind` hold a URL.
-///
-/// Asked of the catalog rather than listed by hand, so a URL-valued property
-/// added later is covered without anyone remembering this function exists.
-/// `url` itself is excluded: it is the base, and it has already been through
-/// `canonical_url`.
-///
-/// Computed once. It is derived from the default catalog, which is a constant,
-/// and this runs per object per batch — rebuilding four types' worth of
-/// property definitions to discover two names is the kind of thing that does
-/// not show up in a test and does show up in a crawl.
-fn url_properties(kind: &str) -> &'static [String] {
-    use std::collections::HashMap;
-    use std::sync::{OnceLock, RwLock};
-    static BY_KIND: OnceLock<RwLock<HashMap<String, &'static [String]>>> = OnceLock::new();
-
-    let cache = BY_KIND.get_or_init(Default::default);
-    if let Some(found) = cache.read().ok().and_then(|c| c.get(kind).copied()) {
-        return found;
-    }
-
-    let names: Vec<String> = rssa_core::entity::default_catalog()
-        .types()
-        .iter()
-        .filter(|t| t.name == kind)
-        .flat_map(|t| t.properties.iter())
-        .filter(|p| p.kind == rssa_core::entity::PropertyKind::Url && p.name != "url")
-        .map(|p| p.name.clone())
-        .collect();
-    let leaked: &'static [String] = Box::leak(names.into_boxed_slice());
-
-    // Leaked, and bounded by the number of entity types in the catalog — a
-    // handful, fixed at compile time. An unknown kind caches an empty slice
-    // once rather than recomputing nothing on every object.
-    if let Ok(mut cache) = cache.write() {
-        cache.insert(kind.to_string(), leaked);
-    }
-    leaked
 }
 
 fn is_tracking_param(key: &str) -> bool {
@@ -373,63 +349,93 @@ impl Stage for Normalize {
         &META
     }
 
-    async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
+    async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         let before = batch.objects.len();
         let now = chrono::Utc::now();
+        let catalog = &ctx.catalog;
 
         batch.objects.retain_mut(|object| {
-            // Cleaning a property in place: read it, clean it, write it back
-            // or drop it. `clean` keeps that shape in one helper so a property
-            // cannot be cleaned into an empty string and left there.
-            clean(object, "title", |t| Some(clean_text(t)));
-            clean(object, "summary", |t| {
-                Some(truncate_chars(
-                    &clean_text(t),
-                    self.options.max_summary_chars,
-                ))
-            });
-            clean(object, "author", |t| Some(clean_text(t)));
-            // Content is cleaned like everything else, and that is a fix rather
-            // than a tidy-up. A feed's `<content:encoded>` is raw HTML, while
-            // the `extract` stage's output is plain text — so the same field
-            // was markup or prose depending on where it came from, and two
-            // stages downstream guessed wrong about which:
-            //
-            // - `extract`'s `needs_body` measured `chars().count()` to decide
-            //   whether a body was truncated. A WordPress teaser is ~120
-            //   characters of prose inside ~700 of share buttons and tracking
-            //   pixels, so it measured over the threshold and the article was
-            //   never fetched — the stage skipped exactly the feeds it exists
-            //   to repair.
-            // - `language` handed the same markup to `whatlang`, whose trigram
-            //   profile then saw `div`, `class`, `href`, `span`. With
-            //   `only = ["de"]` set, a German article could be detected as
-            //   English and dropped from the batch outright.
-            //
-            // The TUI's reader also rendered the tags verbatim. Fingerprints do
-            // not include content, so this changes no item's identity.
-            clean(object, "content", |t| Some(clean_text(t)));
+            let kind = object.kind.clone();
 
-            match self.canonical_url(object.text("url").unwrap_or_default()) {
-                Some(url) => object.set_text("url", url),
-                None if self.options.require_url => return false,
-                None => {}
+            // WHAT to clean comes from the type, not from a list of names.
+            //
+            // These four calls used to name `title`, `summary`, `author` and
+            // `content` literally, which made the stage silently article-only:
+            // a `person` declared at runtime had its `bio` left with the
+            // markup in it, and nothing said so. Every question here is one the
+            // declaration already answers.
+            //
+            // Prose is `PropertyKind::Text`. `String` is deliberately NOT
+            // cleaned wholesale — `guid` is the publisher's own identifier and
+            // altering it changes identity, and a language tag is not prose —
+            // so the one String property that IS a human sentence is reached by
+            // its role instead.
+            let summary = catalog.role(&kind, Column::Summary).map(str::to_string);
+            for name in catalog
+                .properties_of(&kind, PropertyKind::Text)
+                .iter()
+                .map(|n| n.to_string())
+                .collect::<Vec<_>>()
+            {
+                // The summary is a teaser and has a length budget; the body is
+                // the body. Both are prose and both get the same cleaning.
+                let truncate = Some(&name) == summary.as_ref();
+                let max = self.options.max_summary_chars;
+                clean(object, &name, |t| {
+                    let text = clean_text(t);
+                    Some(if truncate {
+                        truncate_chars(&text, max)
+                    } else {
+                        text
+                    })
+                });
+            }
+            if let Some(author) = catalog.role(&kind, Column::Author).map(str::to_string) {
+                clean(object, &author, |t| Some(clean_text(t)));
             }
 
-            resolve_relative_urls(object);
-
-            if self.options.require_title && object.title().is_empty() {
+            // The object's own address, whatever the type calls it: `url` on an
+            // article, `homepage` on a person. Both bind `Column::Url`.
+            let address = catalog.role(&kind, Column::Url).map(str::to_string);
+            if let Some(address) = &address {
+                match self.canonical_url(object.text(address).unwrap_or_default()) {
+                    Some(url) => object.set_text(address, url),
+                    None if self.options.require_url => return false,
+                    None => {}
+                }
+            } else if self.options.require_url {
+                // A type with no address cannot satisfy `require_url`, and
+                // saying so is better than passing everything through.
                 return false;
+            }
+
+            resolve_relative_urls(object, catalog);
+
+            if self.options.require_title {
+                let named = catalog
+                    .role(&kind, Column::Title)
+                    .and_then(|n| object.text(n))
+                    .is_some_and(|t| !t.trim().is_empty());
+                if !named {
+                    return false;
+                }
             }
 
             // A feed that dates an item in the future is guessing; treat the
             // moment we saw it as the truth instead, or ordering breaks.
-            if let Some(published) = object
-                .text("published_at")
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            {
-                if published.with_timezone(&chrono::Utc) > now + chrono::Duration::hours(24) {
-                    object.set_text("published_at", now.to_rfc3339());
+            //
+            // The property bound to `Column::PublishedAt` — not every
+            // `Datetime`. `modified_at` is legitimately later than publication
+            // and clamping it would erase the only signal a developing story
+            // gives.
+            if let Some(published) = catalog.role(&kind, Column::PublishedAt).map(str::to_string) {
+                if let Some(at) = object
+                    .text(&published)
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                {
+                    if at.with_timezone(&chrono::Utc) > now + chrono::Duration::hours(24) {
+                        object.set_text(&published, now.to_rfc3339());
+                    }
                 }
             }
 
@@ -493,6 +499,15 @@ mod relative_urls {
     use super::*;
     use rssa_core::model::Object;
 
+    /// The catalog these tests resolve against.
+    ///
+    /// The shipped default, because that is what declares `article` — the
+    /// point of the tests is the RESOLUTION, and a hand-built catalog would
+    /// only restate the declaration they are checking is honoured.
+    fn catalog() -> Catalog {
+        rssa_core::entity::default_catalog()
+    }
+
     fn article(url: &str, icon: &str) -> Object {
         let mut object = Object::empty("article");
         object.set_text("url", url);
@@ -506,14 +521,14 @@ mod relative_urls {
         // `<link rel="icon" href="/favicon.ico">`. Stored as written it names
         // no file anybody can fetch.
         let mut object = article("https://example.com/news/story", "/favicon.ico");
-        resolve_relative_urls(&mut object);
+        resolve_relative_urls(&mut object, &catalog());
         assert_eq!(object.text("icon"), Some("https://example.com/favicon.ico"));
     }
 
     #[test]
     fn a_path_relative_icon_resolves_against_the_articles_directory() {
         let mut object = article("https://example.com/news/story", "icons/site.png");
-        resolve_relative_urls(&mut object);
+        resolve_relative_urls(&mut object, &catalog());
         assert_eq!(
             object.text("icon"),
             Some("https://example.com/news/icons/site.png")
@@ -523,14 +538,14 @@ mod relative_urls {
     #[test]
     fn a_protocol_relative_url_takes_the_articles_scheme() {
         let mut object = article("https://example.com/news/story", "//cdn.example.net/i.png");
-        resolve_relative_urls(&mut object);
+        resolve_relative_urls(&mut object, &catalog());
         assert_eq!(object.text("icon"), Some("https://cdn.example.net/i.png"));
     }
 
     #[test]
     fn an_absolute_url_is_left_exactly_as_it_was() {
         let mut object = article("https://example.com/news/story", "https://cdn.other/i.png");
-        resolve_relative_urls(&mut object);
+        resolve_relative_urls(&mut object, &catalog());
         assert_eq!(object.text("icon"), Some("https://cdn.other/i.png"));
     }
 
@@ -541,7 +556,7 @@ mod relative_urls {
         // stopped at the first would look correct in any test that set one.
         let mut object = article("https://example.com/news/story", "/favicon.ico");
         object.set_text("image", "/img/lead.jpg");
-        resolve_relative_urls(&mut object);
+        resolve_relative_urls(&mut object, &catalog());
         assert_eq!(object.text("icon"), Some("https://example.com/favicon.ico"));
         assert_eq!(
             object.text("image"),
@@ -555,14 +570,14 @@ mod relative_urls {
         // crediting the wrong site.
         let mut object = Object::empty("article");
         object.set_text("icon", "/favicon.ico");
-        resolve_relative_urls(&mut object);
+        resolve_relative_urls(&mut object, &catalog());
         assert_eq!(object.text("icon"), Some("/favicon.ico"));
     }
 
     #[test]
     fn the_articles_own_url_is_never_rewritten_against_itself() {
         let mut object = article("https://example.com/news/story", "/favicon.ico");
-        resolve_relative_urls(&mut object);
+        resolve_relative_urls(&mut object, &catalog());
         assert_eq!(object.text("url"), Some("https://example.com/news/story"));
     }
 }
