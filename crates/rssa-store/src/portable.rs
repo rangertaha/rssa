@@ -884,6 +884,7 @@ fn property_record(p: &rssa_core::entity::PropertyDef) -> PropertyRecord {
         required: p.required,
         many: p.many,
         column: p.column.map(|c| c.as_str().to_string()),
+        merge: p.merge,
         shared: p.shared,
     }
 }
@@ -895,6 +896,7 @@ fn property_def(p: &PropertyRecord) -> std::result::Result<rssa_core::entity::Pr
         kind: p.kind,
         required: p.required,
         many: p.many,
+        merge: p.merge,
         column: match &p.column {
             Some(c) => Some(
                 rssa_core::entity::Column::parse(c)

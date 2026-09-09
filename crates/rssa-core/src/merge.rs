@@ -28,11 +28,13 @@
 //! apart. Same question, same answer, so one implementation, and neither caller
 //! can drift from the other.
 
-use crate::entity::PropertyValue;
+use crate::entity::{PropertyDef, PropertyKind, PropertyValue};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// What to do when both contributions have a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Policy {
     /// Keep what is there. For anything a later contribution cannot improve:
     /// `guid` is the publisher's own identifier and a second opinion on it is
@@ -55,19 +57,55 @@ pub enum Policy {
     Union,
 }
 
-/// The policy for a property of `article`.
-///
-/// A function today, a column on `property` tomorrow — the vocabulary is what
-/// matters, and this is the set the merge lane already reasoned its way to.
-pub fn policy_for(property: &str) -> Policy {
-    match property {
-        "content" | "summary" => Policy::Longer,
-        "published_at" => Policy::Earliest,
-        "modified_at" => Policy::Latest,
-        "categories" => Policy::Union,
-        // Everything else keeps what it has and fills what it lacks. A second
-        // contribution supplies what is missing; it does not overrule.
-        _ => Policy::Keep,
+impl Policy {
+    /// The policy for a property, from the TYPE that declares it.
+    ///
+    /// # Why this reads the declaration instead of the name
+    ///
+    /// It used to `match` on five hardcoded property names — `content`,
+    /// `summary`, `published_at`, `modified_at`, `categories` — which is the
+    /// article's vocabulary written down a second time, in code, where a type
+    /// declared at runtime cannot reach it. An agent could add a `person` with
+    /// a `biography`, and it would fall off the end of that match to `Keep`:
+    /// storable, queryable, and never merged, however truncated the first
+    /// contribution was. Every branch of that match was also re-deriving from a
+    /// name something the declaration already states.
+    ///
+    /// So it is derived, and the derivation is the same three questions the
+    /// branches were answering:
+    ///
+    /// - **Is it a list?** `many` — take both sides, without duplicates.
+    /// - **Is it prose?** [`PropertyKind::Text`] — a later contribution may be
+    ///   the body a feed truncated, so take the longer one when what is there
+    ///   looks cut off. `String` is a byline or a language tag, where longer is
+    ///   not better.
+    /// - **Is it a time?** [`PropertyKind::Datetime`] — the earliest, because a
+    ///   second downloader seeing a story later has not moved when it appeared.
+    ///
+    /// Everything else keeps what it has and fills what it lacks: a second
+    /// contribution supplies what is missing, it does not overrule.
+    ///
+    /// # The one thing a kind cannot say
+    ///
+    /// `published_at` and `modified_at` are both `Datetime` and want opposite
+    /// answers — when the story appeared cannot move, while the last time
+    /// anybody changed it only moves forward. No property of a datetime
+    /// distinguishes them, so [`PropertyDef::merge`] declares it, and the
+    /// declaration wins over the derivation. That field exists for exactly this
+    /// case and should stay rare: a policy that has to be written down is one
+    /// the type is not describing well enough.
+    pub fn for_property(def: &PropertyDef) -> Policy {
+        if let Some(declared) = def.merge {
+            return declared;
+        }
+        if def.many {
+            return Policy::Union;
+        }
+        match def.kind {
+            PropertyKind::Text => Policy::Longer,
+            PropertyKind::Datetime => Policy::Earliest,
+            _ => Policy::Keep,
+        }
     }
 }
 
@@ -123,13 +161,21 @@ pub fn looks_truncated(text: &str) -> bool {
     ])
 }
 
-/// Fold `from` into `into`, property by property.
+/// Fold `from` into `into`, property by property, according to `type_`.
 ///
 /// `into` is what is already known — the stored object, or the first
 /// contribution. Nothing is ever removed: a merge can only add or improve.
+///
+/// `type_` is the declaring type's properties, which is what decides each
+/// property's policy. Passing them rather than looking up a name is the whole
+/// point: an object of any type merges by what its type SAYS, so a `person`
+/// declared at runtime gets the same treatment `article` was given in code.
+/// A property the type does not declare cannot normally be here —
+/// `Catalog::object` refuses one — and is kept rather than guessed at.
 pub fn merge_properties(
     into: &mut BTreeMap<String, PropertyValue>,
     from: BTreeMap<String, PropertyValue>,
+    type_: &[PropertyDef],
 ) {
     for (name, candidate) in from {
         if is_empty(&candidate) {
@@ -147,7 +193,12 @@ pub fn merge_properties(
             continue;
         }
 
-        match policy_for(&name) {
+        let policy = type_
+            .iter()
+            .find(|d| d.name == name)
+            .map_or(Policy::Keep, Policy::for_property);
+
+        match policy {
             Policy::Keep => {}
             Policy::Longer => {
                 if let (PropertyValue::Text(old), PropertyValue::Text(new)) = (existing, &candidate)
@@ -172,7 +223,7 @@ pub fn merge_properties(
                     // replacing a good value with one is the wrong direction.
                     continue;
                 };
-                let take = match policy_for(&name) {
+                let take = match policy {
                     Policy::Earliest => new_at < old_at,
                     _ => new_at > old_at,
                 };

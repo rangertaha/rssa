@@ -56,6 +56,9 @@ struct PropertyRow {
     required: bool,
     many: bool,
     column: Option<String>,
+    /// The declared merge policy, when the type states one. Absent means it is
+    /// derived from `kind` and `many` — see `Policy::for_property`.
+    merge: Option<String>,
     position: i64,
     shared: bool,
 }
@@ -114,6 +117,14 @@ impl CatalogRepo<'_> {
                         required: p.required,
                         many: p.many,
                         column: p.column.as_deref().and_then(Column::parse),
+                        // Unparseable is `None`, i.e. derive it — the same
+                        // forgiving rule the fields above take, so a newer
+                        // rssa naming a policy this build does not know falls
+                        // back to the derivation instead of failing the load.
+                        merge: p
+                            .merge
+                            .as_deref()
+                            .and_then(|m| serde_json::from_value(serde_json::json!(m)).ok()),
                     })
                 })
                 .collect()
@@ -337,6 +348,7 @@ impl CatalogRepo<'_> {
                     "CREATE property SET
                        owner = type::record($tb, $oid), name = $name, kind = $kind,
                        required = $required, many = $many, column = $column,
+                       merge = $merge,
                        position = $position, shared = $shared",
                 )
                 .bind(("tb", owner_table.to_string()))
@@ -346,6 +358,13 @@ impl CatalogRepo<'_> {
                 .bind(("required", p.required))
                 .bind(("many", p.many))
                 .bind(("column", p.column.map(|c| c.as_str().to_string())))
+                .bind((
+                    "merge",
+                    p.merge.and_then(|m| match serde_json::to_value(m) {
+                        Ok(serde_json::Value::String(s)) => Some(s),
+                        _ => None,
+                    }),
+                ))
                 .bind(("position", position as i64))
                 .bind(("shared", p.shared))
                 .await

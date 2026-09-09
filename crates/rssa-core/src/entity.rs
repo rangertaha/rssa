@@ -199,6 +199,19 @@ pub struct PropertyDef {
     /// Which indexed column this lands in, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<Column>,
+    /// How two contributions to this property combine, when the derivation
+    /// cannot know.
+    ///
+    /// `None` — the usual case — means [`crate::merge::Policy::for_property`]
+    /// works it out from `kind` and `many`. Set it only where two properties of
+    /// the same kind want opposite answers: `published_at` and `modified_at`
+    /// are both `Datetime`, and when the story appeared cannot move while the
+    /// last time anybody changed it only moves forward.
+    ///
+    /// A policy that has to be written down is one the type is not describing
+    /// well enough, so this should stay rare.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<crate::merge::Policy>,
     /// This name refers to a [`SharedPropertyDef`].
     ///
     /// When set, `kind` and `column` are **taken from** the shared definition
@@ -956,6 +969,7 @@ pub fn default_catalog() -> Catalog {
             required: false,
             many: false,
             column,
+            merge: None,
             shared: false,
         }
     }
@@ -1008,7 +1022,14 @@ pub fn default_catalog() -> Catalog {
                 // `twitter:title` and well ahead of `article:published_time`.
                 // A developing story that is rewritten through the day says so
                 // here and nowhere else.
-                prop("modified_at", K::Datetime, None),
+                PropertyDef {
+                    // The ONE declaration a kind cannot derive. `published_at`
+                    // is also a `Datetime` and wants the opposite answer: when
+                    // the story appeared cannot move, while the last time
+                    // anybody changed it only moves forward.
+                    merge: Some(crate::merge::Policy::Latest),
+                    ..prop("modified_at", K::Datetime, None)
+                },
                 // The article's lead image. The single most reliably emitted
                 // thing on the web after the title — `og:image` on 67% of that
                 // same sample — because it is what a shared link renders as.
@@ -1186,6 +1207,7 @@ mod identity_keys {
                     required: false,
                     many: false,
                     column: None,
+                    merge: None,
                 })
                 .collect(),
         }

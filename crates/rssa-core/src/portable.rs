@@ -257,6 +257,10 @@ pub struct PropertyRecord {
     /// Which indexed column this binds to, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub column: Option<String>,
+    /// A declared merge policy. Absent means it is derived from `kind` and
+    /// `many`, which is the usual case — see `merge::Policy::for_property`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge: Option<crate::merge::Policy>,
     /// This use refers to a shared property declaration rather than making
     /// its own. `kind` and `column` then come from that declaration.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
