@@ -8,7 +8,7 @@
 //! rssa does not open twenty connections to one publisher just because that
 //! publisher happens to own twenty of the tracked feeds.
 
-use rssa_core::bus::{Channels, DownloadError, DownloadResult, Event, FetchJob};
+use rssa_core::bus::{Channels, DownloadError, Event, FetchJob};
 use rssa_core::config::SchedulerConfig;
 use rssa_core::plugin::{FetchCtx, HttpClientRef, PluginConfig, Target};
 use rssa_core::registry::Registry;
@@ -87,11 +87,20 @@ impl Pool {
 }
 
 /// Run the downloader lane until its input closes or it is cancelled.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     pool: Arc<Pool>,
     mut jobs: mpsc::Receiver<FetchJob>,
     channels: Channels,
     cancel: CancellationToken,
+    store: rssa_store::Store,
+    // Whether discovery may track what it finds — see
+    // `runs::discovery_downloader_enabled`.
+    discovery_enabled: bool,
+    // Whether push is usable. When it is not, a declared hub is not written
+    // down at all: a `subscription` row nothing will ever act on is a record
+    // that reads as "we are subscribed to this" and means nothing.
+    websub_enabled: bool,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
 
@@ -133,8 +142,18 @@ pub async fn run(
                 let pool = pool.clone();
                 let channels = channels.clone();
                 let cancel = cancel.clone();
+                let store = store.clone();
                 tasks.spawn(async move {
-                    run_job(pool, job, channels, cancel).await;
+                    run_job(
+                        pool,
+                        job,
+                        channels,
+                        cancel,
+                        store,
+                        discovery_enabled,
+                        websub_enabled,
+                    )
+                    .await;
                 });
             }
         }
@@ -145,7 +164,16 @@ pub async fn run(
 }
 
 /// Run every downloader a source names, concurrently, reporting each separately.
-async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: CancellationToken) {
+#[allow(clippy::too_many_arguments)]
+async fn run_job(
+    pool: Arc<Pool>,
+    job: FetchJob,
+    channels: Channels,
+    cancel: CancellationToken,
+    store: rssa_store::Store,
+    discovery_enabled: bool,
+    websub_enabled: bool,
+) {
     let source = job.uri.clone();
 
     let names: Vec<String> = if source.downloaders.is_empty() {
@@ -218,6 +246,9 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
         names_by_task.insert(handle.id(), name);
     }
 
+    let mut assembly =
+        super::runs::Assembly::new(source.id.clone(), source.domain.clone(), expected);
+
     while let Some(joined) = set.join_next_with_id().await {
         let (id, outcome) = match joined {
             Ok((id, outcome)) => (id, outcome.map_err(|e| DownloadError::from(&e))),
@@ -250,18 +281,31 @@ async fn run_job(pool: Arc<Pool>, job: FetchJob, channels: Channels, cancel: Can
             .remove(&id)
             .unwrap_or_else(|| "unknown".to_string());
 
-        let _ = channels
-            .results
-            .send(DownloadResult {
-                run_id: job.run_id,
-                uri: source.id.clone(),
-                domain: source.domain.clone(),
-                downloader: name,
-                expected,
+        // Absorbed here rather than sent to a merge lane.
+        //
+        // This loop drains every downloader of ONE job, so it already knows
+        // when the run is complete. Sending each outcome to another task meant
+        // that task keeping a map of runs in flight and counting reports
+        // against an expected total, purely to rediscover what this loop never
+        // stopped knowing.
+        assembly
+            .absorb(
+                name,
                 outcome,
-            })
+                &store,
+                &channels.commands,
+                &channels.events,
+                discovery_enabled,
+                websub_enabled,
+            )
             .await;
     }
+
+    // Every downloader has reported. Deciding the run and emitting its batch is
+    // the only part that was ever about the run rather than about one fetch.
+    assembly
+        .finish(job.run_id, &store, &channels.events, &channels.merged)
+        .await;
 }
 
 /// Build one downloader and run it, under the configured timeout.

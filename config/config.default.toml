@@ -198,7 +198,6 @@ per_host_requests = 2
 # dropped; raise batches if exporters are the bottleneck.
 [engine]
 fetch_jobs = 1024
-download_results = 512
 batches = 256
 events = 1024
 scheduler_cmds = 64

@@ -47,7 +47,6 @@ use uuid::Uuid;
 /// Default channel capacities. Overridable through `[engine]` in the config.
 pub mod capacity {
     pub const FETCH_JOBS: usize = 1024;
-    pub const DOWNLOAD_RESULTS: usize = 512;
     pub const BATCHES: usize = 256;
     pub const EVENTS: usize = 1024;
     pub const SCHEDULER_CMDS: usize = 64;
@@ -445,7 +444,6 @@ impl Default for EventBus {
 #[derive(Clone)]
 pub struct Channels {
     pub jobs: mpsc::Sender<FetchJob>,
-    pub results: mpsc::Sender<DownloadResult>,
     pub merged: mpsc::Sender<Batch>,
     pub exported: mpsc::Sender<Batch>,
     pub commands: mpsc::Sender<SchedulerCmd>,
@@ -455,7 +453,6 @@ pub struct Channels {
 /// The receiving halves, each consumed by exactly one lane task.
 pub struct ChannelReceivers {
     pub jobs: mpsc::Receiver<FetchJob>,
-    pub results: mpsc::Receiver<DownloadResult>,
     pub merged: mpsc::Receiver<Batch>,
     pub exported: mpsc::Receiver<Batch>,
     pub commands: mpsc::Receiver<SchedulerCmd>,
@@ -464,7 +461,6 @@ pub struct ChannelReceivers {
 /// Build every channel the engine needs, with the given capacities.
 pub fn channels(caps: Capacities) -> (Channels, ChannelReceivers) {
     let (jobs_tx, jobs_rx) = mpsc::channel(caps.fetch_jobs);
-    let (results_tx, results_rx) = mpsc::channel(caps.download_results);
     let (merged_tx, merged_rx) = mpsc::channel(caps.batches);
     let (exported_tx, exported_rx) = mpsc::channel(caps.batches);
     let (cmd_tx, cmd_rx) = mpsc::channel(caps.scheduler_cmds);
@@ -472,7 +468,6 @@ pub fn channels(caps: Capacities) -> (Channels, ChannelReceivers) {
     (
         Channels {
             jobs: jobs_tx,
-            results: results_tx,
             merged: merged_tx,
             exported: exported_tx,
             commands: cmd_tx,
@@ -480,7 +475,6 @@ pub fn channels(caps: Capacities) -> (Channels, ChannelReceivers) {
         },
         ChannelReceivers {
             jobs: jobs_rx,
-            results: results_rx,
             merged: merged_rx,
             exported: exported_rx,
             commands: cmd_rx,
@@ -498,7 +492,6 @@ pub fn channels(caps: Capacities) -> (Channels, ChannelReceivers) {
 #[serde(default, deny_unknown_fields)]
 pub struct Capacities {
     pub fetch_jobs: usize,
-    pub download_results: usize,
     pub batches: usize,
     pub events: usize,
     pub scheduler_cmds: usize,
@@ -506,10 +499,9 @@ pub struct Capacities {
 
 impl Capacities {
     /// Every capacity, paired with its config key, for validation and messages.
-    pub fn entries(&self) -> [(&'static str, usize); 5] {
+    pub fn entries(&self) -> [(&'static str, usize); 4] {
         [
             ("fetch_jobs", self.fetch_jobs),
-            ("download_results", self.download_results),
             ("batches", self.batches),
             ("events", self.events),
             ("scheduler_cmds", self.scheduler_cmds),
@@ -521,7 +513,6 @@ impl Default for Capacities {
     fn default() -> Self {
         Self {
             fetch_jobs: capacity::FETCH_JOBS,
-            download_results: capacity::DOWNLOAD_RESULTS,
             batches: capacity::BATCHES,
             events: capacity::EVENTS,
             scheduler_cmds: capacity::SCHEDULER_CMDS,

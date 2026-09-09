@@ -13,14 +13,18 @@ Defined in [`rssa-core/src/bus.rs`](../crates/rssa-core/src/bus.rs).
 | Message | Hop | Carries |
 |---|---|---|
 | `FetchJob` | scheduler → downloaders | The URI, which schedule fired, why |
-| `DownloadResult` | downloaders → merge | One downloader's outcome, and **how many** to expect for this run |
-| `Batch` | merge → pipeline → exporters | The objects, plus counters accumulated along the way |
+| `Batch` | downloaders → pipeline → exporters | The objects, plus counters accumulated along the way |
 | `SchedulerCmd` | API → scheduler | Upsert, remove, fetch-now, reload |
 | `Event` | anywhere → everywhere | What just happened, for the bookkeeper and the TUI |
 
-`DownloadResult` carries the `expected` count and the URI's domain rather
-than having the merge task look either up. A lookup would mean a snapshot, and a
-snapshot taken at startup is wrong for every URI created afterwards.
+**There is no `DownloadResult` hop any more.** A URI naming several downloaders
+used to send one result per downloader to a `merge` task, which kept a map of
+runs in flight and counted reports against an expected total before emitting a
+batch. All of that was bookkeeping for a hop that did not need to exist:
+`run_job` spawns every downloader of one job and drains them itself, so it has
+always known when a run is complete. Assembling the run happens there now — see
+[`engine/runs.rs`](../crates/rssa-server/src/engine/runs.rs) — and one lane, one
+channel and one `HashMap` went with it.
 
 ## Backpressure, chosen per hop
 
@@ -34,8 +38,8 @@ run is dropped, a `JobDropped` event is emitted, and the TUI's queue meter turns
 red. Losing one run visibly is better than skewing every schedule invisibly.
 
 **Every hop after it awaits.** Real backpressure: a slow exporter throttles the
-pipeline, which throttles the merge, which throttles fetching. The alternative
-is an unbounded queue, which is a memory leak with extra steps.
+pipeline, which throttles fetching. The alternative is an unbounded queue,
+which is a memory leak with extra steps.
 
 **Events are lossy.** The bus is a `broadcast`. A subscriber that cannot keep up
 is told it lagged and continues from the present. A TUI that misses a frame is a
@@ -46,7 +50,6 @@ non-event; a TUI that stalls the engine is not.
 ```toml
 [engine]
 fetch_jobs       = 1024   # scheduler → downloaders
-download_results = 512    # downloaders → merge
 batches          = 256    # merge → pipeline → exporters
 events           = 1024   # the broadcast bus
 scheduler_cmds   = 64     # API → scheduler

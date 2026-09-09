@@ -11,7 +11,7 @@
 //! quietly does not.
 
 use rssa_core::model::{Media, MediaKind, RawItem};
-use rssa_server::engine::merge::{lead_image, modified_at};
+use rssa_server::engine::runs::{lead_image, modified_at};
 
 fn at(rfc3339: &str) -> chrono::DateTime<chrono::Utc> {
     chrono::DateTime::parse_from_rfc3339(rfc3339)
@@ -122,7 +122,7 @@ fn the_object_a_feed_item_becomes_carries_both() {
         extra: Default::default(),
     };
 
-    let object = rssa_server::engine::merge::object_for_test(raw);
+    let object = rssa_server::engine::runs::object_for_test(raw);
     assert_eq!(
         object.text("image"),
         Some("https://cdn.example.com/lead.jpg")
@@ -160,7 +160,7 @@ fn a_downloader_item_goes_through_the_same_door_a_rule_does() {
         extra: Default::default(),
     };
 
-    let object = rssa_server::engine::merge::object_for_test(raw);
+    let object = rssa_server::engine::runs::object_for_test(raw);
 
     assert_eq!(object.kind, "article");
     assert_eq!(object.text("title"), Some("A story"));
@@ -202,7 +202,7 @@ fn a_relative_image_is_resolved_against_the_item_it_came_from() {
         ..Default::default()
     };
 
-    let object = rssa_server::engine::merge::object_for_test(raw);
+    let object = rssa_server::engine::runs::object_for_test(raw);
     assert_eq!(
         object.text("image"),
         Some("https://example.com/img/lead.jpg"),

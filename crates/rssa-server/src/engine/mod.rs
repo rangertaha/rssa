@@ -1,7 +1,7 @@
 //! The engine: five lanes of work, and three tasks that watch, wired together with tokio channels.
 //!
 //! ```text
-//! Scheduler --jobs--> Downloaders --results--> Merge --merged--> Pipeline --exported--> Exporters
+//! Scheduler --jobs--> Downloaders --merged--> Pipeline --exported--> Exporters
 //! ```
 //!
 //! Each lane is an independent task. They share nothing but the channels and a
@@ -12,9 +12,9 @@ pub mod bookkeeper;
 pub mod download;
 pub mod export;
 pub mod lane;
-pub mod merge;
 pub mod pipeline;
 pub mod retention;
+pub mod runs;
 pub mod scheduler;
 pub mod websub;
 
@@ -166,15 +166,8 @@ impl Engine {
             receivers.jobs,
             channels.clone(),
             cancel.clone(),
-        ));
-
-        tasks.spawn(merge::run(
-            receivers.results,
-            channels.merged.clone(),
-            channels.commands.clone(),
-            channels.events.clone(),
             store.clone(),
-            merge::discovery_downloader_enabled(&config),
+            runs::discovery_downloader_enabled(&config),
             config.websub.is_usable(),
         ));
 

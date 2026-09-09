@@ -1,0 +1,2782 @@
+<title>rssa Architecture</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+
+<style>
+:root{
+  --paper:#f2f5f4; --surface:#ffffff; --sunk:#e9efed;
+  --ink:#111819; --muted:#57676a; --line:#c7d3d1; --faint:#e2eae7;
+  --acc:#0c6b5c; --acc-bg:#e0efeb;
+  --cat:#8a6011; --cat-bg:#f4ecd9;
+  --gra:#0c6b5c; --gra-bg:#e0efeb;
+  --inf:#3a5d7e; --inf-bg:#e4ecf4;
+  --bad:#a13527; --bad-bg:#f7e8e5;
+  --warn:#8a6011; --warn-bg:#f4ecd9;
+  --disp:"Archivo",system-ui,sans-serif;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,"SF Mono",Menlo,monospace;
+}
+@media (prefers-color-scheme:dark){
+  :root:not([data-theme="light"]){
+    --paper:#0d1214; --surface:#151d1f; --sunk:#101718;
+    --ink:#dee6e4; --muted:#8ea19f; --line:#283436; --faint:#171f21;
+    --acc:#4dbfa7; --acc-bg:#0e2724;
+    --cat:#d4a656; --cat-bg:#2a2113;
+    --gra:#4dbfa7; --gra-bg:#0e2724;
+    --inf:#7ea5cc; --inf-bg:#141f2b;
+    --bad:#e08a7c; --bad-bg:#2b1613;
+    --warn:#d4a656; --warn-bg:#2a2113;
+  }
+}
+:root[data-theme="dark"]{
+  --paper:#0d1214; --surface:#151d1f; --sunk:#101718;
+  --ink:#dee6e4; --muted:#8ea19f; --line:#283436; --faint:#171f21;
+  --acc:#4dbfa7; --acc-bg:#0e2724;
+  --cat:#d4a656; --cat-bg:#2a2113;
+  --gra:#4dbfa7; --gra-bg:#0e2724;
+  --inf:#7ea5cc; --inf-bg:#141f2b;
+  --bad:#e08a7c; --bad-bg:#2b1613;
+  --warn:#d4a656; --warn-bg:#2a2113;
+}
+*{box-sizing:border-box}
+body{background:var(--paper);color:var(--ink);font-family:var(--sans);
+  font-size:15px;line-height:1.6;-webkit-font-smoothing:antialiased}
+.wrap{max-width:1280px;margin:0 auto;padding:0 28px 100px;
+  display:grid;grid-template-columns:1fr;gap:0}
+@media(min-width:1100px){.wrap{grid-template-columns:224px minmax(0,1fr);gap:52px}}
+
+/* masthead */
+.mast{grid-column:1/-1;border-bottom:2px solid var(--ink);padding:52px 0 20px;margin-bottom:40px}
+.eyebrow{font-size:11px;font-weight:600;letter-spacing:.16em;text-transform:uppercase;
+  color:var(--acc);margin:0 0 12px}
+h1{font-family:var(--disp);font-weight:700;font-size:clamp(2.2rem,5.5vw,3.4rem);
+  line-height:1.03;letter-spacing:-.022em;margin:0 0 .3em;text-wrap:balance}
+.stand{font-size:1.1rem;line-height:1.5;color:var(--muted);max-width:56ch;margin:0 0 24px}
+.facts{display:flex;flex-wrap:wrap;gap:0;border-top:1px solid var(--line);padding-top:14px;font-size:12px}
+.facts div{padding-right:24px;margin-right:24px;border-right:1px solid var(--line)}
+.facts div:last-child{border:0;margin:0;padding:0}
+.facts b{display:block;font-family:var(--mono);font-weight:500;font-size:17px;
+  font-variant-numeric:tabular-nums}
+.facts span{color:var(--muted)}
+
+/* toc */
+nav.toc{display:none}
+@media(min-width:1100px){
+  nav.toc{display:block;position:sticky;top:24px;align-self:start;font-size:12.5px;
+    line-height:1.45;max-height:calc(100vh - 48px);overflow-y:auto}
+  nav.toc p{font-size:10px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;
+    color:var(--muted);margin:18px 0 8px}
+  nav.toc p:first-child{margin-top:0}
+  nav.toc a{display:block;color:var(--muted);text-decoration:none;padding:3px 0 3px 11px;
+    border-left:2px solid var(--line)}
+  nav.toc a:hover{color:var(--ink);border-left-color:var(--acc)}
+  nav.toc a.sub{padding-left:22px;font-family:var(--mono);font-size:11.5px}
+}
+main{min-width:0}
+section{margin-bottom:56px;scroll-margin-top:20px}
+h2{font-family:var(--disp);font-weight:700;font-size:1.6rem;line-height:1.15;
+  letter-spacing:-.015em;margin:0 0 .45em;padding-bottom:.3em;border-bottom:1px solid var(--ink)}
+h2 .num{font-family:var(--mono);font-size:.72em;font-weight:500;color:var(--acc);margin-right:.6em}
+h3{font-family:var(--disp);font-weight:600;font-size:1.14rem;margin:2.3em 0 .5em;
+  scroll-margin-top:20px}
+h4{font-family:var(--sans);font-weight:600;font-size:.95rem;margin:1.7em 0 .4em;color:var(--muted)}
+p{margin:0 0 .95em;max-width:74ch}
+.lede{font-size:1.03rem;color:var(--muted);max-width:66ch}
+ul,ol{margin:0 0 1em;padding-left:1.2em;max-width:74ch}
+li{margin-bottom:.35em}
+a{color:var(--acc)}
+code{font-family:var(--mono);font-size:.86em;background:var(--faint);
+  padding:.1em .34em;border-radius:3px}
+strong{font-weight:600}
+
+/* diagrams */
+figure.d{margin:1.6em 0;overflow-x:auto}
+figure.d svg{display:block;width:100%;height:auto;color:var(--ink);
+  font-family:var(--sans);font-size:12px}
+figcaption{font-size:12.5px;color:var(--muted);margin-top:10px;max-width:74ch;
+  padding-left:11px;border-left:2px solid var(--line)}
+.bx{font-size:12.5px;font-weight:500}
+.lb{font-size:10.5px;fill:var(--muted);font-family:var(--mono)}
+.el{font-size:10.5px;font-family:var(--mono)}
+
+/* tables */
+.sc{overflow-x:auto;margin:0 0 1.3em}
+table{border-collapse:collapse;width:100%;min-width:560px;font-size:13.5px}
+th{font-size:10.5px;font-weight:600;letter-spacing:.09em;text-transform:uppercase;
+  color:var(--muted);text-align:left;padding:0 12px 7px 0;
+  border-bottom:1px solid var(--ink);white-space:nowrap}
+td{padding:8px 12px 8px 0;border-bottom:1px solid var(--line);vertical-align:top}
+td:first-child,th:first-child{padding-left:0}
+td.k{font-family:var(--mono);font-size:12.5px;white-space:nowrap}
+td.k code,td code.p{background:none;padding:0}
+tbody tr:last-child td{border-bottom:0}
+.num-c{font-variant-numeric:tabular-nums}
+
+/* markers + chips */
+.m{font-family:var(--mono);font-size:11px;white-space:nowrap}
+.m-b{color:var(--acc)} .m-p{color:var(--warn)} .m-d{color:var(--muted)}
+.chip{display:inline-block;font-family:var(--mono);font-size:10.5px;font-weight:500;
+  padding:1px 6px;border-radius:2px;white-space:nowrap;vertical-align:middle}
+.c-cat{background:var(--cat-bg);color:var(--cat)}
+.c-gra{background:var(--gra-bg);color:var(--gra)}
+.c-inf{background:var(--inf-bg);color:var(--inf)}
+.legend{display:flex;flex-wrap:wrap;gap:18px;background:var(--surface);
+  border:1px solid var(--line);padding:12px 16px;margin:0 0 1.4em;font-size:12.5px}
+.legend b{font-weight:600}
+
+/* table cards */
+.tbl{background:var(--surface);border:1px solid var(--line);padding:18px 20px;margin:0 0 18px;
+  scroll-margin-top:20px}
+.tbl>h3{margin:0 0 .2em;font-family:var(--mono);font-size:1.02rem;font-weight:600}
+.tbl .purpose{font-size:13.5px;color:var(--muted);margin:0 0 1em;max-width:74ch}
+.tbl h4{margin:1.3em 0 .4em;font-size:10.5px;letter-spacing:.09em;text-transform:uppercase}
+.tbl table{min-width:500px}
+.wr{font-family:var(--mono);font-size:12px;color:var(--muted)}
+
+/* findings */
+.f{background:var(--surface);border:1px solid var(--line);border-left:3px solid var(--line);
+  padding:16px 18px;margin:0 0 12px}
+.f.sev-hi{border-left-color:var(--bad)}
+.f.sev-md{border-left-color:var(--warn)}
+.f.sev-lo{border-left-color:var(--muted)}
+.f-h{display:flex;align-items:baseline;gap:11px;flex-wrap:wrap;margin-bottom:7px}
+.f h3{margin:0;font-size:1rem;font-family:var(--sans);font-weight:600}
+.tag{font-size:9.5px;font-weight:600;letter-spacing:.1em;text-transform:uppercase;
+  padding:2px 7px;border-radius:2px;white-space:nowrap}
+.t-hi{background:var(--bad-bg);color:var(--bad)}
+.t-md{background:var(--warn-bg);color:var(--warn)}
+.t-lo{background:var(--faint);color:var(--muted)}
+.f p{font-size:13.5px;margin-bottom:.5em}
+.f p:last-child{margin-bottom:0}
+.at{font-family:var(--mono);font-size:12px;color:var(--muted);display:block;margin-top:7px}
+
+/* note */
+.note{background:var(--sunk);border:1px solid var(--line);padding:14px 18px;margin:0 0 1.3em;
+  font-size:13.5px;max-width:78ch}
+.note p:last-child{margin-bottom:0}
+.note b{color:var(--acc)}
+footer{grid-column:1/-1;border-top:2px solid var(--ink);margin-top:20px;padding-top:16px;
+  font-size:12.5px;color:var(--muted)}
+</style>
+
+<div class="wrap">
+<header class="mast">
+  <p class="eyebrow">Architecture reference &middot; generated from commit f1ab578</p>
+  <h1>A crawler that builds a typed entity graph</h1>
+  <p class="stand">Every section opens with a diagram. What runs in which lane, what each
+  table holds column by column, what every interface exposes &mdash; and the twenty-two
+  things that drawing it exposed.</p>
+  <div class="facts">
+    <div><b>8</b><span>crates</span></div>
+    <div><b>16</b><span>tables</span></div>
+    <div><b>9</b><span>engine tasks</span></div>
+    <div><b>4</b><span>plugin kinds</span></div>
+    <div><b>22</b><span>findings</span></div>
+  </div>
+</header>
+
+<nav class="toc">
+  <p>Contents</p>
+  <a href="#ctx">1 &nbsp;Context</a>
+  <a href="#arch">2 &nbsp;Architecture</a>
+  <a href="#comp">3 &nbsp;Components</a>
+  <a href="#c-sched" class="sub">scheduler</a>
+  <a href="#c-dl" class="sub">download</a>
+  <a href="#c-http" class="sub">http stack</a>
+  <a href="#c-merge" class="sub">merge</a>
+  <a href="#c-pipe" class="sub">pipeline</a>
+  <a href="#c-fields" class="sub">fields</a>
+  <a href="#c-export" class="sub">export + gate</a>
+  <a href="#c-book" class="sub">bookkeeper</a>
+  <a href="#c-websub" class="sub">websub</a>
+  <a href="#c-store" class="sub">store</a>
+  <a href="#c-api" class="sub">api</a>
+  <a href="#c-jobs" class="sub">jobs</a>
+  <a href="#data">4 &nbsp;Data model</a>
+  <a href="#t-objtype" class="sub">objtype</a>
+  <a href="#t-prop" class="sub">prop</a>
+  <a href="#t-sprop" class="sub">sprop</a>
+  <a href="#t-reltype" class="sub">reltype</a>
+  <a href="#t-object" class="sub">object</a>
+  <a href="#t-link" class="sub">link</a>
+  <a href="#t-tagged" class="sub">tagged</a>
+  <a href="#t-located" class="sub">located_in</a>
+  <a href="#t-domain" class="sub">domain</a>
+  <a href="#t-uri" class="sub">uri</a>
+  <a href="#t-rule" class="sub">rule</a>
+  <a href="#t-run" class="sub">run</a>
+  <a href="#t-obs" class="sub">observation</a>
+  <a href="#t-sub" class="sub">subscription</a>
+  <a href="#t-topic" class="sub">topic</a>
+  <a href="#t-jrun" class="sub">jrun</a>
+  <a href="#flows">5 &nbsp;Data flows</a>
+  <a href="#iface">6 &nbsp;Interfaces</a>
+  <a href="#i-cli" class="sub">cli</a>
+  <a href="#i-api" class="sub">http api</a>
+  <a href="#i-mcp" class="sub">mcp</a>
+  <a href="#i-sdk" class="sub">sdk</a>
+  <a href="#cross">7 &nbsp;Cross-cutting</a>
+  <a href="#find">8 &nbsp;Findings</a>
+  <a href="#ext">9 &nbsp;Extending it</a>
+</nav>
+
+<main>
+
+<section id="ctx">
+<h2><span class="num">1</span>Context</h2>
+<p class="lede">rssa is one process. It crawls news sites on a schedule, applies
+extraction rules you can edit, and stores what it finds as typed objects and typed
+edges in an embedded database it alone writes to.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 330" role="img" aria-label="rssa sits between four local clients and three kinds of external system">
+<defs><marker id="ar-ctx" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<text x="20" y="22" class="lb">CLIENTS</text>
+<g>
+<rect x="20" y="34" width="132" height="34" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="86" y="55" text-anchor="middle" class="bx">rssa &lt;cmd&gt;  CLI</text>
+<rect x="20" y="76" width="132" height="34" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="86" y="97" text-anchor="middle" class="bx">rssa  TUI</text>
+<rect x="20" y="118" width="132" height="34" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="86" y="139" text-anchor="middle" class="bx">rssa mcp  agent</text>
+<rect x="20" y="160" width="132" height="34" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="86" y="181" text-anchor="middle" class="bx">rssa-desktop</text>
+</g>
+<text x="20" y="212" class="lb">all four speak one</text>
+<text x="20" y="226" class="lb">client: rssa-client</text>
+
+<path d="M152 51 H236" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-ctx)"/>
+<path d="M152 93 H236" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-ctx)"/>
+<path d="M152 135 H236" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-ctx)"/>
+<rect x="158" y="60" width="74" height="14" fill="var(--paper)"/>
+<text x="195" y="71" text-anchor="middle" class="el" fill="var(--acc)">HTTP + SSE</text>
+
+<path d="M152 177 C 190 177, 200 260, 244 260" stroke="var(--muted)" stroke-width="1.4"
+ stroke-dasharray="4 4" marker-end="url(#ar-ctx)"/>
+<text x="196" y="252" text-anchor="middle" class="el" fill="var(--muted)">in-process</text>
+
+<rect x="240" y="30" width="330" height="250" rx="6" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="252" y="50" class="bx" font-weight="600">rssa server &mdash; one process, one writer</text>
+<text x="252" y="66" class="lb">127.0.0.1:8787</text>
+
+<rect x="256" y="78" width="298" height="72" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="405" y="102" text-anchor="middle" class="bx">engine &mdash; 9 tasks, 5 lanes</text>
+<text x="405" y="120" text-anchor="middle" class="lb">scheduler / download / merge</text>
+<text x="405" y="136" text-anchor="middle" class="lb">pipeline / export</text>
+
+<rect x="256" y="164" width="298" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="405" y="184" text-anchor="middle" class="bx">axum API + SSE</text>
+<text x="405" y="200" text-anchor="middle" class="lb">rssa-server/src/api</text>
+
+<rect x="256" y="222" width="298" height="46" rx="4" fill="var(--inf-bg)" stroke="var(--inf)"/>
+<text x="405" y="242" text-anchor="middle" class="bx">embedded SurrealDB</text>
+<text x="405" y="258" text-anchor="middle" class="lb">surrealkv://db &mdash; 16 tables</text>
+
+<text x="700" y="22" class="lb">THE OUTSIDE WORLD</text>
+<rect x="660" y="34" width="200" height="44" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="760" y="53" text-anchor="middle" class="bx">news sites</text>
+<text x="760" y="69" text-anchor="middle" class="lb">16,486 seeded, 1,661 feeds</text>
+
+<rect x="660" y="104" width="200" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="760" y="129" text-anchor="middle" class="bx">WebSub hubs</text>
+
+<rect x="660" y="170" width="200" height="44" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="760" y="189" text-anchor="middle" class="bx">export sinks</text>
+<text x="760" y="205" text-anchor="middle" class="lb">jsonl / nats / webhook</text>
+
+<path d="M570 100 H654" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-ctx)"/>
+<rect x="576" y="76" width="72" height="14" fill="var(--paper)"/>
+<text x="612" y="87" text-anchor="middle" class="el" fill="var(--acc)">policed GET</text>
+
+<path d="M654 124 H576" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="5 4"
+ marker-end="url(#ar-ctx)"/>
+<rect x="574" y="132" width="80" height="14" fill="var(--paper)"/>
+<text x="614" y="143" text-anchor="middle" class="el" fill="var(--muted)">POST /websub/{id}</text>
+
+<path d="M570 192 H654" stroke="var(--muted)" stroke-width="1.4" marker-end="url(#ar-ctx)"/>
+<rect x="580" y="170" width="64" height="14" fill="var(--paper)"/>
+<text x="612" y="181" text-anchor="middle" class="el" fill="var(--muted)">Batch</text>
+</svg>
+<figcaption>Everything with a keyboard talks to the daemon over HTTP; nothing else
+opens the database. The embedded KV store admits one writer, so a CLI that opened it
+directly would either block on the daemon&rsquo;s lock or corrupt it
+(<code>docs/architecture.md:12</code>). The desktop app is the one exception: it starts
+the engine <em>in-process</em> on a kernel-chosen loopback port rather than spawning the
+binary (<code>rssa-desktop/src/main.rs:262</code>), then talks to it through the same
+client as everything else.</figcaption>
+</figure>
+
+<div class="legend">
+<span><b>Markers used on this page.</b></span>
+<span class="m m-b">&#9679; built</span>
+<span class="m m-p">&#9681; partly built</span>
+<span class="m m-d">&#9675; designed only</span>
+</div>
+<div class="note"><p><b>These markers are introduced by this page.</b> The project has no
+existing built-vs-designed convention &mdash; the only such glyph in <code>docs/</code> is
+decorative chrome inside <code>tui.svg</code>. Note that <code>docs/pipeline.md</code>
+already uses <code>&middot;</code> in two unrelated table senses, so this set deliberately
+avoids the middle dot.</p></div>
+</section>
+
+<section id="arch">
+<h2><span class="num">2</span>Architecture, top down</h2>
+<p class="lede">Eight crates. Seven are in the workspace; the desktop app is excluded
+from it deliberately, so <code>cargo test --workspace</code> does not need GTK on a
+machine that will never build a GUI (<code>Cargo.toml:11-24</code>).</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 400" role="img" aria-label="Crate dependency layering, arrows pointing down the stack">
+<defs><marker id="ar-cr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<text x="16" y="30" class="lb" transform="rotate(-90 16 30)">BINARIES</text>
+<rect x="46" y="16" width="180" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="136" y="38" text-anchor="middle" class="bx">rssa</text>
+<text x="136" y="54" text-anchor="middle" class="lb">CLI + TUI + MCP &middot; 6,845</text>
+
+<rect x="250" y="16" width="180" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"
+ stroke-dasharray="5 4"/>
+<text x="340" y="38" text-anchor="middle" class="bx">rssa-desktop</text>
+<text x="340" y="54" text-anchor="middle" class="lb">tauri shell &middot; 387 &middot; excluded</text>
+
+<rect x="46" y="96" width="180" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="136" y="118" text-anchor="middle" class="bx">rssa-client</text>
+<text x="136" y="134" text-anchor="middle" class="lb">HTTP + SSE SDK &middot; 999</text>
+
+<rect x="250" y="96" width="180" height="52" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="340" y="118" text-anchor="middle" class="bx">rssa-server</text>
+<text x="340" y="134" text-anchor="middle" class="lb">engine + axum &middot; 6,936</text>
+
+<rect x="250" y="176" width="180" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="340" y="198" text-anchor="middle" class="bx">rssa-plugins</text>
+<text x="340" y="214" text-anchor="middle" class="lb">4 lanes of plugins &middot; 9,124</text>
+
+<rect x="466" y="176" width="180" height="52" rx="4" fill="var(--inf-bg)" stroke="var(--inf)"/>
+<text x="556" y="198" text-anchor="middle" class="bx">rssa-store</text>
+<text x="556" y="214" text-anchor="middle" class="lb">every line of SurrealQL &middot; 7,050</text>
+
+<rect x="676" y="176" width="180" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="766" y="198" text-anchor="middle" class="bx">rssa-data</text>
+<text x="766" y="214" text-anchor="middle" class="lb">seed + rulesets &middot; 754</text>
+
+<rect x="250" y="266" width="396" height="56" rx="4" fill="var(--surface)" stroke="var(--ink)"
+ stroke-width="1.6"/>
+<text x="448" y="290" text-anchor="middle" class="bx">rssa-core</text>
+<text x="448" y="307" text-anchor="middle" class="lb">types &middot; 4 plugin traits &middot; catalog &middot; config &middot; bus &middot; 5,967</text>
+
+<path d="M136 68 V90" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
+<path d="M226 42 H244" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 3"/>
+<path d="M340 68 V90" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
+<path d="M310 68 C 300 78, 200 78, 180 90" stroke="var(--muted)" stroke-width="1.2"
+ marker-end="url(#ar-cr)"/>
+<path d="M340 148 V170" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
+<path d="M400 148 C 430 156, 500 160, 530 170" stroke="var(--ink)" stroke-width="1.4"
+ marker-end="url(#ar-cr)"/>
+<path d="M410 202 H460" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
+<path d="M646 202 H670" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
+<path d="M340 228 V260" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
+<path d="M556 228 V260" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
+<path d="M766 228 C 766 250, 660 252, 650 282" stroke="var(--ink)" stroke-width="1.4"
+ marker-end="url(#ar-cr)"/>
+<path d="M136 148 C 136 220, 200 240, 244 282" stroke="var(--ink)" stroke-width="1.4"
+ marker-end="url(#ar-cr)"/>
+
+<text x="672" y="346" class="lb">Two boundaries are load-bearing:</text>
+<text x="672" y="362" class="lb">&bull; no SurrealDB type leaves rssa-store</text>
+<text x="672" y="378" class="lb">&bull; no plugin depends on rssa-server</text>
+<line x1="664" y1="336" x2="664" y2="386" stroke="var(--acc)" stroke-width="2"/>
+</svg>
+<figcaption>Every arrow points down; there are no cycles. The two rules on the right are
+what keep <code>rssa-core</code> &mdash; the crate a third-party plugin author depends on
+&mdash; free of a database, an HTTP server and a terminal UI
+(<code>docs/architecture.md:42-49</code>). Line counts are source only, excluding
+<code>target/</code>.</figcaption>
+</figure>
+
+<h3>The engine is five lanes and four watchers</h3>
+
+<figure class="d">
+<svg viewBox="0 0 880 400" role="img" aria-label="Five engine lanes joined by bounded channels, with four watcher tasks">
+<defs><marker id="ar-ln" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<text x="20" y="20" class="lb">THE FIVE LANES &mdash; a lane exits when its INPUT CLOSES, never on the token</text>
+
+<rect x="20" y="34" width="140" height="60" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="90" y="56" text-anchor="middle" class="bx">scheduler</text>
+<text x="90" y="72" text-anchor="middle" class="lb">BinaryHeap + jitter</text>
+<text x="90" y="87" text-anchor="middle" class="lb">scheduler.rs:285</text>
+
+<rect x="216" y="34" width="140" height="60" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="286" y="56" text-anchor="middle" class="bx">download</text>
+<text x="286" y="72" text-anchor="middle" class="lb">2 semaphores</text>
+<text x="286" y="87" text-anchor="middle" class="lb">download.rs:90</text>
+
+<rect x="412" y="34" width="140" height="60" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="482" y="56" text-anchor="middle" class="bx">merge</text>
+<text x="482" y="72" text-anchor="middle" class="lb">awaits all downloaders</text>
+<text x="482" y="87" text-anchor="middle" class="lb">merge.rs:68</text>
+
+<rect x="608" y="34" width="140" height="60" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="678" y="56" text-anchor="middle" class="bx">pipeline</text>
+<text x="678" y="72" text-anchor="middle" class="lb">5 stages, type-routed</text>
+<text x="678" y="87" text-anchor="middle" class="lb">pipeline.rs:164</text>
+
+<rect x="608" y="140" width="140" height="60" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="678" y="162" text-anchor="middle" class="bx">export</text>
+<text x="678" y="178" text-anchor="middle" class="lb">all exporters at once</text>
+<text x="678" y="193" text-anchor="middle" class="lb">export.rs:31</text>
+
+<path d="M160 64 H210" stroke="var(--bad)" stroke-width="2.4" marker-end="url(#ar-ln)"/>
+<rect x="150" y="98" width="76" height="28" fill="var(--paper)"/>
+<text x="188" y="110" text-anchor="middle" class="el" fill="var(--bad)">try_send 1024</text>
+<text x="188" y="122" text-anchor="middle" class="el" fill="var(--bad)">DROPS if full</text>
+
+<path d="M356 64 H406" stroke="var(--acc)" stroke-width="2.4" marker-end="url(#ar-ln)"/>
+<rect x="348" y="98" width="72" height="28" fill="var(--paper)"/>
+<text x="384" y="110" text-anchor="middle" class="el">send().await</text>
+<text x="384" y="122" text-anchor="middle" class="el">512</text>
+
+<path d="M552 64 H602" stroke="var(--acc)" stroke-width="2.4" marker-end="url(#ar-ln)"/>
+<rect x="546" y="98" width="72" height="28" fill="var(--paper)"/>
+<text x="582" y="110" text-anchor="middle" class="el">send().await</text>
+<text x="582" y="122" text-anchor="middle" class="el">Batch 256</text>
+
+<path d="M678 94 V134" stroke="var(--acc)" stroke-width="2.4" marker-end="url(#ar-ln)"/>
+<text x="768" y="112" text-anchor="middle" class="el">send().await 256</text>
+
+<text x="20" y="150" class="lb">FetchJob</text>
+<text x="20" y="166" class="lb">DownloadResult</text>
+<text x="20" y="182" class="lb">Batch</text>
+
+<line x1="20" y1="222" x2="860" y2="222" stroke="var(--line)"/>
+<text x="20" y="246" class="lb">FOUR WATCHERS &mdash; not in the chain, and nothing waits on them</text>
+
+<rect x="20" y="258" width="196" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="118" y="279" text-anchor="middle" class="bx">bookkeeper</text>
+<text x="118" y="295" text-anchor="middle" class="lb">events &rarr; run rows, backoff</text>
+
+<rect x="238" y="258" width="196" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="336" y="279" text-anchor="middle" class="bx">metrics_lane</text>
+<text x="336" y="295" text-anchor="middle" class="lb">2s tick, skipped if unwatched</text>
+
+<rect x="456" y="258" width="196" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="554" y="279" text-anchor="middle" class="bx">websub</text>
+<text x="554" y="295" text-anchor="middle" class="lb">15 min subscribe/renew sweep</text>
+
+<rect x="674" y="258" width="186" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="767" y="279" text-anchor="middle" class="bx">retention</text>
+<text x="767" y="295" text-anchor="middle" class="lb">6h prune timer</text>
+
+<path d="M482 94 C 470 200, 300 210, 200 252" stroke="var(--muted)" stroke-width="1.3"
+ stroke-dasharray="5 4" marker-end="url(#ar-ln)"/>
+<path d="M678 200 C 640 224, 300 226, 190 252" stroke="var(--muted)" stroke-width="1.3"
+ stroke-dasharray="5 4" marker-end="url(#ar-ln)"/>
+<text x="404" y="238" text-anchor="middle" class="el" fill="var(--muted)">Event broadcast, lossy, cap 1024</text>
+
+<path d="M554 252 C 520 200, 200 160, 90 96" stroke="var(--muted)" stroke-width="1.3"
+ stroke-dasharray="5 4" marker-end="url(#ar-ln)"/>
+<text x="270" y="196" class="el" fill="var(--muted)">SchedulerCmd, cap 64</text>
+
+<text x="20" y="342" class="lb">Solid = a payload moves. Dashed = an event or a command. Red = the one hop that drops.</text>
+<text x="20" y="362" class="lb">Every capacity is a key under [engine]; zero is refused at startup because tokio panics on it.</text>
+</svg>
+<figcaption>Four of the five hops apply backpressure with <code>send().await</code>, so a
+slow exporter reaches all the way back and throttles fetching. The scheduler&rsquo;s hop
+is deliberately different: a cron tick that blocked would skew every other fire time, so
+it <code>try_send</code>s and publishes <code>JobDropped{QueueFull}</code> instead
+(<code>scheduler.rs:553-561</code>).</figcaption>
+</figure>
+</section>
+
+<section id="comp">
+<h2><span class="num">3</span>Component deep dives</h2>
+<p class="lede">In dependency order along the lane chain, then the watchers, the store and
+the API. Every component lists the bounds it applies and the numbers behind them,
+because an unbounded path is the defect class this system has produced most often.</p>
+
+<h3 id="c-sched">3.1 &nbsp;Scheduler <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Decide which URI fires when, and hand a
+<code>FetchJob</code> to the download lane.</p>
+<p><strong>Where.</strong> <code>rssa-server/src/engine/scheduler.rs:285</code>
+(<code>run</code>), planner at <code>:91</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 240" role="img" aria-label="The scheduler plans on a jittered heap and re-reads every mutable fact at fire time">
+<defs><marker id="ar-sc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="20" y="40" width="176" height="86" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="108" y="62" text-anchor="middle" class="bx">Planner</text>
+<text x="108" y="80" text-anchor="middle" class="lb">BinaryHeap&lt;Reverse&lt;Entry&gt;&gt;</text>
+<text x="108" y="96" text-anchor="middle" class="lb">Entry { at, base, uri, slot }</text>
+<text x="108" y="114" text-anchor="middle" class="lb">only PARSED schedules</text>
+<text x="108" y="150" class="lb">unit of scheduling is a</text>
+<text x="108" y="164" class="lb">(source, schedule) PAIR</text>
+
+<path d="M196 70 H262" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-sc)"/>
+<rect x="266" y="40" width="150" height="52" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="341" y="61" text-anchor="middle" class="bx">jitter_for(id)</text>
+<text x="341" y="78" text-anchor="middle" class="lb">blake3(id) % 30s</text>
+<text x="270" y="110" class="lb">deterministic, NOT random &mdash;</text>
+<text x="270" y="124" class="lb">the offset survives a restart</text>
+
+<path d="M416 66 H486" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-sc)"/>
+<rect x="490" y="40" width="164" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="572" y="61" text-anchor="middle" class="bx">re-read the uri row</text>
+<text x="572" y="78" text-anchor="middle" class="lb">dispatch_due :518</text>
+
+<path d="M654 66 H726" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-sc)"/>
+<rect x="730" y="40" width="130" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="795" y="61" text-anchor="middle" class="bx">is_runnable?</text>
+<text x="795" y="78" text-anchor="middle" class="lb">model.rs:235</text>
+
+<path d="M795 92 V132" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-sc)"/>
+<rect x="700" y="136" width="160" height="46" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="780" y="156" text-anchor="middle" class="bx">FetchJob &rarr; try_send</text>
+<text x="780" y="172" text-anchor="middle" class="lb">else JobDropped</text>
+
+<text x="490" y="112" class="lb">every MUTABLE fact &mdash; backoff, enabled,</text>
+<text x="490" y="126" class="lb">etag, push_active &mdash; is read HERE,</text>
+<text x="490" y="140" class="lb">never cached in the heap</text>
+
+<line x1="20" y1="200" x2="860" y2="200" stroke="var(--line)"/>
+<text x="20" y="222" class="lb">reschedule anchors on `base` (the UNJITTERED time), so jitter cannot accumulate into drift</text>
+</svg>
+<figcaption>The heap holds only parsed schedules. Everything that can change between
+planning and firing is re-read from the store at fire time, which is why enabling a feed
+or clearing a backoff takes effect without a reload.</figcaption>
+</figure>
+
+<div class="sc"><table>
+<thead><tr><th>Bound</th><th>Value</th><th>Key</th><th>Where</th></tr></thead>
+<tbody>
+<tr><td>Job channel</td><td class="k num-c">1024</td><td class="k">engine.fetch_jobs</td><td class="k">bus.rs:49</td></tr>
+<tr><td>Command channel</td><td class="k num-c">64</td><td class="k">engine.scheduler_cmds</td><td class="k">bus.rs:53</td></tr>
+<tr><td>Jitter window</td><td class="k num-c">30s</td><td class="k">scheduler.jitter</td><td class="k">config.rs:218</td></tr>
+<tr><td>Stale re-plan rate</td><td class="k num-c">30s</td><td class="k">&mdash; const</td><td class="k">scheduler.rs:397</td></tr>
+<tr><td>Startup source-list retry</td><td class="k num-c">200ms &rarr; 30s</td><td class="k">&mdash; const</td><td class="k">scheduler.rs:425,438</td></tr>
+</tbody></table></div>
+
+<p><strong>Invariants it owns.</strong> A source fires on every schedule it names; the
+jittered offset is stable across restarts; a source that cannot be read becomes a
+<code>JobDropped{SourceUnreadable}</code> rather than a silent skip.</p>
+<p><strong>Extension point.</strong> Schedule syntax lives in
+<code>rssa-core/src/schedule.rs:29</code> &mdash; five- or six-field cron,
+<code>@macro</code>, or <code>@every &lt;duration&gt;</code>. Adding a form means adding a
+branch there and a case to <code>default_schedules</code> validation.</p>
+
+<h3 id="c-dl">3.2 &nbsp;Download lane <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Run every downloader a URI names, under two
+concurrency limits, and forward one <code>DownloadResult</code> per pair.</p>
+<p><strong>Where.</strong> <code>rssa-server/src/engine/download.rs:90</code>, pool at
+<code>:22</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 300" role="img" aria-label="The recv arm is guarded so the backlog stays in the channel where the meter can see it">
+<defs><marker id="ar-dl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<text x="20" y="20" class="lb">BEFORE &mdash; drain and spawn</text>
+<rect x="20" y="30" width="110" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="75" y="55" text-anchor="middle" class="bx">jobs channel</text>
+<path d="M130 50 H186" stroke="var(--bad)" stroke-width="2" marker-end="url(#ar-dl)"/>
+<text x="158" y="42" text-anchor="middle" class="el" fill="var(--bad)">recv all</text>
+<rect x="190" y="24" width="150" height="52" rx="4" fill="var(--bad-bg)" stroke="var(--bad)"
+ stroke-dasharray="5 4"/>
+<text x="265" y="45" text-anchor="middle" class="bx">unbounded JoinSet</text>
+<text x="265" y="62" text-anchor="middle" class="lb">tasks wait on semaphores</text>
+<text x="356" y="42" class="el" fill="var(--bad)">queue_depth reads 0</text>
+<text x="356" y="58" class="el" fill="var(--bad)">while runs take 61s</text>
+<text x="356" y="74" class="el" fill="var(--bad)">JobDropped can never fire</text>
+
+<line x1="20" y1="96" x2="860" y2="96" stroke="var(--line)"/>
+
+<text x="20" y="122" class="lb">NOW &mdash; one guard on the recv arm, download.rs:131</text>
+<rect x="20" y="134" width="110" height="52" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="75" y="155" text-anchor="middle" class="bx">jobs channel</text>
+<text x="75" y="172" text-anchor="middle" class="lb">the queue, 1024</text>
+<path d="M130 160 H196" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-dl)"/>
+<rect x="140" y="188" width="180" height="30" fill="var(--paper)"/>
+<text x="200" y="200" class="el" fill="var(--acc)">recv(), if tasks.len()</text>
+<text x="200" y="214" class="el" fill="var(--acc)">&lt; max_concurrent</text>
+
+<rect x="200" y="128" width="160" height="64" rx="4" fill="var(--surface)" stroke="var(--acc)"/>
+<text x="280" y="150" text-anchor="middle" class="bx">JoinSet, &le; 16</text>
+<text x="280" y="167" text-anchor="middle" class="lb">biased: reap arm first</text>
+<text x="280" y="183" text-anchor="middle" class="lb">so the set shrinks first</text>
+
+<path d="M360 160 H420" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-dl)"/>
+<rect x="424" y="120" width="176" height="80" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="512" y="142" text-anchor="middle" class="bx">two permits, in order</text>
+<text x="512" y="160" text-anchor="middle" class="lb">1. per-host  (2)</text>
+<text x="512" y="176" text-anchor="middle" class="lb">2. global    (16)</text>
+<text x="512" y="192" text-anchor="middle" class="lb">download.rs:209-210</text>
+
+<path d="M600 160 H660" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-dl)"/>
+<rect x="664" y="128" width="196" height="64" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="762" y="150" text-anchor="middle" class="bx">fetch_one, 60s budget</text>
+<text x="762" y="167" text-anchor="middle" class="lb">one job = several requests</text>
+<text x="762" y="183" text-anchor="middle" class="lb">robots + doc + redirects</text>
+
+<line x1="20" y1="236" x2="860" y2="236" stroke="var(--line)"/>
+<text x="20" y="258" class="lb">Per-host FIRST is load-bearing: the other order let one busy publisher hold all 16 global slots</text>
+<text x="20" y="276" class="lb">while two fetches were actually on the wire. Measured at 300 feeds/min: 0/64 queued before, 64/64 after.</text>
+</svg>
+<figcaption>One <code>if</code> fixes four things at once: the backlog becomes visible to
+<code>rssa_queue_depth</code>, <code>engine.fetch_jobs</code> starts bounding something,
+the spawned set stops being unbounded, and run durations stop being mostly queueing. It
+is pinned by a source-level test, because the property only shows under saturating load
+(<code>tests/the_queue_is_where_work_waits.rs</code>).</figcaption>
+</figure>
+
+<p><strong>Failure modes.</strong> A fetch that exceeds 60s is abandoned. Whether that
+costs the publisher anything is decided later by <code>Error::fault()</code> &mdash; see
+&sect;3.8. The per-host semaphore map is bounded at
+<code>MAX_TRACKED_HOSTS = 4096</code> (<code>download.rs:39</code>), evicting unheld
+entries.</p>
+
+<h3 id="c-http">3.3 &nbsp;The HTTP stack <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Every outbound GET in the process &mdash; feed polls,
+crawler pages, <code>extract</code> article fetches, robots lookups &mdash; goes through
+one assembled client that owns the guarantees no plugin may bypass.</p>
+<p><strong>Where.</strong> <code>rssa-plugins/src/http.rs:429</code>
+(<code>policed</code>), built once at <code>engine/mod.rs:96</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 330" role="img" aria-label="Four nested HTTP layers with the cache outermost">
+<defs><marker id="ar-ht" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<rect x="30" y="30" width="600" height="250" rx="6" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="44" y="52" class="bx">1 &nbsp;CachingClient</text>
+<text x="44" y="68" class="lb">cache.rs:62 &middot; memory + optional disk tier</text>
+
+<rect x="56" y="80" width="548" height="186" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+<text x="70" y="102" class="bx">2 &nbsp;PolitenessClient</text>
+<text x="70" y="118" class="lb">politeness.rs:64 &middot; per-host REQUEST semaphore, held across the body read</text>
+
+<rect x="82" y="130" width="496" height="120" rx="5" fill="var(--sunk)" stroke="var(--line)"/>
+<text x="96" y="152" class="bx">3 &nbsp;PolicedClient</text>
+<text x="96" y="168" class="lb">http.rs:290 &middot; one redirect hop at a time, robots checked before each</text>
+<text x="96" y="184" class="lb">headers cleared when a hop crosses origin</text>
+
+<rect x="108" y="196" width="212" height="42" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="214" y="215" text-anchor="middle" class="bx">4 &nbsp;ReqwestClient</text>
+<text x="214" y="231" text-anchor="middle" class="lb">timeouts, body cap, status map</text>
+
+<rect x="336" y="196" width="230" height="42" rx="4" fill="var(--surface)" stroke="var(--line)"
+ stroke-dasharray="4 4"/>
+<text x="451" y="215" text-anchor="middle" class="bx">Robots side channel</text>
+<text x="451" y="231" text-anchor="middle" class="lb">its own PolicedClient, no robots check</text>
+
+<path d="M660 60 H646" stroke="var(--acc)" stroke-width="2" marker-end="url(#ar-ht)"/>
+<text x="664" y="50" class="el" fill="var(--acc)">a cache HIT costs</text>
+<text x="664" y="64" class="el" fill="var(--acc)">nothing at all &mdash;</text>
+<text x="664" y="78" class="el" fill="var(--acc)">no permit, no robots</text>
+<text x="664" y="92" class="el" fill="var(--acc)">lookup, no request</text>
+
+<text x="664" y="126" class="lb">Order matters twice more:</text>
+<text x="664" y="144" class="el">politeness OUTSIDE robots,</text>
+<text x="664" y="158" class="el">because a robots.txt</text>
+<text x="664" y="172" class="el">lookup IS a request</text>
+<text x="664" y="196" class="el">robots fetcher has no</text>
+<text x="664" y="210" class="el">robots check, or the</text>
+<text x="664" y="224" class="el">check never terminates</text>
+
+<line x1="30" y1="298" x2="860" y2="298" stroke="var(--line)"/>
+<text x="30" y="320" class="lb">304 is NOT a redirect: is_redirect matches 301|302|303|307|308 only. A 300..400 range check once swallowed 304 and re-fetched every feed 5&times;.</text>
+</svg>
+<figcaption>Four layers, and the order of every one of them was decided by a defect. The
+stack is assembled in exactly one function so a test cannot wire a bare transport and
+miss what the layers guarantee &mdash; which had already let a change that broke every
+feed on its second poll pass the whole suite (<code>http.rs:407-419</code>).</figcaption>
+</figure>
+
+<div class="sc"><table>
+<thead><tr><th>Guarantee</th><th>Layer</th><th>Key</th><th>Default</th></tr></thead>
+<tbody>
+<tr><td>Response reuse, two tiers</td><td class="k">cache</td><td class="k">http.cache.min_refetch</td><td class="k">6h</td></tr>
+<tr><td>Cache size ceiling</td><td class="k">cache</td><td class="k">http.cache.max_entries / max_bytes</td><td class="k">20,000 / 256 MiB</td></tr>
+<tr><td>Requests per host in flight</td><td class="k">politeness</td><td class="k">http.per_host_requests</td><td class="k">2</td></tr>
+<tr><td>robots.txt obeyed per hop</td><td class="k">policed</td><td class="k">http.respect_robots</td><td class="k">true</td></tr>
+<tr><td>Redirect hops</td><td class="k">policed</td><td class="k">http.max_redirects</td><td class="k">5</td></tr>
+<tr><td>Request / connect timeout</td><td class="k">reqwest</td><td class="k">http.timeout / connect_timeout</td><td class="k">20s / 10s</td></tr>
+<tr><td>Body ceiling, checked twice</td><td class="k">reqwest</td><td class="k">http.max_body_bytes</td><td class="k">16 MiB</td></tr>
+<tr><td>robots cache TTL</td><td class="k">robots</td><td class="k">&mdash; const</td><td class="k">6h / 5min unreachable</td></tr>
+</tbody></table></div>
+
+<p><strong>Note on <code>Crawl-delay</code>.</strong> It is parsed by
+<code>texting_robots</code> and deliberately not honoured &mdash; the accessor existed and
+nothing called it, so time-spacing between requests to one host is an unimplemented
+feature, not a silent one (<code>robots.rs:30-35</code>). <span class="m m-d">&#9675;</span></p>
+
+<h3 id="c-merge">3.4 &nbsp;Merge lane <span class="m m-p">&#9681;</span></h3>
+<p><strong>Responsibility.</strong> Wait until every downloader a URI named has reported,
+turn each <code>RawItem</code> into an <code>Item</code> and then an
+<code>Object</code>, and emit one <code>Batch</code>.</p>
+<p><strong>Where.</strong> <code>rssa-server/src/engine/merge.rs:68</code>.</p>
+<p><strong>What it no longer does.</strong> It used to fold a run&rsquo;s contributions in
+memory before the pipeline saw them. That fold is gone (commit <code>f1ab578</code>):
+both contributions now flow through and meet at
+<code>Objects::upsert</code>, which is the merge that <em>has</em> to exist anyway,
+because a contribution arriving next week cannot be folded in memory. Completion is
+counted as <code>reported &gt;= expected</code>, with <code>reported</code> tracked
+separately from <code>contributions</code> because a 304 reports without contributing
+(<code>merge.rs:34-41</code>).</p>
+<p><strong>Bounds.</strong> <code>MAX_DISCOVERED_PER_RUN = 50</code>
+(<code>merge.rs:389</code>) and <code>MAX_ADOPTED_TITLE = 200</code> chars
+(<code>merge.rs:337</code>). Neither is configurable.</p>
+<p><strong>In flight.</strong> The working tree has uncommitted changes making
+<code>to_object</code> catalog-aware &mdash; <code>store.types()</code> read per batch, so
+a type declared at runtime takes effect without a restart &mdash; plus a named
+<code>ARTICLE</code> const in <code>rssa-core/src/entity.rs</code>. Drawn here as it
+stands at <code>f1ab578</code>.</p>
+
+<h3 id="c-pipe">3.5 &nbsp;Pipeline <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Run the configured stage chain over a batch, handing
+each stage only the object types it declared.</p>
+<p><strong>Where.</strong> <code>rssa-server/src/engine/pipeline.rs:46</code>
+(<code>process</code>), trait at <code>rssa-core/src/plugin.rs:571</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 320" role="img" aria-label="A batch is split by type, the stage sees only its own types, and held objects are reinserted at their positions">
+<defs><marker id="ar-pp" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<text x="20" y="20" class="lb">THE DEFAULT CHAIN &mdash; pipeline.stages, reorderable, and validated at startup</text>
+<g>
+<rect x="20" y="32" width="150" height="54" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="95" y="52" text-anchor="middle" class="bx">1 fields</text>
+<text x="95" y="68" text-anchor="middle" class="lb">site rules, then</text>
+<text x="95" y="81" text-anchor="middle" class="lb">defaults fill</text>
+<rect x="182" y="32" width="128" height="54" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="246" y="52" text-anchor="middle" class="bx">2 normalize</text>
+<text x="246" y="72" text-anchor="middle" class="lb">urls, text, dates</text>
+<rect x="322" y="32" width="128" height="54" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="386" y="52" text-anchor="middle" class="bx">3 fingerprint</text>
+<text x="386" y="72" text-anchor="middle" class="lb">blake3 &rarr; object.key</text>
+<rect x="462" y="32" width="128" height="54" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="526" y="52" text-anchor="middle" class="bx">4 dedupe</text>
+<text x="526" y="72" text-anchor="middle" class="lb">every type</text>
+<rect x="602" y="32" width="128" height="54" rx="4" fill="var(--surface)" stroke="var(--line)"
+ stroke-dasharray="5 4"/>
+<text x="666" y="52" text-anchor="middle" class="bx">extract</text>
+<text x="666" y="68" text-anchor="middle" class="lb">off by default</text>
+<text x="666" y="81" text-anchor="middle" class="lb">1 request per object</text>
+<rect x="742" y="32" width="118" height="54" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="801" y="52" text-anchor="middle" class="bx">5 language</text>
+<text x="801" y="72" text-anchor="middle" class="lb">whatlang &ge; 0.9</text>
+</g>
+<path d="M170 59 H178" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-pp)"/>
+<path d="M310 59 H318" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-pp)"/>
+<path d="M450 59 H458" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-pp)"/>
+<path d="M590 59 H598" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="4 3"
+ marker-end="url(#ar-pp)"/>
+<path d="M730 59 H738" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-pp)"/>
+
+<line x1="20" y1="106" x2="860" y2="106" stroke="var(--line)"/>
+<text x="20" y="130" class="lb">TYPE ROUTING &mdash; done once per stage, per batch</text>
+
+<rect x="20" y="146" width="120" height="112" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="80" y="166" text-anchor="middle" class="bx">Batch</text>
+<rect x="34" y="176" width="92" height="18" rx="2" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="80" y="189" text-anchor="middle" class="el">article</text>
+<rect x="34" y="198" width="92" height="18" rx="2" fill="var(--cat-bg)" stroke="var(--cat)"/>
+<text x="80" y="211" text-anchor="middle" class="el">person</text>
+<rect x="34" y="220" width="92" height="18" rx="2" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="80" y="233" text-anchor="middle" class="el">article</text>
+
+<path d="M140 190 H206" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-pp)"/>
+<path d="M140 210 C 170 210, 176 268, 206 268" stroke="var(--cat)" stroke-width="1.6"
+ stroke-dasharray="4 3" marker-end="url(#ar-pp)"/>
+<text x="150" y="182" class="el" fill="var(--acc)">mine</text>
+<text x="150" y="262" class="el" fill="var(--cat)">held</text>
+
+<rect x="210" y="160" width="190" height="60" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="305" y="182" text-anchor="middle" class="bx">stage.process()</text>
+<text x="305" y="199" text-anchor="middle" class="lb">types() = ["article"]</text>
+<text x="305" y="213" text-anchor="middle" class="lb">wrapped in lane::guarded</text>
+
+<rect x="210" y="248" width="190" height="40" rx="4" fill="var(--surface)" stroke="var(--cat)"
+ stroke-dasharray="4 3"/>
+<text x="305" y="272" text-anchor="middle" class="bx">untouched</text>
+
+<path d="M400 190 C 430 190, 436 214, 466 214" stroke="var(--acc)" stroke-width="1.6"
+ marker-end="url(#ar-pp)"/>
+<path d="M400 268 C 430 268, 436 232, 466 226" stroke="var(--cat)" stroke-width="1.6"
+ stroke-dasharray="4 3" marker-end="url(#ar-pp)"/>
+
+<rect x="470" y="180" width="150" height="70" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="545" y="202" text-anchor="middle" class="bx">rejoin</text>
+<text x="545" y="219" text-anchor="middle" class="lb">held reinserted at</text>
+<text x="545" y="233" text-anchor="middle" class="lb">position.min(len)</text>
+<text x="545" y="246" text-anchor="middle" class="lb">order preserved</text>
+
+<text x="646" y="176" class="lb">An object no stage handles</text>
+<text x="646" y="192" class="lb">passes through UNTOUCHED</text>
+<text x="646" y="208" class="lb">to the exporters, and is</text>
+<text x="646" y="224" class="lb">logged as unprocessed.</text>
+<text x="646" y="246" class="lb">Dropping it would be data</text>
+<text x="646" y="262" class="lb">loss dressed as a design.</text>
+<line x1="638" y1="164" x2="638" y2="270" stroke="var(--acc)" stroke-width="2"/>
+
+<text x="20" y="304" class="lb">dedupe is the ONE stage that declares no scope &mdash; and the test for whether any stage may is literal: it names no property at all.</text>
+</svg>
+<figcaption>Stage order is a correctness question, not a preference. Startup refuses
+<code>dedupe</code> before <code>fingerprint</code> (identities that do not exist yet) and
+<code>fields</code> after <code>normalize</code> without an intervening
+<code>extract</code> (HTML that <code>normalize</code> has already removed);
+<code>extract</code> before <code>dedupe</code> is a warning, since it only costs a fetch
+per object about to be recognised as stored (<code>engine/mod.rs:355-426</code>).</figcaption>
+</figure>
+
+<p><strong>Bounds.</strong> None. <code>Pipeline::process</code> only checks
+<code>cancel.is_cancelled()</code> between stages; with <code>extract</code> in the chain
+one batch is one outbound fetch per object, each bounded by <code>http.timeout</code> but
+nothing bounding the batch. See finding F7.</p>
+
+<h3 id="c-fields">3.6 &nbsp;Extraction &mdash; the <code>fields</code> stage <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Turn a page into property values, using the URI&rsquo;s
+own rules first and a shipped default ruleset to fill what they missed.</p>
+<p><strong>Where.</strong> <code>rssa-plugins/src/stages/fields.rs:139</code>
+(<code>apply_rules</code>), evaluator at <code>:375</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 300" role="img" aria-label="Per-property priority chain short-circuiting at the first meaningful match, then a fill-only default layer">
+<defs><marker id="ar-fl" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<text x="20" y="20" class="lb">ONE PROPERTY, e.g. author &mdash; rules sorted by priority desc, then declaration order</text>
+
+<rect x="20" y="32" width="176" height="42" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="108" y="50" text-anchor="middle" class="bx">meta[name=author]</text>
+<text x="108" y="65" text-anchor="middle" class="lb">priority 30 &middot; site rule</text>
+
+<path d="M196 53 H244" stroke="var(--acc)" stroke-width="1.8" marker-end="url(#ar-fl)"/>
+<rect x="248" y="32" width="150" height="42" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="323" y="50" text-anchor="middle" class="bx">validation regex</text>
+<text x="323" y="65" text-anchor="middle" class="lb">^[^:]*$  &mdash; "not a URL"</text>
+
+<path d="M398 53 H446" stroke="var(--acc)" stroke-width="1.8" marker-end="url(#ar-fl)"/>
+<rect x="450" y="32" width="160" height="42" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="530" y="50" text-anchor="middle" class="bx">first MEANINGFUL</text>
+<text x="530" y="65" text-anchor="middle" class="lb">match &mdash; stop here</text>
+
+<path d="M530 74 V104" stroke="var(--bad)" stroke-width="1.6" stroke-dasharray="4 3"
+ marker-end="url(#ar-fl)"/>
+<rect x="428" y="108" width="204" height="38" rx="4" fill="var(--surface)" stroke="var(--line)"
+ stroke-dasharray="4 3"/>
+<text x="530" y="126" text-anchor="middle" class="bx">next rule by priority</text>
+<text x="530" y="140" text-anchor="middle" class="lb">empty or failed validation = NO match</text>
+
+<text x="646" y="46" class="lb">The regex has no look-around</text>
+<text x="646" y="62" class="lb">&mdash; that is what buys linear</text>
+<text x="646" y="78" class="lb">time. ^(?!https?://) does not</text>
+<text x="646" y="94" class="lb">compile; ^[^:]*$ is the idiom.</text>
+<line x1="638" y1="34" x2="638" y2="102" stroke="var(--warn)" stroke-width="2"/>
+
+<line x1="20" y1="170" x2="860" y2="170" stroke="var(--line)"/>
+<text x="20" y="194" class="lb">TWO LAYERS, IN ONE CALL &mdash; fields.rs:139-152</text>
+
+<rect x="20" y="208" width="290" height="56" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="165" y="230" text-anchor="middle" class="bx">1. the site&rsquo;s own rules</text>
+<text x="165" y="248" text-anchor="middle" class="lb">Overwrite::Yes</text>
+
+<path d="M310 236 H366" stroke="var(--acc)" stroke-width="2" marker-end="url(#ar-fl)"/>
+<rect x="370" y="208" width="290" height="56" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="515" y="230" text-anchor="middle" class="bx">2. rssa_data::microdata()</text>
+<text x="515" y="248" text-anchor="middle" class="lb">Overwrite::OnlyIfUnset &mdash; FILL, never replace</text>
+
+<text x="678" y="222" class="lb">The gate is asked BEFORE</text>
+<text x="678" y="238" class="lb">any rule in the chain runs,</text>
+<text x="678" y="254" class="lb">so a fallback that cannot</text>
+<text x="678" y="270" class="lb">assign is never evaluated.</text>
+<line x1="670" y1="210" x2="670" y2="278" stroke="var(--acc)" stroke-width="2"/>
+</svg>
+<figcaption>The asymmetry is the whole design. On the default chain <code>fields</code>
+runs over a feed&rsquo;s <code>&lt;content:encoded&gt;</code>, where an <code>h1</code>
+matches a subheading in the body &mdash; overwriting would replace a good feed title on
+every full-content feed. A priority offset cannot express &ldquo;only if unset&rdquo;.</figcaption>
+</figure>
+
+<div class="sc"><table>
+<thead><tr><th>Rule kind</th><th>Value shape</th><th>Yields</th><th>May nest</th></tr></thead>
+<tbody>
+<tr><td class="k">css</td><td class="k">a CSS selector</td><td>inner HTML of first non-empty match</td><td>yes</td></tr>
+<tr><td class="k">xpath</td><td class="k">an XPath expression</td><td>node string value, tags gone</td><td>no</td></tr>
+<tr><td class="k">regex</td><td class="k">a pattern</td><td>capture group 1, else 0</td><td>yes</td></tr>
+<tr><td class="k">attr</td><td class="k">selector@attribute</td><td>attribute value; split on the LAST @</td><td>no</td></tr>
+<tr><td class="k">jsonld</td><td class="k">Type/dotted.path</td><td>value from any ld+json block</td><td>no</td></tr>
+</tbody></table></div>
+<p>Whether a kind may have children is asked of <code>RuleKind::yields_markup()</code>
+&mdash; a property of the kind, not an <code>if</code> in the validator, so a new
+text-yielding kind cannot be forgotten. <code>attr</code> and <code>jsonld</code> exist
+because the default ruleset was otherwise <em>not expressible</em>: a CSS rule returns
+inner HTML, and <code>&lt;meta property="og:title" content="..."&gt;</code> has none.</p>
+<p><strong>The default ruleset is data, not code.</strong>
+<code>rssa-data/rulesets/microdata.toml</code> holds zero rules of its own &mdash; it is a
+composition of <code>open-graph</code> (11), <code>twitter-cards</code> (8),
+<code>schema-org</code> (42) and <code>html</code> (14). Measured on 37 live sites with no
+per-site rules: title 37/37, lang 36/37, url 36/37, summary 34/37, published_at 28/37,
+author 27/37. Through the pipeline on 173 articles, author went 35% &rarr; 76%.</p>
+
+<h3 id="c-export">3.7 &nbsp;Export lane and the catalog gate <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Hand each batch to every enabled exporter
+concurrently. The <code>surrealdb</code> exporter is one of them and has no special
+status &mdash; but it is the one that goes through the gate.</p>
+<p><strong>Where.</strong> <code>rssa-server/src/engine/export.rs:31</code>;
+gate at <code>rssa-core/src/entity.rs:848</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 300" role="img" aria-label="TypedObject and ValidEdge are unconstructable except through the catalog, and the store takes nothing else">
+<defs><marker id="ar-gt" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<rect x="20" y="34" width="150" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="95" y="54" text-anchor="middle" class="bx">pipeline batch</text>
+<text x="95" y="70" text-anchor="middle" class="lb">Object, plain struct</text>
+<rect x="20" y="96" width="150" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="95" y="116" text-anchor="middle" class="bx">portable import</text>
+<text x="95" y="132" text-anchor="middle" class="lb">portable.rs:552</text>
+<rect x="20" y="158" width="150" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="95" y="178" text-anchor="middle" class="bx">promotion</text>
+<text x="95" y="194" text-anchor="middle" class="lb">promote.rs:136</text>
+<rect x="20" y="220" width="150" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"
+ stroke-dasharray="4 3"/>
+<text x="95" y="240" text-anchor="middle" class="bx">a future agent</text>
+<text x="95" y="256" text-anchor="middle" class="lb">via the HTTP API</text>
+
+<path d="M170 57 C 210 57, 220 132, 256 142" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-gt)"/>
+<path d="M170 119 C 206 119, 220 134, 256 140" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-gt)"/>
+<path d="M170 181 C 206 181, 220 160, 256 148" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-gt)"/>
+<path d="M170 243 C 210 243, 222 176, 256 154" stroke="var(--muted)" stroke-width="1.4"
+ stroke-dasharray="4 3" marker-end="url(#ar-gt)"/>
+
+<rect x="260" y="96" width="216" height="100" rx="5" fill="var(--acc-bg)" stroke="var(--acc)" stroke-width="1.8"/>
+<text x="368" y="120" text-anchor="middle" class="bx">Catalog::object / ::edge</text>
+<text x="368" y="140" text-anchor="middle" class="lb">unknown kind &mdash; refused</text>
+<text x="368" y="155" text-anchor="middle" class="lb">undeclared property &mdash; refused</text>
+<text x="368" y="170" text-anchor="middle" class="lb">wrong-shaped value &mdash; refused</text>
+<text x="368" y="185" text-anchor="middle" class="lb">missing required &mdash; refused</text>
+
+<path d="M476 146 H532" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-gt)"/>
+<rect x="536" y="112" width="164" height="68" rx="4" fill="var(--surface)" stroke="var(--acc)"/>
+<text x="618" y="134" text-anchor="middle" class="bx">TypedObject</text>
+<text x="618" y="151" text-anchor="middle" class="bx">ValidEdge</text>
+<text x="618" y="169" text-anchor="middle" class="lb">private fields, no Deserialize</text>
+
+<path d="M700 146 H756" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-gt)"/>
+<rect x="760" y="112" width="100" height="68" rx="4" fill="var(--inf-bg)" stroke="var(--inf)"/>
+<text x="810" y="138" text-anchor="middle" class="bx">Objects</text>
+<text x="810" y="155" text-anchor="middle" class="bx">::insert</text>
+<text x="810" y="172" text-anchor="middle" class="lb">Links::relate</text>
+
+<text x="260" y="228" class="lb">There is no second door. `the_catalog_gate_is_the_only_door.rs` scans every .rs in the store,</text>
+<text x="260" y="244" class="lb">strips comments first (both door modules QUOTE the forbidden statements in their docs), and</text>
+<text x="260" y="260" class="lb">fails the build on a CREATE/UPSERT/UPDATE object or a -&gt;link-&gt; anywhere else.</text>
+<text x="260" y="282" class="lb">It also asserts the door still contains RELATE &mdash; so removing the write, not just moving it, fails.</text>
+</svg>
+<figcaption>An object with an undeclared property is not merely rejected &mdash; it is
+unconstructable, because <code>TypedObject</code> has private fields and exactly one
+constructor. The gate sits at the store, the last point anything can be written, because
+the pipeline is still rewriting properties until then. <code>-&gt;tagged-&gt;</code> is
+deliberately <em>not</em> fenced: a topic is curated vocabulary, not a typed object.</figcaption>
+</figure>
+
+<p><strong>Bounds.</strong> None on the lane: exporter calls have no timeout, only
+<code>lane::guarded</code> against panics. Exporters run concurrently via
+<code>join_all</code>, so one slow sink holds the batch.</p>
+
+<h3 id="c-book">3.8 &nbsp;Bookkeeper <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Subscribe to the event bus and write what happened to
+the <code>run</code> table &mdash; and decide whether a failure costs the publisher
+anything.</p>
+<p><strong>Where.</strong> <code>rssa-server/src/engine/bookkeeper.rs:51</code>,
+attribution at <code>:275</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 250" role="img" aria-label="Fault decides whether a failed run reaches the publisher's backoff curve">
+<defs><marker id="ar-bk" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="20" y="72" width="146" height="52" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="93" y="94" text-anchor="middle" class="bx">RunFinished</text>
+<text x="93" y="110" text-anchor="middle" class="lb">carries fault + transient</text>
+
+<path d="M166 98 H222" stroke="var(--ink)" stroke-width="1.6" marker-end="url(#ar-bk)"/>
+<rect x="226" y="66" width="150" height="64" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="301" y="88" text-anchor="middle" class="bx">Error::fault()</text>
+<text x="301" y="105" text-anchor="middle" class="lb">exhaustive match &mdash;</text>
+<text x="301" y="119" text-anchor="middle" class="lb">a new variant won&rsquo;t compile</text>
+
+<path d="M376 84 C 410 84, 420 48, 456 48" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar-bk)"/>
+<rect x="460" y="26" width="180" height="46" rx="4" fill="var(--surface)" stroke="var(--muted)"/>
+<text x="550" y="46" text-anchor="middle" class="bx">Fault::Ours</text>
+<text x="550" y="62" text-anchor="middle" class="lb">Config, Store, Cancelled, Invalid…</text>
+<path d="M640 48 H700" stroke="var(--muted)" stroke-width="1.6" marker-end="url(#ar-bk)"/>
+<rect x="704" y="26" width="156" height="46" rx="4" fill="var(--sunk)" stroke="var(--line)"/>
+<text x="782" y="46" text-anchor="middle" class="bx">charged NOTHING</text>
+<text x="782" y="62" text-anchor="middle" class="lb">warn and return</text>
+
+<path d="M376 112 C 410 112, 420 152, 456 152" stroke="var(--bad)" stroke-width="1.8" marker-end="url(#ar-bk)"/>
+<rect x="460" y="130" width="180" height="46" rx="4" fill="var(--bad-bg)" stroke="var(--bad)"/>
+<text x="550" y="150" text-anchor="middle" class="bx">Fault::Publisher</text>
+<text x="550" y="166" text-anchor="middle" class="lb">Http, NotFound, Plugin</text>
+<path d="M640 152 H700" stroke="var(--bad)" stroke-width="1.8" marker-end="url(#ar-bk)"/>
+<rect x="704" y="122" width="156" height="62" rx="4" fill="var(--surface)" stroke="var(--bad)"/>
+<text x="782" y="142" text-anchor="middle" class="bx">record_failure</text>
+<text x="782" y="158" text-anchor="middle" class="lb">base &times; 2^(n-1), cap 6h</text>
+<text x="782" y="173" text-anchor="middle" class="lb">+5 steps if permanent</text>
+
+<text x="20" y="212" class="lb">This is the distinction that stops OUR configuration mistakes from looking like a publisher going bad.</text>
+<text x="20" y="230" class="lb">The 30s-job-vs-20s-http inversion charged healthy sites for our own budget; startup now refuses that pair.</text>
+</svg>
+<figcaption>Only <code>Fault::Publisher</code> reaches a URI&rsquo;s failure count, status
+and backoff curve. A permanent failure starts five steps up the curve
+(<code>PERMANENT_HEAD_START = 5</code>, about 30 minutes) rather than at one minute.</figcaption>
+</figure>
+
+<h3 id="c-websub">3.9 &nbsp;WebSub <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Where a feed advertises a hub, subscribe to it and stop
+polling &mdash; latency falls from half the poll interval to about two seconds, and request
+volume falls with it.</p>
+<p><strong>Where.</strong> sweep at <code>rssa-server/src/engine/websub.rs:56</code>,
+callbacks at <code>api/websub.rs:69</code> and <code>:143</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 210" role="img" aria-label="The five WebSub subscription states, and only active suppresses polling">
+<defs><marker id="ar-ws" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="20" y="60" width="140" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="90" y="80" text-anchor="middle" class="bx">discovered</text>
+<text x="90" y="96" text-anchor="middle" class="lb">written on fetch</text>
+<path d="M160 83 H214" stroke="var(--ink)" stroke-width="1.6" marker-end="url(#ar-ws)"/>
+<text x="187" y="74" text-anchor="middle" class="el">sweep</text>
+<rect x="218" y="60" width="140" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="288" y="80" text-anchor="middle" class="bx">pending</text>
+<text x="288" y="96" text-anchor="middle" class="lb">subscribe sent</text>
+<path d="M358 83 H412" stroke="var(--acc)" stroke-width="2" marker-end="url(#ar-ws)"/>
+<text x="385" y="74" text-anchor="middle" class="el" fill="var(--acc)">GET verify</text>
+<rect x="416" y="52" width="150" height="62" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="491" y="74" text-anchor="middle" class="bx">active</text>
+<text x="491" y="91" text-anchor="middle" class="lb">the ONLY state that</text>
+<text x="491" y="105" text-anchor="middle" class="lb">stops the poll</text>
+
+<path d="M288 106 V150" stroke="var(--bad)" stroke-width="1.5" marker-end="url(#ar-ws)"/>
+<rect x="218" y="154" width="140" height="40" rx="4" fill="var(--bad-bg)" stroke="var(--bad)"/>
+<text x="288" y="178" text-anchor="middle" class="bx">failed</text>
+<text x="366" y="146" class="el" fill="var(--bad)">unverified after 1h</text>
+
+<path d="M566 83 C 610 83, 616 62, 656 62" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-ws)"/>
+<rect x="660" y="40" width="200" height="44" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="760" y="60" text-anchor="middle" class="bx">renew before lease lapses</text>
+<text x="760" y="76" text-anchor="middle" class="lb">off what was GRANTED, not asked</text>
+
+<path d="M566 100 C 610 100, 616 132, 656 132" stroke="var(--muted)" stroke-width="1.5"
+ stroke-dasharray="4 3" marker-end="url(#ar-ws)"/>
+<rect x="660" y="110" width="200" height="48" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="760" y="130" text-anchor="middle" class="bx">POST /websub/{id}</text>
+<text x="760" y="146" text-anchor="middle" class="lb">body DISCARDED &rarr; FetchNow</text>
+</svg>
+<figcaption>A delivery is a trigger, not content: rssa verifies the HMAC, throws the body
+away and fetches the feed itself. That means no foreign content path, no merge-lane
+plumbing, and a forged delivery costs exactly one conditional GET. The two callback
+routes sit outside the bearer token because a hub has never heard of it; what stands in
+is a 128-bit unguessable callback id and a constant-time HMAC-SHA256 check.</figcaption>
+</figure>
+
+<h3 id="c-store">3.10 &nbsp;Store <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Own every line of SurrealQL. Thirteen repositories,
+each a borrowed handle over one <code>Surreal&lt;Any&gt;</code> connection plus a cached
+catalog.</p>
+<p><strong>Where.</strong> <code>rssa-store/src/lib.rs:25</code>, repositories under
+<code>src/repo/</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 230" role="img" aria-label="Three projections are computed per read and are not columns">
+<defs><marker id="ar-st" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<text x="20" y="20" class="lb">A PROJECTION IS NOT A COLUMN &mdash; three fields that a SELECT * returns EMPTY</text>
+
+<rect x="20" y="34" width="250" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="145" y="55" text-anchor="middle" class="bx">SELECT_OBJECT</text>
+<text x="145" y="72" text-anchor="middle" class="lb">*, -&gt;tagged-&gt;topic AS topics</text>
+<text x="145" y="86" text-anchor="middle" class="lb">objects.rs:78</text>
+
+<rect x="290" y="34" width="290" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="435" y="55" text-anchor="middle" class="bx">SELECT_URI</text>
+<text x="435" y="72" text-anchor="middle" class="lb">…active subscription EXISTS AS push_active</text>
+<text x="435" y="86" text-anchor="middle" class="lb">uris.rs:71</text>
+
+<rect x="600" y="34" width="260" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="730" y="55" text-anchor="middle" class="bx">USAGE</text>
+<text x="730" y="72" text-anchor="middle" class="lb">array::len(&lt;-tagged) AS usage</text>
+<text x="730" y="86" text-anchor="middle" class="lb">topics.rs:35</text>
+
+<path d="M145 92 V126" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-st)"/>
+<path d="M435 92 V126" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-st)"/>
+<path d="M730 92 V126" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-st)"/>
+
+<rect x="20" y="130" width="840" height="52" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="440" y="152" text-anchor="middle" class="bx">the row field is NON-OPTIONAL, so a query that forgets the projection fails to DECODE</text>
+<text x="440" y="170" text-anchor="middle" class="lb">that is the mechanism &mdash; not a convention, not a comment, not a review checklist</text>
+
+<text x="20" y="208" class="lb">Guarded from the other side too: schemafull_fields_are_defined derives the exemption by scanning for " AS ",</text>
+<text x="20" y="224" class="lb">so DELETING a projection un-exempts its field and the guard demands a real column.</text>
+</svg>
+<figcaption>Every read of an object goes through one constant. The
+<code>Store</code> handle is cheap to clone (a connection plus an <code>Arc</code>); a
+poisoned catalog lock yields an <em>empty</em> catalog that refuses every object, chosen
+deliberately as the safe direction.</figcaption>
+</figure>
+
+<p><strong>Transactions.</strong> SurrealDB runs each statement of a multi-statement query
+in its own transaction unless told otherwise, so every multi-statement query goes through
+<code>repo::atomic</code>, which wraps in <code>BEGIN</code>/<code>COMMIT</code> and
+carries a <code>debug_assert!</code> refusing a single statement.</p>
+<p><strong>Error handling.</strong> A failed transaction reports one error <em>per
+statement</em>, and no rule for picking one is total &mdash; which is literally how a
+duplicate edge was reported as newly created about half the time.
+<code>repo::failures()</code> returns all of them in statement order;
+<code>repo::thrown()</code> finds the <code>THROW</code> by its
+<code>An error occurred: </code> prefix.</p>
+<p><strong>Retry.</strong> <code>repo::retrying</code> gives user-initiated writes four
+attempts with a 10&times;<em>n</em> ms backoff, for the case where a CLI write races the
+engine&rsquo;s own writers. Explicitly not for the lanes.</p>
+
+<h3 id="c-api">3.11 &nbsp;HTTP API <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> The only way in. 34 routes under
+<code>/api/v1</code>, plus four that sit outside the bearer middleware for reasons each
+had to earn.</p>
+<p><strong>Where.</strong> <code>rssa-server/src/api/mod.rs:103</code>.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 250" role="img" aria-label="Three authentication tiers: bearer-guarded API, unauthenticated probes, and hub callbacks">
+<rect x="20" y="30" width="270" height="190" rx="5" fill="var(--acc-bg)" stroke="var(--acc)" stroke-width="1.8"/>
+<text x="34" y="52" class="bx">require_bearer</text>
+<text x="34" y="70" class="lb">34 routes under /api/v1</text>
+<text x="34" y="92" class="lb">feeds &middot; domains &middot; objects</text>
+<text x="34" y="108" class="lb">topics &middot; jobs &middot; plugins</text>
+<text x="34" y="124" class="lb">search &middot; stats &middot; events</text>
+<text x="34" y="140" class="lb">export &middot; import</text>
+<text x="34" y="168" class="lb">blake3 BOTH sides, then</text>
+<text x="34" y="184" class="lb">constant_time_eq &mdash; removes</text>
+<text x="34" y="200" class="lb">length leakage as well</text>
+
+<rect x="310" y="30" width="260" height="88" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+<text x="324" y="52" class="bx">no auth &mdash; by design</text>
+<text x="324" y="72" class="lb">GET /healthz &mdash; liveness only</text>
+<text x="324" y="90" class="lb">GET /metrics &mdash; 404 unless</text>
+<text x="324" y="106" class="lb">[server].metrics is on</text>
+
+<rect x="310" y="132" width="260" height="88" rx="5" fill="var(--warn-bg)" stroke="var(--warn)"/>
+<text x="324" y="154" class="bx">no auth &mdash; unavoidable</text>
+<text x="324" y="174" class="lb">GET|POST /websub/{id}</text>
+<text x="324" y="192" class="lb">a hub has never heard of</text>
+<text x="324" y="208" class="lb">your bearer token</text>
+
+<rect x="590" y="30" width="270" height="88" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+<text x="604" y="52" class="bx">why /metrics is outside</text>
+<text x="604" y="72" class="lb">every scraper expects it at the</text>
+<text x="604" y="88" class="lb">root, and Prometheus bearer</text>
+<text x="604" y="104" class="lb">support is rarely configured</text>
+
+<rect x="590" y="132" width="270" height="88" rx="5" fill="var(--surface)" stroke="var(--line)"/>
+<text x="604" y="154" class="bx">what stands in for the token</text>
+<text x="604" y="174" class="lb">128-bit unguessable callback id</text>
+<text x="604" y="190" class="lb">HMAC-SHA256, SHA-1 refused</text>
+<text x="604" y="206" class="lb">blast radius: one conditional GET</text>
+</svg>
+<figcaption>There is no CORS layer, with a standing instruction in the source not to
+reintroduce <code>permissive()</code>. Two global layers wrap everything: a
+<code>TraceLayer</code>, and a <code>CatchPanicLayer</code> so a panicking plugin called
+from a handler returns 500 rather than dropping the connection.</figcaption>
+</figure>
+
+<h3 id="c-jobs">3.12 &nbsp;Jobs <span class="m m-b">&#9679;</span></h3>
+<p><strong>Responsibility.</strong> Work that takes minutes or hours and must never be
+inside the engine.</p>
+<p><strong>Where.</strong> <code>rssa-plugins/src/jobs/</code>, API at
+<code>api/jobs.rs:111</code>, bookkeeping in <code>jrun</code>.</p>
+<div class="note"><p><b>The organising principle.</b> The engine is built for
+time-to-first-item; analysis is not, and they optimise for opposite things. The test is
+literal: <em>a pipeline stage may do entity work whose worst-case latency you can
+state.</em> A store lookup qualifies; a model call does not. The engine never waits on a
+job &mdash; if one is slow, wedged or absent, collection continues at full speed.</p></div>
+<div class="sc"><table>
+<thead><tr><th>Job</th><th>Does</th><th>Args</th><th>State</th></tr></thead>
+<tbody>
+<tr><td class="k">fold-observations</td><td>Folds <code>run</code> history into per-URI observations</td><td>&mdash;</td><td><span class="m m-b">&#9679;</span></td></tr>
+<tr><td class="k">optimise-schedule</td><td>Learns per-URI intervals and writes them back</td><td>&mdash;</td><td><span class="m m-b">&#9679;</span></td></tr>
+<tr><td class="k">incomplete-objects</td><td>Counts absent declared properties per kind</td><td>&mdash;</td><td><span class="m m-b">&#9679;</span></td></tr>
+<tr><td class="k">orphan-sweep</td><td>Promoted objects with no incoming edges</td><td class="k">delete</td><td><span class="m m-b">&#9679;</span></td></tr>
+<tr><td class="k">deep-crawl</td><td>BFS site walk to a corpus directory, no pipeline</td><td class="k">url depth out budget allow</td><td><span class="m m-b">&#9679;</span></td></tr>
+<tr><td class="k">analyse-corpus</td><td>Proposes URI patterns and ruleset coverage from a crawl</td><td class="k">dir min_pages</td><td><span class="m m-b">&#9679;</span></td></tr>
+</tbody></table></div>
+<p>Job arguments are a validated map, never a shell string: each
+<code>JobParam</code> carries an optional regex the value must match in full
+(<code>plugin.rs:804</code>). <code>deep-crawl</code>&rsquo;s budget is clamped by a
+<code>HARD_CEILING = 50,000</code> regardless of what the caller asks for.</p>
+</section>
+
+<section id="data">
+<h2><span class="num">4</span>Data model</h2>
+<p class="lede">Sixteen tables in one collapsed migration plus one addendum. The schema
+was sixteen files; they were collapsed because answering &ldquo;what columns does this
+table have?&rdquo; meant reading three of them and applying two removals in your head.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 500" role="img" aria-label="Sixteen tables in three groups, with their relationships and cardinality">
+<defs>
+<marker id="er-one" viewBox="0 0 10 12" refX="9" refY="6" markerWidth="9" markerHeight="11" orient="auto">
+  <path d="M8 1 L8 11" stroke="context-stroke" stroke-width="1.4" fill="none"/></marker>
+<marker id="er-many" viewBox="0 0 12 12" refX="11" refY="6" markerWidth="10" markerHeight="10" orient="auto">
+  <path d="M11 1 L1 6 L11 11 M1 6 L11 6" stroke="context-stroke" stroke-width="1.3" fill="none"/></marker>
+</defs>
+
+<rect x="14" y="26" width="256" height="212" rx="6" fill="none" stroke="var(--cat)"
+ stroke-dasharray="5 4"/>
+<text x="26" y="44" class="lb" fill="var(--cat)">THE CATALOG &mdash; what a thing IS</text>
+<text x="26" y="58" class="lb" fill="var(--cat)">editable at runtime, so rows not schema</text>
+
+<g stroke="var(--cat)">
+<rect x="30" y="68" width="104" height="44" rx="3" fill="var(--cat-bg)"/>
+<text x="82" y="86" text-anchor="middle" class="bx">objtype</text>
+<text x="82" y="102" text-anchor="middle" class="lb">article, person…</text>
+<rect x="152" y="68" width="104" height="44" rx="3" fill="var(--cat-bg)"/>
+<text x="204" y="86" text-anchor="middle" class="bx">reltype</text>
+<text x="204" y="102" text-anchor="middle" class="lb">authored_by…</text>
+<rect x="30" y="150" width="104" height="44" rx="3" fill="var(--cat-bg)"/>
+<text x="82" y="168" text-anchor="middle" class="bx">prop</text>
+<text x="82" y="184" text-anchor="middle" class="lb">ordered</text>
+<rect x="152" y="150" width="104" height="44" rx="3" fill="var(--cat-bg)"/>
+<text x="204" y="168" text-anchor="middle" class="bx">sprop</text>
+<text x="204" y="184" text-anchor="middle" class="lb">shared decls</text>
+</g>
+<path d="M82 112 V144" stroke="var(--cat)" stroke-width="1.3" marker-end="url(#er-many)"/>
+<path d="M204 112 V144" stroke="var(--cat)" stroke-width="1.3" marker-end="url(#er-many)"/>
+<path d="M152 172 H140" stroke="var(--cat)" stroke-width="1.3" stroke-dasharray="3 3"/>
+<text x="26" y="216" class="lb">prop.owner is record&lt;objtype | reltype&gt; &mdash; one</text>
+<text x="26" y="230" class="lb">table, because relationships have properties too</text>
+
+<rect x="292" y="26" width="290" height="286" rx="6" fill="none" stroke="var(--gra)"
+ stroke-dasharray="5 4"/>
+<text x="304" y="44" class="lb" fill="var(--gra)">THE GRAPH &mdash; what a crawl FOUND</text>
+<text x="304" y="58" class="lb" fill="var(--gra)">the only group the catalog types</text>
+
+<g stroke="var(--gra)">
+<rect x="330" y="76" width="128" height="52" rx="3" fill="var(--gra-bg)"/>
+<text x="394" y="96" text-anchor="middle" class="bx">object</text>
+<text x="394" y="112" text-anchor="middle" class="lb">EVERY extracted thing</text>
+<text x="394" y="124" text-anchor="middle" class="lb">kind tells them apart</text>
+<rect x="330" y="176" width="128" height="40" rx="3" fill="var(--gra-bg)"/>
+<text x="394" y="200" text-anchor="middle" class="bx">link</text>
+<rect x="472" y="120" width="96" height="40" rx="3" fill="var(--gra-bg)"/>
+<text x="520" y="144" text-anchor="middle" class="bx">tagged</text>
+<rect x="330" y="248" width="128" height="44" rx="3" fill="none" stroke-dasharray="4 3"/>
+<text x="394" y="266" text-anchor="middle" class="bx" fill="var(--muted)">located_in</text>
+<text x="394" y="282" text-anchor="middle" class="lb">no writer, no reader</text>
+</g>
+<path d="M360 128 C 330 148, 330 160, 358 172" stroke="var(--gra)" stroke-width="1.4"
+ marker-end="url(#er-many)"/>
+<path d="M428 128 C 458 148, 458 160, 430 172" stroke="var(--gra)" stroke-width="1.4"
+ marker-end="url(#er-many)"/>
+<text x="300" y="158" class="el" fill="var(--gra)">in</text>
+<text x="462" y="158" class="el" fill="var(--gra)">out</text>
+<path d="M458 106 H468" stroke="var(--gra)" stroke-width="1.3"/>
+<path d="M468 106 V116" stroke="var(--gra)" stroke-width="1.3" marker-end="url(#er-many)"/>
+<path d="M394 216 V242" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 3"/>
+
+<rect x="604" y="26" width="262" height="286" rx="6" fill="none" stroke="var(--inf)"
+ stroke-dasharray="5 4"/>
+<text x="616" y="44" class="lb" fill="var(--inf)">INFRASTRUCTURE &mdash; what rssa</text>
+<text x="616" y="58" class="lb" fill="var(--inf)">crawls, and how it went. Not findings.</text>
+
+<g stroke="var(--inf)">
+<rect x="620" y="72" width="110" height="40" rx="3" fill="var(--inf-bg)"/>
+<text x="675" y="96" text-anchor="middle" class="bx">domain</text>
+<rect x="620" y="148" width="110" height="44" rx="3" fill="var(--inf-bg)"/>
+<text x="675" y="166" text-anchor="middle" class="bx">uri</text>
+<text x="675" y="182" text-anchor="middle" class="lb">24 columns</text>
+<rect x="750" y="128" width="100" height="30" rx="3" fill="var(--inf-bg)"/>
+<text x="800" y="148" text-anchor="middle" class="bx">rule</text>
+<rect x="750" y="166" width="100" height="30" rx="3" fill="var(--inf-bg)"/>
+<text x="800" y="186" text-anchor="middle" class="bx">run</text>
+<rect x="750" y="204" width="100" height="30" rx="3" fill="var(--inf-bg)"/>
+<text x="800" y="224" text-anchor="middle" class="bx">observation</text>
+<rect x="750" y="242" width="100" height="30" rx="3" fill="var(--inf-bg)"/>
+<text x="800" y="262" text-anchor="middle" class="bx">subscription</text>
+<rect x="620" y="228" width="110" height="34" rx="3" fill="var(--inf-bg)"/>
+<text x="675" y="250" text-anchor="middle" class="bx">topic</text>
+<rect x="620" y="274" width="110" height="30" rx="3" fill="var(--inf-bg)"/>
+<text x="675" y="294" text-anchor="middle" class="bx">jrun</text>
+</g>
+<path d="M675 112 V142" stroke="var(--inf)" stroke-width="1.4" marker-end="url(#er-many)"/>
+<path d="M730 160 H744" stroke="var(--inf)" stroke-width="1.3" marker-end="url(#er-many)"/>
+<path d="M730 168 C 740 176, 740 178, 744 181" stroke="var(--inf)" stroke-width="1.3" marker-end="url(#er-many)"/>
+<path d="M730 176 C 740 196, 740 210, 744 219" stroke="var(--inf)" stroke-width="1.3" marker-end="url(#er-one)"/>
+<path d="M730 184 C 740 220, 740 248, 744 257" stroke="var(--inf)" stroke-width="1.3" marker-end="url(#er-one)"/>
+
+<path d="M614 170 H462" stroke="var(--inf)" stroke-width="1.5" marker-end="url(#er-many)"/>
+<rect x="500" y="176" width="74" height="14" fill="var(--paper)"/>
+<text x="537" y="187" text-anchor="middle" class="el" fill="var(--inf)">object.uri</text>
+<path d="M620 92 C 540 92, 500 96, 462 100" stroke="var(--inf)" stroke-width="1.5" marker-end="url(#er-many)"/>
+<rect x="512" y="80" width="88" height="14" fill="var(--paper)"/>
+<text x="556" y="91" text-anchor="middle" class="el" fill="var(--inf)">object.domain</text>
+<path d="M614 244 H576" stroke="var(--gra)" stroke-width="1.4" marker-end="url(#er-many)"/>
+<path d="M576 244 C 550 244, 540 168, 520 162" stroke="var(--gra)" stroke-width="1.4"/>
+
+<line x1="14" y1="336" x2="866" y2="336" stroke="var(--line)"/>
+<text x="14" y="360" class="lb">THE BOUNDARY BETWEEN THE GROUPS IS THE DESIGN.</text>
+<text x="14" y="382" class="lb">`domain` is INFRASTRUCTURE because it is a HOST &mdash; a unit of politeness and scheduling.</text>
+<text x="14" y="400" class="lb">The PUBLISHER is an `organization` in `object`. Those are genuinely two different things,</text>
+<text x="14" y="418" class="lb">and collapsing them is what makes a crawler's data model stop being a graph.</text>
+<text x="14" y="446" class="lb">Only the middle group is typed by the catalog, and only the middle group holds findings.</text>
+<text x="14" y="470" class="lb">`topic` is infrastructure too: curated vocabulary, not something a crawl discovered &mdash;</text>
+<text x="14" y="488" class="lb">which is why `-&gt;tagged-&gt;` is exempt from the catalog gate that fences `-&gt;link-&gt;`.</text>
+</svg>
+<figcaption>Cardinality is crow&rsquo;s-foot: a bar is one, a fork is many. Dashed
+outlines mark <code>located_in</code>, which is defined, indexed and cascaded but has no
+writer and no reader anywhere in the workspace.</figcaption>
+</figure>
+
+<div class="legend">
+<span><b>Group:</b></span>
+<span class="chip c-cat">catalog</span>
+<span class="chip c-gra">graph</span>
+<span class="chip c-inf">infrastructure</span>
+<span style="color:var(--muted)">Every table below is SCHEMAFULL. A field with no
+<code>DEFINE FIELD</code> is <em>silently discarded</em> on write &mdash; not a warning,
+not an error.</span>
+</div>
+
+<h3>The catalog</h3>
+
+<div class="tbl" id="t-objtype">
+<h3>objtype <span class="chip c-cat">catalog</span></h3>
+<p class="purpose">One row is an entity type. Four ship by default: <code>article</code>,
+<code>person</code>, <code>organization</code>, <code>place</code>.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">name</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>The kind written on every object of this type</td></tr>
+<tr><td class="k">label</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Display name</td></tr>
+<tr><td class="k">description</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Prose for the rules pane</td></tr>
+<tr><td class="k">identity</td><td class="k">array&lt;string&gt;</td><td class="k">[]</td><td></td><td>Property names composing the identity key. <code>article</code> is empty &mdash; its key is a content fingerprint</td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td>Never written by Rust; schema default only</td></tr>
+</tbody></table></div>
+<h4>Indexes</h4>
+<p class="wr">objtype_name (name) UNIQUE &mdash; serves every lookup by kind</p>
+<h4>Writers &middot; readers &middot; lifecycle</h4>
+<p class="wr">write: CatalogRepo::write <code>catalog.rs:220</code> (UPSERT) &middot;
+seed_default <code>:181</code><br>
+read: CatalogRepo::load <code>catalog.rs:82</code>, cached in <code>Store</code> and
+re-read by <code>reload_catalog()</code><br>
+lifecycle: seeded once into an empty database from <code>default_catalog()</code>; never pruned</p>
+</div>
+
+<div class="tbl" id="t-prop">
+<h3>prop <span class="chip c-cat">catalog</span></h3>
+<p class="purpose">One property of an entity type <em>or</em> of a relation type. One
+table for both, because relationships carry properties and they are the same thing.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">owner</td><td class="k">record&lt;objtype | reltype&gt;</td><td>&mdash;</td><td class="k">IDX</td><td>Which type declares it</td></tr>
+<tr><td class="k">name</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE(owner,name)</td><td>The key a rule targets and an item carries</td></tr>
+<tr><td class="k">kind</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td></td><td>string/text/int/float/bool/datetime/url &mdash; drives normalization</td></tr>
+<tr><td class="k">column</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Which of the eight indexed spine columns it binds, if any</td></tr>
+<tr><td class="k">position</td><td class="k">int</td><td class="k">0</td><td class="k">IDX(owner,position)</td><td>Declared order &mdash; drives the rules pane, rendering and identity composition</td></tr>
+<tr><td class="k">required</td><td class="k">bool</td><td class="k">false</td><td></td><td>Absent at construction time is a refusal</td></tr>
+<tr><td class="k">many</td><td class="k">bool</td><td class="k">false</td><td></td><td>Holds a list; rules union rather than short-circuit</td></tr>
+<tr><td class="k">shared</td><td class="k">bool</td><td class="k">false</td><td></td><td>Takes its kind and column from an <code>sprop</code> of the same name</td></tr>
+</tbody></table></div>
+<h4>Indexes</h4>
+<p class="wr">prop_order (owner, position) &mdash; the ordered read<br>
+prop_unique (owner, name) UNIQUE &mdash; one declaration per name per type</p>
+<h4>Writers &middot; readers &middot; lifecycle</h4>
+<p class="wr">write: <code>CatalogRepo::write_properties catalog.rs:337</code> &mdash;
+DELETE by owner then CREATE each, so a rewrite replaces rather than appends<br>
+read: <code>CatalogRepo::load catalog.rs:82</code>, in one three-statement query with
+objtype and reltype</p>
+<div class="note"><p><b>Ordered, never a map.</b> <code>position</code> is why
+<code>TypeDef::properties</code> is a <code>Vec</code> and not a
+<code>BTreeMap</code> keyed by name. Sorting by name would make an object&rsquo;s identity
+key depend on spelling.</p></div>
+</div>
+
+<div class="tbl" id="t-sprop">
+<h3>sprop <span class="chip c-cat">catalog</span></h3>
+<p class="purpose">A property declaration several types reuse, so they cannot drift. Two
+ship: <code>name</code> (string &rarr; Title) and <code>homepage</code> (url &rarr; Url).</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">name</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>Matched by name from a <code>prop</code> with <code>shared = true</code></td></tr>
+<tr><td class="k">kind</td><td class="k">string</td><td>&mdash;</td><td></td><td>Overwrites the borrowing property&rsquo;s kind at load</td></tr>
+<tr><td class="k">column</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Overwrites the borrowing property&rsquo;s column</td></tr>
+<tr><td class="k">description</td><td class="k">none | string</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td>Never written by Rust</td></tr>
+</tbody></table></div>
+<h4>Indexes</h4>
+<p class="wr">sprop_name (name) UNIQUE</p>
+<h4>Writers &middot; readers</h4>
+<p class="wr">write: <code>catalog.rs:243</code> (UPSERT) &middot; read: a second SELECT at
+<code>catalog.rs:156</code>, after the other three &mdash; shared declarations must be in
+hand before a borrowing property can be resolved</p>
+</div>
+
+<div class="tbl" id="t-reltype">
+<h3>reltype <span class="chip c-cat">catalog</span></h3>
+<p class="purpose">One row declares that an edge of a given name may exist between given
+endpoints. Five ship: <code>mentions</code>, <code>authored_by</code>,
+<code>published_by</code>, <code>works_for</code>, <code>same_as</code>.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">name</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>Written to <code>link.kind</code></td></tr>
+<tr><td class="k">from_types</td><td class="k">array&lt;record&lt;objtype&gt;&gt;</td><td class="k">[]</td><td></td><td>Allowed source kinds. Named <code>from_types</code>, not <code>from</code> &mdash; see the note below</td></tr>
+<tr><td class="k">to_types</td><td class="k">array&lt;record&lt;objtype&gt;&gt;</td><td class="k">[]</td><td></td><td>Allowed target kinds</td></tr>
+<tr><td class="k">cardinality</td><td class="k">string</td><td class="k">'many_to_many'</td><td></td><td>Enforced before the write by <code>Links::cardinality_allows</code></td></tr>
+<tr><td class="k">from_property</td><td class="k">none | string</td><td class="k">none</td><td></td><td>The declarative promotion hook: which source property becomes the target object</td></tr>
+<tr><td class="k">label</td><td class="k">none | string</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td>Never written by Rust</td></tr>
+</tbody></table></div>
+<h4>Indexes</h4>
+<p class="wr">reltype_name (name) UNIQUE</p>
+<div class="note"><p><b>Two naming traps this table encodes.</b> A column may not be called
+<code>type</code> &mdash; <code>type::</code> is SurrealQL&rsquo;s function namespace and
+every query already uses <code>type::thing(...)</code>; hence <code>kind</code>
+throughout. And <code>from</code>/<code>to</code> are reserved in the same way, hence
+<code>from_types</code>/<code>to_types</code>.</p></div>
+<h4>Shipped promotions</h4>
+<p class="wr">authored_by: <code>article.author &rarr; person.full_name</code> &middot;
+published_by: <code>article.publisher &rarr; organization.name</code><br>
+Only two, because promotion requires exactly one target type whose <code>identity</code>
+is exactly one property. <code>place</code> declares <code>["name","country"]</code>
+deliberately &mdash; there is a Springfield in most countries &mdash; so it can never be
+promoted into from a bare string.</p>
+</div>
+
+<h3>The graph</h3>
+
+<div class="tbl" id="t-object">
+<h3>object <span class="chip c-gra">graph</span></h3>
+<p class="purpose">Every extracted thing. One row is one article, person, organization or
+place &mdash; one table, not one per type, with <code>kind</code> telling them apart.</p>
+<div class="note"><p><b>Why one table.</b> Types come from rows and change between runs. A
+table per type would be DDL generated from data, cross-type queries would be a
+<code>UNION</code> that grows, and the edge table&rsquo;s <code>IN</code>/<code>OUT</code>
+lists would grow with it. The eight <em>bindable</em> columns below are a closed set
+mirrored by the <code>Column</code> enum in <code>rssa-core</code>: a property chooses
+among them and can never create one, which is what lets adding a type never be a schema
+change.</p></div>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">kind</td><td class="k">string</td><td class="k">'article'</td><td class="k">IDX</td><td>Which <code>objtype</code> this is</td></tr>
+<tr><td class="k">key</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>blake3 fingerprint, or a composed identity key. Every object must have one &mdash; two <code>NONE</code>s collide under a UNIQUE index</td></tr>
+<tr><td class="k">uri</td><td class="k">record&lt;uri&gt;</td><td>&mdash;</td><td class="k">IDX(uri,published_at)</td><td>Which URI produced it</td></tr>
+<tr><td class="k">domain</td><td class="k">record&lt;domain&gt;</td><td>&mdash;</td><td></td><td>Denormalized host, for filtering without a join</td></tr>
+<tr><td class="k">title</td><td class="k">string</td><td class="k">''</td><td class="k">FULLTEXT</td><td><em>bindable spine</em> &mdash; BM25(1.2,0.75), analyzer <code>rssa_en</code></td></tr>
+<tr><td class="k">summary</td><td class="k">none | string</td><td class="k">none</td><td class="k">FULLTEXT</td><td><em>bindable spine</em> &mdash; the second half of a search score</td></tr>
+<tr><td class="k">content</td><td class="k">none | string</td><td class="k">none</td><td></td><td><em>bindable spine</em> &mdash; deliberately <strong>not</strong> indexed</td></tr>
+<tr><td class="k">author</td><td class="k">none | string</td><td class="k">none</td><td></td><td><em>bindable spine</em> &mdash; promoted to a <code>person</code></td></tr>
+<tr><td class="k">url</td><td class="k">string</td><td class="k">''</td><td></td><td><em>bindable spine</em></td></tr>
+<tr><td class="k">lang</td><td class="k">none | string</td><td class="k">none</td><td></td><td><em>bindable spine</em> &mdash; BCP-47</td></tr>
+<tr><td class="k">published_at</td><td class="k">none | datetime</td><td class="k">none</td><td class="k">IDX(uri,published_at)</td><td><em>bindable spine</em></td></tr>
+<tr><td class="k">categories</td><td class="k">array&lt;string&gt;</td><td class="k">[]</td><td></td><td><em>bindable spine</em> &mdash; the one <code>many</code> spine column</td></tr>
+<tr><td class="k">properties</td><td class="k">object FLEXIBLE</td><td class="k">{}</td><td></td><td>Every declared property that binds no column &mdash; unindexed, unsearchable</td></tr>
+<tr><td class="k">property_source</td><td class="k">object FLEXIBLE</td><td class="k">{}</td><td></td><td>Per-property provenance: which rule won each value, so a flag points at a selector</td></tr>
+<tr><td class="k">provenance</td><td class="k">array&lt;string&gt;</td><td class="k">[]</td><td></td><td>Which downloaders contributed</td></tr>
+<tr><td class="k">extra</td><td class="k">object FLEXIBLE</td><td class="k">{}</td><td></td><td>Untyped remainder &mdash; today, media enclosures</td></tr>
+<tr><td class="k">fetched_at</td><td class="k">datetime</td><td class="k">time::now()</td><td class="k">IDX</td><td>Drives retention</td></tr>
+<tr><td class="k">read</td><td class="k">bool</td><td class="k">false</td><td></td><td>Reader state</td></tr>
+<tr><td class="k">starred</td><td class="k">bool</td><td class="k">false</td><td></td><td>Reader state &mdash; starred objects are never pruned</td></tr>
+</tbody></table></div>
+<h4>Projection &mdash; not a column</h4>
+<p class="wr"><code>topics</code> comes from <code>-&gt;tagged-&gt;topic AS topics</code>
+in <code>SELECT_OBJECT</code>. A bare <code>SELECT *</code> returns an object whose tags
+have silently vanished, so <code>ObjectRow.topics</code> is non-optional and such a query
+fails to decode.</p>
+<h4>Indexes</h4>
+<p class="wr">object_key (key) UNIQUE &middot; object_kind (kind) &middot; object_fetched
+(fetched_at) &middot; object_uri_pub (uri, published_at) &middot; object_search_title and
+object_search_summary, both FULLTEXT BM25 with HIGHLIGHTS<br>
+<code>Store::explain()</code> exists so <code>queries_use_their_indexes.rs</code> can
+assert a query is actually index-backed &mdash; an unindexed query returns exactly the
+right rows.</p>
+<h4>Writers</h4>
+<p class="wr">INSERT: <code>Objects::insert objects.rs:357</code> &mdash; the only
+<code>CREATE object</code> in the workspace<br>
+UPDATE: <code>Objects::upsert :969</code> (merge, nine columns) &middot;
+<code>set_flags :732</code> (read, starred)<br>
+DELETE: <code>delete :1004</code>, <code>prune_before :1021</code> &mdash; both take the
+edges in the same transaction</p>
+<h4>Readers</h4>
+<p class="wr">get, list, scan_after (keyset), existing_keys, stored_by, search, id_by_key,
+count, count_since &mdash; all through <code>SELECT_OBJECT</code></p>
+<h4>Lifecycle</h4>
+<p class="wr">Created by the <code>surrealdb</code> exporter through the catalog gate;
+merged by <code>upsert</code> on <code>key</code> collision; pruned by
+<code>retention.objects</code> (default <code>"0s"</code> &mdash; off) in batches of 1000,
+which also decrements <code>uri.object_count</code>. Deleting a record does <em>not</em>
+delete its graph edges by default for record links, which is why the cascade lists exist
+and are checked against the migration by a test.</p>
+</div>
+
+<div class="tbl" id="t-link">
+<h3>link <span class="chip c-gra">graph</span> <span class="lb">RELATION IN object OUT object</span></h3>
+<p class="purpose">A typed edge between two objects. One row is one assertion, e.g.
+<em>this article was authored by that person</em>.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">in</td><td class="k">record&lt;object&gt;</td><td>&mdash;</td><td class="k">UNIQUE(in,out,kind)</td><td>Source. Renamed <code>from</code> in Rust via <code>#[surreal(rename)]</code></td></tr>
+<tr><td class="k">out</td><td class="k">record&lt;object&gt;</td><td>&mdash;</td><td class="k">UNIQUE(in,out,kind)</td><td>Target, renamed <code>to</code></td></tr>
+<tr><td class="k">kind</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">IDX</td><td>Must name a <code>reltype</code></td></tr>
+<tr><td class="k">properties</td><td class="k">object FLEXIBLE</td><td class="k">{}</td><td></td><td>Edge properties, declared on the <code>reltype</code>. No column spine &mdash; a relation property bound to a column is refused by <code>Catalog::validate</code></td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td>Never written by Rust; schema default only</td></tr>
+</tbody></table></div>
+<h4>Indexes</h4>
+<p class="wr">link_edge (in, out, kind) UNIQUE &mdash; makes a repeated assertion idempotent
+&middot; link_kind (kind)</p>
+<h4>Writers &middot; readers</h4>
+<p class="wr">write: <code>Links::relate links.rs:147</code> &mdash; the only
+<code>-&gt;link-&gt;</code> anywhere, taking a <code>ValidEdge</code> and nothing else.
+Cardinality is checked in front of the write, returning an error rather than
+overwriting.<br>
+read: <code>out_of</code>, <code>into_object</code>, <code>scan_after</code>,
+<code>count</code></p>
+</div>
+
+<div class="tbl" id="t-tagged">
+<h3>tagged <span class="chip c-gra">graph</span> <span class="lb">RELATION IN object OUT topic</span></h3>
+<p class="purpose">An object is about a topic, <em>to a degree</em>. One row is one tag.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">in</td><td class="k">record&lt;object&gt;</td><td>&mdash;</td><td class="k">UNIQUE(in,out)</td><td>The object</td></tr>
+<tr><td class="k">out</td><td class="k">record&lt;topic&gt;</td><td>&mdash;</td><td class="k">UNIQUE(in,out) &middot; IDX(out,score)</td><td>The topic</td></tr>
+<tr><td class="k">score</td><td class="k">float</td><td class="k">1f <code class="p">ASSERT 0..=1</code></td><td class="k">IDX(out,score)</td><td>How much of this object is this topic</td></tr>
+<tr><td class="k">automatic</td><td class="k">bool</td><td class="k">false</td><td></td><td>Applied by a classifier rather than a person</td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td>Never written by Rust</td></tr>
+</tbody></table></div>
+<h4>Indexes</h4>
+<p class="wr">tagged_edge (in, out) UNIQUE &middot; tagged_score
+<strong>(out, score)</strong> &mdash; and the order is the point: every query about a
+degree is a degree <em>of something</em> (&ldquo;politics above 0.4&rdquo;), so the topic
+leads and the range follows.</p>
+<div class="note"><p><b>Why a degree at all.</b> A story is rarely about one thing: it is
+mostly politics and somewhat economics, and a reader who wants politics wants the first
+and probably not the second. A tag without a degree reads as equally true, so a listing
+for a topic becomes everything that ever mentioned it. <code>1.0</code> for a tag a
+<em>person</em> applied is not a default standing in for &ldquo;unknown&rdquo; &mdash; a
+human saying an article is about politics is the answer, not a guess with a
+confidence.</p></div>
+<h4>Writers &middot; readers</h4>
+<p class="wr">write: <code>Objects::add_topic objects.rs:788</code> (RELATE) /
+<code>:794</code> (UPDATE if it exists) &middot; <code>remove_topic :822</code><br>
+read: the <code>SELECT_OBJECT</code> traversal, and <code>USAGE</code> from the topic side</p>
+</div>
+
+<div class="tbl" id="t-located">
+<h3>located_in <span class="chip c-gra">graph</span> <span class="m m-d">&#9675; designed only</span></h3>
+<p class="purpose">Declared as <code>RELATION IN domain | uri OUT object</code> with a
+role of <code>based_in</code> or <code>covers</code> &mdash; where a publication is, and
+where it reports on.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">in</td><td class="k">record&lt;domain | uri&gt;</td><td>&mdash;</td><td class="k">UNIQUE(in,out,role)</td><td>The host or feed</td></tr>
+<tr><td class="k">out</td><td class="k">record&lt;object&gt;</td><td>&mdash;</td><td class="k">UNIQUE(in,out,role)</td><td>A <code>place</code></td></tr>
+<tr><td class="k">role</td><td class="k">string</td><td class="k">'based_in' <code class="p">INSIDE ['based_in','covers']</code></td><td class="k">IDX</td><td></td></tr>
+<tr><td class="k">confidence</td><td class="k">float</td><td class="k">1f</td><td></td><td></td></tr>
+<tr><td class="k">asserted_by</td><td class="k">string</td><td class="k">'system'</td><td></td><td></td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td></td></tr>
+</tbody></table></div>
+<h4>Writers &middot; readers</h4>
+<p class="wr"><strong>None, and none.</strong> Its only appearances in Rust are the
+<code>OBJECT_EDGES</code> cascade list, two comments, and a negative assertion in
+<code>promotion.rs:396</code>. Defined, indexed, cascaded &mdash; and empty forever. See
+finding <a href="#f-located">F11</a>.</p>
+</div>
+
+<h3>Infrastructure</h3>
+
+<div class="tbl" id="t-domain">
+<h3>domain <span class="chip c-inf">infrastructure</span></h3>
+<p class="purpose">One row is a <strong>host</strong> &mdash; a unit of politeness and
+scheduling. Not the publisher: the publisher is an <code>organization</code> object.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">host</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>Lowercased, <strong>with the port</strong> &mdash; <code>example.com:8080</code> is a different server</td></tr>
+<tr><td class="k">title</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Site name. See finding <a href="#f-title">F5</a></td></tr>
+<tr><td class="k">lang</td><td class="k">none | string</td><td class="k">none</td><td class="k">IDX</td><td>BCP-47. <code>None</code> means unknown, not English &mdash; it is stamped onto objects in the merge lane, above detection</td></tr>
+<tr><td class="k">tags</td><td class="k">array&lt;string&gt;</td><td class="k">[]</td><td></td><td><code>no-feed</code>, <code>country:gbr</code> &mdash; <code>domain list --tag no-feed</code> is the scan queue</td></tr>
+<tr><td class="k">enabled</td><td class="k">bool</td><td class="k">true</td><td></td><td>Site-wide switch</td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td></td></tr>
+</tbody></table></div>
+<h4>Indexes</h4>
+<p class="wr">domain_host (host) UNIQUE &middot; domain_lang (lang)</p>
+<h4>Writers &middot; readers &middot; lifecycle</h4>
+<p class="wr">write: <code>ensure domains.rs:228</code> (crawl path) &middot;
+<code>create_full :271</code> (import path only) &middot; <code>set_language :315</code>,
+<code>set_tags :339</code>, <code>set_enabled :357</code><br>
+read: <code>list</code>, <code>list_filtered</code> (tag / substring / enabled, narrowed
+in the query and paged), <code>by_host</code>, <code>count</code><br>
+delete: <code>delete_cascade :389</code> takes edges, objects, rules, runs, observations,
+subscriptions, re-parents children and deletes the URIs, all in one transaction</p>
+</div>
+
+<div class="tbl" id="t-uri">
+<h3>uri <span class="chip c-inf">infrastructure</span></h3>
+<p class="purpose">One row is a fetchable thing on a schedule &mdash; a feed, an index
+page, a discovered child. The busiest table in the system.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">url</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>Natural identity; a duplicate create is reported as a skip</td></tr>
+<tr><td class="k">domain</td><td class="k">record&lt;domain&gt;</td><td>&mdash;</td><td class="k">IDX</td><td>Its host</td></tr>
+<tr><td class="k">parent</td><td class="k">none | record&lt;uri&gt;</td><td class="k">none</td><td class="k">IDX</td><td>Set when discovery found it; a delete re-parents children to <code>NONE</code> rather than orphaning them</td></tr>
+<tr><td class="k">title</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Adopted from the feed, capped at 200 chars</td></tr>
+<tr><td class="k">downloaders</td><td class="k">array&lt;string&gt;</td><td class="k">[]</td><td></td><td>Plugin names; several may run and their results merge</td></tr>
+<tr><td class="k">schedules</td><td class="k">array&lt;string&gt;</td><td class="k">[]</td><td></td><td>The expressions as typed &mdash; the scheduler plans one entry per pair</td></tr>
+<tr><td class="k">config</td><td class="k">object FLEXIBLE</td><td class="k">{}</td><td></td><td>Per-downloader options, keyed by plugin name</td></tr>
+<tr><td class="k">enabled</td><td class="k">bool</td><td class="k">true</td><td></td><td>Every seeded feed arrives <code>false</code></td></tr>
+<tr><td class="k">status</td><td class="k">string</td><td class="k">'new'</td><td class="k">IDX</td><td><code>new</code>/<code>ok</code>/<code>error</code>/<code>backoff</code>. <code>disabled</code> is <em>derived</em> on read from <code>enabled</code>, never stored</td></tr>
+<tr><td class="k">etag</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Conditional-GET validator, sent on every poll</td></tr>
+<tr><td class="k">last_modified</td><td class="k">none | string</td><td class="k">none</td><td></td><td>The other validator</td></tr>
+<tr><td class="k">last_run</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">next_run</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td>Persisted for the whole set at startup and reload, per-source otherwise</td></tr>
+<tr><td class="k">last_error</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Kept on success too, as a partial note</td></tr>
+<tr><td class="k">failure_count</td><td class="k">int</td><td class="k">0</td><td></td><td>Drives the backoff exponent; reset to 0 on success</td></tr>
+<tr><td class="k">backoff_until</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td>Checked by <code>is_runnable</code> at fire time</td></tr>
+<tr><td class="k">object_count</td><td class="k">int</td><td class="k">0</td><td></td><td>Incremented on store, decremented on prune</td></tr>
+<tr><td class="k">learned_schedule</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Written by the <code>optimise-schedule</code> job</td></tr>
+<tr><td class="k">learned_at</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">learned_reason</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Why the job chose it &mdash; so a surprising interval is explainable</td></tr>
+<tr><td class="k">extract_rules</td><td class="k">array&lt;object&gt; FLEXIBLE</td><td class="k">[]</td><td></td><td><strong>Dead.</strong> Superseded by the <code>rule</code> table; written as <code>[]</code> and overwritten on decode. See <a href="#f-extract">F12</a></td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td></td></tr>
+<tr><td class="k">updated_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td></td></tr>
+</tbody></table></div>
+<h4>Projection &mdash; not a column</h4>
+<p class="wr"><code>push_active</code> is derived per read by <code>SELECT_URI</code>:
+does an <code>active</code> subscription exist for this URI. Index-backed by
+<code>subscription_uri</code>, so it is a point lookup per row. It is never cached on the
+row, and a test pins that.</p>
+<h4>Indexes</h4>
+<p class="wr">uri_url (url) UNIQUE &middot; uri_domain (domain) &middot; uri_parent
+(parent) &middot; uri_status (status)</p>
+<h4>Writers</h4>
+<p class="wr"><code>create :209</code> &middot; <code>update_once :291</code> &middot;
+<code>set_cache_hints :350</code> &middot; <code>record_success :389</code> &middot;
+<code>add_objects :421</code> &middot; <code>set_learned_schedule :471</code> &middot;
+<code>record_failure :546</code> &middot; <code>record_failure_backoff :581</code> &middot;
+<code>set_next_run :603</code> &middot; the two cascades setting <code>parent = NONE</code></p>
+<h4>Readers</h4>
+<p class="wr">All through <code>decode</code>, which is the one door that attaches rules
+&mdash; <code>Uri::try_from</code> appears exactly once, inside it, and a test fails the
+build if a second decode path appears.</p>
+</div>
+
+<div class="tbl" id="t-rule">
+<h3>rule <span class="chip c-inf">infrastructure</span></h3>
+<p class="purpose">One extraction rule, flattened out of a nested tree. A rule with
+children narrows the document; a rule with a field assigns a property. Never both.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">uri</td><td class="k">record&lt;uri&gt;</td><td>&mdash;</td><td class="k">IDX &middot; IDX(uri,position)</td><td>Which URI owns it</td></tr>
+<tr><td class="k">parent</td><td class="k">none | record&lt;rule&gt;</td><td class="k">none</td><td class="k">IDX</td><td>The narrowing rule above it, rebuilt into a tree on read</td></tr>
+<tr><td class="k">position</td><td class="k">int</td><td>&mdash;</td><td class="k">IDX(uri,position)</td><td>Declaration order &mdash; breaks priority ties</td></tr>
+<tr><td class="k">field</td><td class="k">none | string</td><td class="k">none</td><td class="k">IDX</td><td>A property <em>name</em>, checked against the type at the API. Not an enum &mdash; <code>ItemField</code> is deleted</td></tr>
+<tr><td class="k">kind</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td></td><td><code>css</code>, <code>xpath</code>, <code>regex</code>, <code>attr</code>, <code>jsonld</code></td></tr>
+<tr><td class="k">value</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td></td><td>The selector, path or pattern. Backticked in SurrealQL &mdash; <code>value</code> is reserved</td></tr>
+<tr><td class="k">priority</td><td class="k">int</td><td class="k">0</td><td></td><td>Higher first; 0 is both floor and default, so an unprioritised set is a plain ordered list</td></tr>
+<tr><td class="k">validation</td><td class="k">none | string</td><td class="k">none</td><td></td><td>A regex the value must match, or the chain falls through to the next rule</td></tr>
+<tr><td class="k">normalizer</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Overrides the property kind&rsquo;s default normalizer</td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td>Never written by Rust</td></tr>
+</tbody></table></div>
+<h4>Writers &middot; readers &middot; lifecycle</h4>
+<p class="wr">write: <code>Rules::set rules.rs:117</code> &mdash; DELETE all for the URI,
+then CREATE each, atomically, so a rewrite replaces<br>
+read: <code>for_uris rules.rs:75</code>, batched by URI and ordered<br>
+lifecycle: cascaded away with the URI. A one-time idempotent backfill from the legacy
+<code>uri.extract_rules</code> array runs at connect, outside a migration so it is
+resumable</p>
+</div>
+
+<div class="tbl" id="t-run">
+<h3>run <span class="chip c-inf">infrastructure</span></h3>
+<p class="purpose">One fetch attempt of one URI. Pure bookkeeping, and pruned by default.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">uri</td><td class="k">record&lt;uri&gt;</td><td>&mdash;</td><td class="k">IDX(uri,started_at)</td><td></td></tr>
+<tr><td class="k">trigger</td><td class="k">string</td><td>&mdash;</td><td></td><td><code>schedule</code>, <code>manual</code>, <code>scan</code>, <code>startup</code></td></tr>
+<tr><td class="k">status</td><td class="k">string</td><td>&mdash;</td><td></td><td><code>running</code>, <code>ok</code>, <code>unchanged</code>, <code>failed</code>, <code>skipped</code></td></tr>
+<tr><td class="k">started_at</td><td class="k">datetime</td><td class="k">time::now()</td><td class="k">IDX</td><td></td></tr>
+<tr><td class="k">finished_at</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">objects_found</td><td class="k">int</td><td class="k">0</td><td></td><td></td></tr>
+<tr><td class="k">objects_new</td><td class="k">int</td><td class="k">0</td><td></td><td></td></tr>
+<tr><td class="k">error</td><td class="k">none | string</td><td class="k">none</td><td></td><td>Kept on success as a partial note</td></tr>
+</tbody></table></div>
+<h4>Indexes &middot; writers &middot; lifecycle</h4>
+<p class="wr">run_started (started_at) &middot; run_uri_started (uri, started_at)<br>
+write: <code>Runs::start runs.rs:26</code>, <code>finish :52</code> &mdash; both from the
+bookkeeper<br>
+lifecycle: pruned by <code>retention.runs</code>, default <code>30d</code>, in batches of
+1000</p>
+</div>
+
+<div class="tbl" id="t-obs">
+<h3>observation <span class="chip c-inf">infrastructure</span></h3>
+<p class="purpose">One row per URI: run history folded into a compact behavioural
+profile, so <code>optimise-schedule</code> need not re-read every run.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">uri</td><td class="k">record&lt;uri&gt;</td><td>&mdash;</td><td class="k">UNIQUE</td><td>One row per URI, keyed on the URI id</td></tr>
+<tr><td class="k">fetches</td><td class="k">int</td><td class="k">0</td><td></td><td>Total attempts</td></tr>
+<tr><td class="k">yielded</td><td class="k">int</td><td class="k">0</td><td></td><td>Attempts that produced something</td></tr>
+<tr><td class="k">objects_new</td><td class="k">int</td><td class="k">0</td><td></td><td></td></tr>
+<tr><td class="k">unchanged</td><td class="k">int</td><td class="k">0</td><td></td><td>304s &mdash; the signal that the interval is too tight</td></tr>
+<tr><td class="k">empty_ok</td><td class="k">int</td><td class="k">0</td><td></td><td>Fetched fine, found nothing</td></tr>
+<tr><td class="k">failed</td><td class="k">int</td><td class="k">0</td><td></td><td></td></tr>
+<tr><td class="k">hour_of_week</td><td class="k">array&lt;int&gt;</td><td class="k">[]</td><td></td><td>168 buckets &mdash; when this publisher actually publishes</td></tr>
+<tr><td class="k">first_seen</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">last_yield</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">folded_through</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td>Watermark, so a fold is resumable and idempotent</td></tr>
+</tbody></table></div>
+<h4>Writers &middot; readers</h4>
+<p class="wr">write: one <code>UPSERT observations.rs:253</code> writing every column
+&middot; read: <code>get</code>, <code>list</code>, and <code>fold</code> which walks
+<code>Runs::since(folded_through)</code></p>
+</div>
+
+<div class="tbl" id="t-sub">
+<h3>subscription <span class="chip c-inf">infrastructure</span></h3>
+<p class="purpose">WebSub state for one URI. Its <code>state</code> decides whether that
+feed is polled at all, which is why every wrong answer here is silent.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">uri</td><td class="k">record&lt;uri&gt;</td><td>&mdash;</td><td class="k">UNIQUE</td><td>One subscription per URI</td></tr>
+<tr><td class="k">hub</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td></td><td>The hub URL from <code>rel="hub"</code></td></tr>
+<tr><td class="k">topic</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td></td><td>From <code>rel="self"</code>, <strong>not</strong> the fetched URL &mdash; the wrong one verifies and never delivers</td></tr>
+<tr><td class="k">secret</td><td class="k">string</td><td>&mdash;</td><td></td><td>HMAC key. Never rides along with the model; read by its own accessor</td></tr>
+<tr><td class="k">state</td><td class="k">string</td><td class="k">'discovered' <code class="p">INSIDE [5]</code></td><td class="k">IDX</td><td>Only <code>active</code> suppresses polling</td></tr>
+<tr><td class="k">lease_expires_at</td><td class="k">none | datetime</td><td class="k">none</td><td class="k">IDX</td><td>What the hub <em>granted</em>, not what was asked</td></tr>
+<tr><td class="k">requested_at</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td>Start of the 1h verification window</td></tr>
+<tr><td class="k">deliveries</td><td class="k">int</td><td class="k">0</td><td></td><td></td></tr>
+<tr><td class="k">last_delivery_at</td><td class="k">none | datetime</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">last_error</td><td class="k">none | string</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td></td></tr>
+</tbody></table></div>
+<h4>Indexes &middot; writers</h4>
+<p class="wr">subscription_uri (uri) UNIQUE &mdash; also what makes the
+<code>push_active</code> projection a point lookup &middot; subscription_state (state)
+&middot; subscription_lease (lease_expires_at) for the renewal sweep<br>
+write: <code>discovered</code>, <code>create</code>, <code>requested</code>,
+<code>activate</code>, <code>record_delivery</code>, <code>fail</code> &mdash; one method
+per transition</p>
+</div>
+
+<div class="tbl" id="t-topic">
+<h3>topic <span class="chip c-inf">infrastructure</span></h3>
+<p class="purpose">The tag vocabulary. Curated, not discovered &mdash; which is why a
+topic is not an <code>object</code> and <code>tagged</code> is not fenced by the catalog
+gate.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">name</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>As typed</td></tr>
+<tr><td class="k">slug</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ''</code></td><td class="k">UNIQUE</td><td>Derived; lookups accept either</td></tr>
+<tr><td class="k">description</td><td class="k">none | string</td><td class="k">none</td><td></td><td></td></tr>
+<tr><td class="k">created_at</td><td class="k">datetime</td><td class="k">time::now()</td><td></td><td></td></tr>
+</tbody></table></div>
+<h4>Projection &mdash; not a column</h4>
+<p class="wr"><code>usage</code> is <code>array::len(&lt;-tagged) AS usage</code>. Like
+<code>topics</code>, the row field is non-optional so a query that forgets it fails to
+decode.</p>
+<h4>Writers &middot; lifecycle</h4>
+<p class="wr"><code>create</code>, <code>set_description</code>, <code>rename</code>
+(rewrites both name and slug); <code>delete</code> takes the <code>tagged</code> edges in
+the same transaction</p>
+</div>
+
+<div class="tbl" id="t-jrun">
+<h3>jrun <span class="chip c-inf">infrastructure</span> <span class="lb">migration 0002</span></h3>
+<p class="purpose">What a job did, after whoever asked has gone. A job may take an hour
+and the request that started it returns immediately, so without this &ldquo;did that job
+work?&rdquo; has no answer once the client disconnects.</p>
+<div class="sc"><table>
+<thead><tr><th>Column</th><th>Type</th><th>Default</th><th>Key</th><th>Meaning</th></tr></thead>
+<tbody>
+<tr><td class="k">job</td><td class="k">string</td><td>&mdash; <code class="p">ASSERT != ""</code></td><td class="k">IDX(job,started_at)</td><td>Plugin name</td></tr>
+<tr><td class="k">args</td><td class="k">object FLEXIBLE</td><td class="k">{}</td><td></td><td>What the caller supplied, already validated against declared params. Kept because &ldquo;deleted four thousand objects&rdquo; differs from &ldquo;ran&rdquo; by <code>delete=true</code></td></tr>
+<tr><td class="k">status</td><td class="k">string</td><td class="k">"running"</td><td></td><td><code>running</code>, then ok / failed / cancelled</td></tr>
+<tr><td class="k">started_at</td><td class="k">datetime</td><td class="k">time::now()</td><td class="k">IDX</td><td>Never written by Rust</td></tr>
+<tr><td class="k">finished_at</td><td class="k">option&lt;datetime&gt;</td><td class="k">NONE</td><td></td><td></td></tr>
+<tr><td class="k">summary</td><td class="k">option&lt;string&gt;</td><td class="k">NONE</td><td></td><td>The job&rsquo;s own account of itself</td></tr>
+<tr><td class="k">detail</td><td class="k">object FLEXIBLE</td><td class="k">{}</td><td></td><td>Structured outcome</td></tr>
+<tr><td class="k">error</td><td class="k">option&lt;string&gt;</td><td class="k">NONE</td><td></td><td></td></tr>
+</tbody></table></div>
+<h4>Writers &middot; lifecycle</h4>
+<p class="wr"><code>start :87</code> before the job runs &middot; <code>finish :116</code>
+&middot; <code>abandon_open :173</code>, called at every startup to close
+<code>running</code> rows the last shutdown interrupted<br>
+Never pruned &mdash; <code>retention</code> has no key for it.</p>
+</div>
+
+<h3>Migrations</h3>
+<p>Migrations are embedded at compile time, not discovered on disk:
+<code>MIGRATIONS</code> is a hand-maintained static array that <code>include_str!</code>s
+each file (<code>migrate.rs:21</code>). The runner bootstraps <code>_migration</code>
+itself, then applies each unapplied version <strong>and its version record in one
+transaction</strong> &mdash; a migration and the record that it ran are the definition of
+a cascade. Errors are read through <code>repo::failures</code> with
+<code>"not executed due to"</code> wrappers filtered out, because a hundred-statement
+transaction produces one wrapper per statement.</p>
+<div class="note"><p><b>Adding to the schema.</b> Add a numbered migration beside
+<code>0001</code>; do not edit it. It runs once, on an empty database, so a change there
+reaches nobody who has already run it. <code>0002</code> uses
+<code>IF NOT EXISTS</code> on every statement; <code>0001</code> deliberately does not.
+And remember that a model field with no <code>DEFINE FIELD</code> is discarded in
+silence &mdash; which is what
+<code>schemafull_fields_are_defined.rs</code> and <code>catalog_bindings_are_real.rs</code>
+exist to catch, by parsing these files and checking both ends against each other.</p></div>
+</section>
+
+<section id="flows">
+<h2><span class="num">5</span>Data flows</h2>
+
+<h3>5.1 &nbsp;A scheduled poll becomes objects</h3>
+<figure class="d">
+<svg viewBox="0 0 880 470" role="img" aria-label="Ten numbered steps from a cron tick to stored objects, across seven lanes">
+<defs><marker id="ar-f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+
+<g class="lb">
+<text x="72" y="20" text-anchor="middle">scheduler</text>
+<text x="196" y="20" text-anchor="middle">download</text>
+<text x="326" y="20" text-anchor="middle">http stack</text>
+<text x="450" y="20" text-anchor="middle">merge</text>
+<text x="574" y="20" text-anchor="middle">pipeline</text>
+<text x="694" y="20" text-anchor="middle">export</text>
+<text x="818" y="20" text-anchor="middle">store</text>
+</g>
+<g stroke="var(--line)" stroke-dasharray="3 4">
+<line x1="72" y1="30" x2="72" y2="404"/><line x1="196" y1="30" x2="196" y2="404"/>
+<line x1="326" y1="30" x2="326" y2="404"/><line x1="450" y1="30" x2="450" y2="404"/>
+<line x1="574" y1="30" x2="574" y2="404"/><line x1="694" y1="30" x2="694" y2="404"/>
+<line x1="818" y1="30" x2="818" y2="404"/>
+</g>
+
+<g fill="var(--acc)"><circle cx="20" cy="52" r="9"/><circle cx="20" cy="88" r="9"/>
+<circle cx="20" cy="124" r="9"/><circle cx="20" cy="160" r="9"/><circle cx="20" cy="204" r="9"/>
+<circle cx="20" cy="248" r="9"/><circle cx="20" cy="292" r="9"/><circle cx="20" cy="330" r="9"/>
+<circle cx="20" cy="368" r="9"/></g>
+<g class="el" fill="var(--paper)" text-anchor="middle" font-weight="600">
+<text x="20" y="56">1</text><text x="20" y="92">2</text><text x="20" y="128">3</text>
+<text x="20" y="164">4</text><text x="20" y="208">5</text><text x="20" y="252">6</text>
+<text x="20" y="296">7</text><text x="20" y="334">8</text><text x="20" y="372">9</text></g>
+
+<path d="M72 52 H190" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-f1)"/>
+<text x="78" y="46" class="el">FetchJob &mdash; try_send, cap 1024</text>
+
+<path d="M196 88 H320" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-f1)"/>
+<text x="202" y="82" class="el">2 permits: per-host, then global</text>
+
+<path d="M326 124 H400" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-f1)"/>
+<text x="332" y="118" class="el">conditional GET with the URI&rsquo;s etag</text>
+<text x="332" y="140" class="lb">cache &rarr; politeness &rarr; robots &rarr; wire</text>
+
+<path d="M326 160 H196" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="5 4"
+ marker-end="url(#ar-f1)"/>
+<text x="202" y="154" class="el" fill="var(--muted)">304 &rarr; reports, contributes nothing</text>
+
+<path d="M196 204 H444" stroke="var(--acc)" stroke-width="1.8" marker-end="url(#ar-f1)"/>
+<text x="202" y="198" class="el">DownloadResult &mdash; send().await, cap 512. One per (job, downloader)</text>
+
+<path d="M450 248 H568" stroke="var(--acc)" stroke-width="1.8" marker-end="url(#ar-f1)"/>
+<text x="456" y="242" class="el">Batch &mdash; waits until reported &ge; expected</text>
+<text x="456" y="264" class="lb">RawItem &rarr; Item &rarr; Object, values normalized by property KIND</text>
+
+<path d="M574 292 H688" stroke="var(--acc)" stroke-width="1.8" marker-end="url(#ar-f1)"/>
+<text x="580" y="286" class="el">fields &rarr; normalize &rarr; fingerprint &rarr; dedupe &rarr; language</text>
+<text x="580" y="308" class="lb">each stage sees only the types it declared</text>
+
+<path d="M694 330 H812" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-f1)"/>
+<text x="700" y="324" class="el">Catalog::object &rarr; Objects::upsert on `key`</text>
+
+<path d="M818 368 H80" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="5 4"
+ marker-end="url(#ar-f1)"/>
+<text x="120" y="362" class="el" fill="var(--muted)">ObjectsStored + RunFinished &rarr; bookkeeper &rarr; run row, backoff reset, next_run</text>
+
+<line x1="14" y1="414" x2="866" y2="414" stroke="var(--line)"/>
+<text x="14" y="434" class="lb">DURABLE at step 8, and only there. Everything before it is in memory and dies with the process.</text>
+<text x="14" y="454" class="lb">BOUNDED at 1 (1024, drops), 2 (2 and 16), 3 (20s + 60s job budget), 5 (512), 6 (256) &mdash; and NOT bounded at 7.</text>
+</svg>
+<figcaption>Steps 1&ndash;3 are the only ones that touch the network. Step 4 is the common
+case in steady state: a 304 means the feed is unchanged, so the downloader reports without
+contributing and the batch is empty. Nothing measures elapsed time from step 1 &mdash; see
+finding F8.</figcaption>
+</figure>
+<p><strong>Walkthrough.</strong>
+<code>scheduler::dispatch :551</code> &rarr;
+<code>download::run :90</code> &rarr;
+<code>Pool::acquire :209</code> &rarr;
+<code>fetch_one :268</code> &rarr;
+<code>http::policed :429</code> &rarr;
+<code>merge::run :68</code> &rarr;
+<code>to_item :648</code> / <code>to_object :713</code> &rarr;
+<code>Pipeline::process :46</code> &rarr;
+<code>export::export_batch :49</code> &rarr;
+<code>exporters/store.rs:49</code> &rarr;
+<code>Objects::upsert :928</code> &rarr;
+<code>bookkeeper::record_outcome :275</code>.</p>
+
+<h3>5.2 &nbsp;Creating a feed, and why the scheduler notices</h3>
+<figure class="d">
+<svg viewBox="0 0 880 190" role="img" aria-label="A create flows from CLI to API to store and then down the command channel to the scheduler">
+<defs><marker id="ar-f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="14" y="46" width="118" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="73" y="66" text-anchor="middle" class="bx">rssa feed create</text>
+<text x="73" y="82" text-anchor="middle" class="lb">-s '@hourly'</text>
+<path d="M132 69 H184" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-f2)"/>
+<text x="158" y="61" text-anchor="middle" class="el">POST</text>
+
+<rect x="188" y="34" width="150" height="70" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="263" y="54" text-anchor="middle" class="bx">api/feeds::create</text>
+<text x="263" y="72" text-anchor="middle" class="lb">FetchableUrl gate</text>
+<text x="263" y="87" text-anchor="middle" class="lb">every schedule parsed</text>
+<text x="200" y="126" class="lb">a cron typo reaches the</text>
+<text x="200" y="140" class="lb">person who typed it, not</text>
+<text x="200" y="154" class="lb">a log line at 3am</text>
+
+<path d="M338 58 H392" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-f2)"/>
+<rect x="396" y="34" width="150" height="46" rx="4" fill="var(--inf-bg)" stroke="var(--inf)"/>
+<text x="471" y="54" text-anchor="middle" class="bx">Domains::ensure</text>
+<text x="471" y="70" text-anchor="middle" class="bx">Uris::create</text>
+
+<path d="M338 88 C 370 88, 380 128, 412 128" stroke="var(--acc)" stroke-width="1.8"
+ marker-end="url(#ar-f2)"/>
+<rect x="416" y="106" width="180" height="44" rx="4" fill="var(--surface)" stroke="var(--acc)"/>
+<text x="506" y="126" text-anchor="middle" class="bx">SchedulerCmd::Upsert</text>
+<text x="506" y="142" text-anchor="middle" class="lb">channel, cap 64</text>
+
+<path d="M596 128 H656" stroke="var(--acc)" stroke-width="1.8" marker-end="url(#ar-f2)"/>
+<rect x="660" y="98" width="200" height="60" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="760" y="120" text-anchor="middle" class="bx">scheduler re-plans</text>
+<text x="760" y="137" text-anchor="middle" class="lb">immediately &mdash; no restart,</text>
+<text x="760" y="151" text-anchor="middle" class="lb">no polling for changes</text>
+
+<path d="M546 50 C 620 50, 660 56, 700 66" stroke="var(--muted)" stroke-width="1.3"
+ stroke-dasharray="4 3" marker-end="url(#ar-f2)"/>
+<text x="620" y="42" class="el" fill="var(--muted)">Event::UriUpdated &rarr; SSE &rarr; the TUI redraws</text>
+</svg>
+<figcaption>Validation happens at the API, in front of the store, so an invalid schedule
+is a 400 rather than a row that fails forever. The same command channel carries
+<code>Remove</code>, <code>FetchNow</code> and <code>Reload</code>.</figcaption>
+</figure>
+
+<h3>5.3 &nbsp;Startup and shutdown</h3>
+<figure class="d">
+<svg viewBox="0 0 880 250" role="img" aria-label="Startup order and the nested shutdown budgets">
+<defs><marker id="ar-f3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<text x="14" y="18" class="lb">STARTUP &mdash; Server::bind</text>
+<g>
+<rect x="14" y="28" width="118" height="38" rx="3" fill="var(--surface)" stroke="var(--line)"/>
+<text x="73" y="44" text-anchor="middle" class="el">1 config + paths</text>
+<text x="73" y="58" text-anchor="middle" class="lb">validate()</text>
+<rect x="142" y="28" width="118" height="38" rx="3" fill="var(--surface)" stroke="var(--line)"/>
+<text x="201" y="44" text-anchor="middle" class="el">2 store connect</text>
+<text x="201" y="58" text-anchor="middle" class="lb">migrate, seed catalog</text>
+<rect x="270" y="28" width="118" height="38" rx="3" fill="var(--surface)" stroke="var(--line)"/>
+<text x="329" y="44" text-anchor="middle" class="el">3 registry</text>
+<text x="329" y="58" text-anchor="middle" class="lb">preflight</text>
+<rect x="398" y="28" width="118" height="38" rx="3" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="457" y="44" text-anchor="middle" class="el">4 Engine::start</text>
+<text x="457" y="58" text-anchor="middle" class="lb">9 tasks spawned</text>
+<rect x="526" y="28" width="118" height="38" rx="3" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="585" y="44" text-anchor="middle" class="el">5 TcpListener bind</text>
+<text x="585" y="58" text-anchor="middle" class="lb">port clash reported here</text>
+<rect x="654" y="28" width="106" height="38" rx="3" fill="var(--surface)" stroke="var(--line)"/>
+<text x="707" y="44" text-anchor="middle" class="el">6 abandon_open</text>
+<text x="707" y="58" text-anchor="middle" class="lb">close crashed jruns</text>
+<rect x="770" y="28" width="96" height="38" rx="3" fill="var(--surface)" stroke="var(--line)"
+ stroke-dasharray="4 3"/>
+<text x="818" y="44" text-anchor="middle" class="el">7 seed</text>
+<text x="818" y="58" text-anchor="middle" class="lb">background</text>
+</g>
+<text x="14" y="88" class="lb">Seeding is spawned, not awaited: inline it cost 81 seconds during which /healthz did not answer,</text>
+<text x="14" y="104" class="lb">so a supervisor probe would kill and restart the daemon into the same wait, for ever.</text>
+
+<line x1="14" y1="120" x2="866" y2="120" stroke="var(--line)"/>
+<text x="14" y="144" class="lb">SHUTDOWN &mdash; three nested budgets, and the ORDER is load-bearing</text>
+
+<rect x="14" y="154" width="620" height="66" rx="5" fill="none" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="26" y="172" class="el">10s &mdash; join the lane JoinSet</text>
+<rect x="34" y="178" width="300" height="34" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="184" y="199" text-anchor="middle" class="el">3s DRAIN_BUDGET &mdash; stages may keep working</text>
+<text x="350" y="199" class="lb">a lane exits when its INPUT CLOSES</text>
+
+<rect x="646" y="154" width="220" height="66" rx="5" fill="var(--warn-bg)" stroke="var(--warn)"/>
+<text x="658" y="172" class="el">5s &mdash; join the bookkeeper</text>
+<text x="658" y="190" class="lb">but its own drain LIMIT is also 5s,</text>
+<text x="658" y="206" class="lb">so there is no headroom &mdash; F9</text>
+
+<text x="14" y="242" class="lb">The bookkeeper is joined only AFTER the lanes: they publish run completions while draining, so stopping</text>
+</svg>
+<figcaption>Cancelling the token closes the scheduler first; every other lane then exits
+because its input closed, which drains work in flight rather than abandoning it. Stopping
+the bookkeeper alongside the lanes dropped exactly the records the drain existed to
+write.</figcaption>
+</figure>
+</section>
+
+<section id="iface">
+<h2><span class="num">6</span>Interfaces</h2>
+
+<figure class="d">
+<svg viewBox="0 0 880 210" role="img" aria-label="Four external surfaces, all of which reach the core through one HTTP API">
+<defs><marker id="ar-if" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="14" y="30" width="140" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="84" y="55" text-anchor="middle" class="bx">CLI &mdash; 9 groups</text>
+<rect x="14" y="78" width="140" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="84" y="103" text-anchor="middle" class="bx">TUI &mdash; 6 views</text>
+<rect x="14" y="126" width="140" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="84" y="151" text-anchor="middle" class="bx">MCP &mdash; 25 tools</text>
+
+<path d="M154 50 C 190 50, 200 92, 236 96" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-if)"/>
+<path d="M154 98 H236" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-if)"/>
+<path d="M154 146 C 190 146, 200 104, 236 100" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-if)"/>
+
+<rect x="240" y="72" width="170" height="52" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="325" y="94" text-anchor="middle" class="bx">rssa-client</text>
+<text x="325" y="110" text-anchor="middle" class="lb">one SDK, 37 methods</text>
+
+<path d="M410 98 H472" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-if)"/>
+<rect x="476" y="60" width="180" height="76" rx="4" fill="var(--surface)" stroke="var(--ink)" stroke-width="1.6"/>
+<text x="566" y="84" text-anchor="middle" class="bx">HTTP API</text>
+<text x="566" y="102" text-anchor="middle" class="lb">34 guarded + 4 open</text>
+<text x="566" y="120" text-anchor="middle" class="lb">the ONLY door</text>
+
+<path d="M656 98 H716" stroke="var(--inf)" stroke-width="2.2" marker-end="url(#ar-if)"/>
+<rect x="720" y="72" width="146" height="52" rx="4" fill="var(--inf-bg)" stroke="var(--inf)"/>
+<text x="793" y="94" text-anchor="middle" class="bx">engine + store</text>
+<text x="793" y="110" text-anchor="middle" class="lb">one writer</text>
+
+<text x="14" y="192" class="lb">There is no second path. A future agent or an external job writes back through this API too, or</text>
+<text x="14" y="206" class="lb">Catalog::object and ValidEdge stop being guarantees &mdash; jobs and agents are the same kind of client.</text>
+</svg>
+<figcaption>Every surface shares one client crate, so the wire format cannot drift between
+the CLI and the TUI. <code>rssa-client</code> deliberately does not depend on
+<code>rssa-server</code>, which is what lets any of them point at a remote daemon with a
+flag.</figcaption>
+</figure>
+
+<h3 id="i-cli">6.1 &nbsp;Command line</h3>
+<p>Global flags on every command: <code>--server &lt;URL&gt;</code> (env
+<code>RSSA_SERVER</code>), <code>--token</code> (env <code>RSSA_TOKEN</code>),
+<code>--json</code>. Running <code>rssa</code> with no arguments opens the TUI.
+<strong>Only <code>rssa server</code> touches the database</strong>; every other command
+is an API client and needs the daemon running.</p>
+
+<div class="sc"><table>
+<thead><tr><th>Command</th><th>Flags &middot; defaults</th><th>Does</th><th>Handler</th></tr></thead>
+<tbody>
+<tr><td class="k">server</td><td class="k">-c/--config &middot; -l/--listen &middot; --check</td><td>Run the daemon. <code>--check</code> validates config and plugins against an in-memory store and exits</td><td class="k">main.rs:229</td></tr>
+<tr><td class="k">feed list</td><td class="k">--domain --status --filter</td><td>List feeds</td><td class="k">feed.rs:118</td></tr>
+<tr><td class="k">feed create &lt;url&gt;</td><td class="k">-s/--schedule &middot; -d/--downloader &middot; --now</td><td>Track a URL</td><td class="k">feed.rs:138</td></tr>
+<tr><td class="k">feed update &lt;url&gt;</td><td class="k">-s &middot; -d &middot; --enable / --disable</td><td>Change one</td><td class="k">feed.rs:166</td></tr>
+<tr><td class="k">feed remove &lt;url&gt;</td><td class="k">-y/--yes</td><td><strong>Deletes</strong>; confirms with the object count</td><td class="k">feed.rs:205</td></tr>
+<tr><td class="k">feed scan &lt;url&gt;</td><td class="k">-s</td><td>Turn a page into feeds</td><td class="k">feed.rs:225</td></tr>
+<tr><td class="k">feed fetch &lt;url&gt;</td><td>&mdash;</td><td>Fetch now, out of schedule</td><td class="k">feed.rs:234</td></tr>
+<tr><td class="k">feed rules &lt;url&gt;</td><td class="k">--from &lt;FILE&gt; &middot; --clear</td><td>Read, replace or clear extraction rules</td><td class="k">feed.rs:243</td></tr>
+<tr><td class="k">feed runs &lt;url&gt;</td><td class="k">--limit 20</td><td>Fetch history</td><td class="k">feed.rs:276</td></tr>
+<tr><td class="k">domain list</td><td class="k">--tag --query --enabled --limit 50 --offset 0</td><td>Narrowed in the query, not the client</td><td class="k">domain.rs:66</td></tr>
+<tr><td class="k">domain scan &lt;host&gt;</td><td class="k">-s</td><td>Discover feeds on a site</td><td class="k">domain.rs:102</td></tr>
+<tr><td class="k">domain remove &lt;host&gt;</td><td class="k">-y</td><td><strong>Deletes</strong> the host and everything under it</td><td class="k">domain.rs:111</td></tr>
+<tr><td class="k">object list</td><td class="k">--kind --feed --topic --unread --starred --limit 50</td><td>List objects</td><td class="k">object.rs:86</td></tr>
+<tr><td class="k">object show &lt;id&gt;</td><td>&mdash;</td><td>One object</td><td class="k">object.rs:116</td></tr>
+<tr><td class="k">object read/unread/star/unstar</td><td>&mdash;</td><td>Flags. <code>None</code> means leave alone, so starring never marks read</td><td class="k">object.rs:127</td></tr>
+<tr><td class="k">object tag/untag &lt;id&gt; &lt;topic&gt;</td><td>&mdash;</td><td>Add or remove a <code>tagged</code> edge</td><td class="k">object.rs:136</td></tr>
+<tr><td class="k">topic list/create/update/rename/remove</td><td class="k">-d/--description &middot; --clear &middot; -y</td><td>The tag vocabulary</td><td class="k">topic.rs:55</td></tr>
+<tr><td class="k">run &lt;name&gt;</td><td class="k">-a KEY=VALUE (repeatable) &middot; --wait</td><td>Start a job. A failed waited run exits non-zero</td><td class="k">job.rs:82</td></tr>
+<tr><td class="k">job list / job runs &lt;name&gt;</td><td>&mdash;</td><td>What jobs exist, and what they did</td><td class="k">job.rs:55</td></tr>
+<tr><td class="k">search &lt;query&gt;</td><td class="k">--topic --limit 20</td><td>BM25 over title + summary</td><td class="k">main.rs:180</td></tr>
+<tr><td class="k">export</td><td class="k">-o/--out &middot; --objects &middot; --links</td><td>JSONL; progress goes to stderr so a pipe is not corrupted</td><td class="k">main.rs:118</td></tr>
+<tr><td class="k">import &lt;file&gt;</td><td class="k">- reads stdin</td><td>Apply a portable stream</td><td class="k">main.rs:143</td></tr>
+<tr><td class="k">seed</td><td class="k">--from (repeatable) --sites -o --enabled --limit --schedule @hourly --verify --concurrency 16</td><td>Build a portable seed file from a directory, OPML or URL list. Offline generator, not a startup step</td><td class="k">seed.rs:108</td></tr>
+<tr><td class="k">mcp</td><td class="k">--read-only</td><td>Serve MCP over stdio</td><td class="k">mcp.rs:48</td></tr>
+<tr><td class="k">health</td><td>&mdash;</td><td>Probe <code>/healthz</code>; non-zero exit on failure</td><td class="k">main.rs:196</td></tr>
+<tr><td class="k">plugin list</td><td>&mdash;</td><td>Registered plugins and health</td><td class="k">main.rs:207</td></tr>
+</tbody></table></div>
+
+<h3 id="i-api">6.2 &nbsp;HTTP API</h3>
+<p>All under <code>/api/v1</code> behind the bearer token, unless marked. Errors are
+<code>{"error": "..."}</code>; <code>NotFound</code>&rarr;404,
+<code>Invalid</code>/<code>Schedule</code>/<code>UnknownPlugin</code>/<code>Config</code>&rarr;400,
+everything else&rarr;500. An identifier may be a record id or the natural key (a feed URL,
+a topic name), percent-encoded as one path segment.</p>
+
+<div class="sc"><table>
+<thead><tr><th>Method &amp; path</th><th>Parameters</th><th>Returns</th><th>Handler</th></tr></thead>
+<tbody>
+<tr><td class="k">GET /healthz <span class="chip c-inf">no auth</span></td><td>&mdash;</td><td>status + version</td><td class="k">api/mod.rs:212</td></tr>
+<tr><td class="k">GET /metrics <span class="chip c-inf">no auth</span></td><td>&mdash;</td><td>Prometheus text; <strong>404 unless <code>[server].metrics</code></strong></td><td class="k">metrics.rs:53</td></tr>
+<tr><td class="k">GET|POST /websub/{id} <span class="chip c-inf">no auth</span></td><td>hub challenge / signed body</td><td>verification echo / 204</td><td class="k">api/websub.rs:69,143</td></tr>
+<tr><td class="k">GET /api/v1/feeds</td><td class="k">domain, status, q</td><td>FeedView[]</td><td class="k">feeds.rs:90</td></tr>
+<tr><td class="k">POST /api/v1/feeds</td><td class="k">url, schedules, downloaders</td><td>FeedView</td><td class="k">feeds.rs:167</td></tr>
+<tr><td class="k">GET|PATCH|DELETE /api/v1/feeds/{id}</td><td class="k">schedules, downloaders, enabled, title, config, extract_rules</td><td>FeedView</td><td class="k">feeds.rs:143,394,462</td></tr>
+<tr><td class="k">POST /api/v1/feeds/{id}/fetch</td><td>&mdash;</td><td>202</td><td class="k">feeds.rs:482</td></tr>
+<tr><td class="k">GET /api/v1/feeds/{id}/runs</td><td class="k">limit (20)</td><td>Run[]</td><td class="k">feeds.rs:506</td></tr>
+<tr><td class="k">GET|POST /api/v1/domains</td><td class="k">tag, q, enabled, limit, offset</td><td>Domain[]</td><td class="k">domains.rs:28,57</td></tr>
+<tr><td class="k">GET|PATCH|DELETE /api/v1/domains/{id}</td><td class="k">enabled, lang</td><td>Domain</td><td class="k">domains.rs:47,75,154</td></tr>
+<tr><td class="k">POST /api/v1/domains/{id}/scan</td><td>&mdash;</td><td>discovered URIs</td><td class="k">domains.rs:211</td></tr>
+<tr><td class="k">GET /api/v1/objects</td><td class="k">kind, feed, topic, unread, starred, limit (50), offset</td><td>Object[]</td><td class="k">objects.rs:38</td></tr>
+<tr><td class="k">GET|PATCH /api/v1/objects/{id}</td><td class="k">read, starred</td><td>Object</td><td class="k">objects.rs:70,87</td></tr>
+<tr><td class="k">POST|DELETE /api/v1/objects/{id}/topics/{topic}</td><td>&mdash;</td><td>204</td><td class="k">objects.rs:179,197</td></tr>
+<tr><td class="k">GET /api/v1/search</td><td class="k">q, topic, limit (50)</td><td>SearchHit[] with score</td><td class="k">objects.rs:120</td></tr>
+<tr><td class="k">GET|POST /api/v1/topics</td><td class="k">name, description</td><td>Topic[]</td><td class="k">topics.rs:9,24</td></tr>
+<tr><td class="k">GET|PATCH|DELETE /api/v1/topics/{id}</td><td class="k">description</td><td>Topic</td><td class="k">topics.rs:13,48,90</td></tr>
+<tr><td class="k">POST /api/v1/topics/{id}/rename</td><td class="k">to</td><td>Topic</td><td class="k">topics.rs:72</td></tr>
+<tr><td class="k">GET /api/v1/jobs</td><td>&mdash;</td><td>Job[] with declared params</td><td class="k">jobs.rs:57</td></tr>
+<tr><td class="k">POST /api/v1/jobs/{name}/run</td><td class="k">args map, validated against JobParam patterns</td><td>job, run id, started</td><td class="k">jobs.rs:111</td></tr>
+<tr><td class="k">GET /api/v1/jobs/{name}/runs</td><td class="k">hard cap 50</td><td>JobRunSummary[]</td><td class="k">jobs.rs:317</td></tr>
+<tr><td class="k">GET /api/v1/plugins</td><td>&mdash;</td><td>PluginInfo[] with live health</td><td class="k">plugins.rs:29</td></tr>
+<tr><td class="k">GET /api/v1/stats</td><td>&mdash;</td><td>the same Metrics value <code>/metrics</code> renders</td><td class="k">api/mod.rs:216</td></tr>
+<tr><td class="k">GET /api/v1/events</td><td>&mdash;</td><td><strong>SSE</strong>, 15s keep-alive</td><td class="k">events.rs</td></tr>
+<tr><td class="k">GET /api/v1/export</td><td class="k">objects, links</td><td>NDJSON</td><td class="k">portable.rs:44</td></tr>
+<tr><td class="k">POST /api/v1/import</td><td class="k">application/x-ndjson</td><td>ImportReport</td><td class="k">portable.rs:95</td></tr>
+</tbody></table></div>
+
+<h4>SSE event frames</h4>
+<p><code>run_started</code> &middot; <code>run_finished</code> &middot;
+<code>objects_stored</code> &middot; <code>metrics</code> &middot; <code>job_dropped</code>
+&middot; <code>plugin_health</code> &middot; <code>uri_updated</code> &middot;
+<code>uri_removed</code> &middot; <code>uri_discovered</code> &middot;
+<code>job_progress</code> &middot; <code>job_finished</code> &middot; <code>lagged</code>.
+The bus is a lossy broadcast, so <code>lagged</code> is synthesised per subscriber and
+never published &mdash; the bus is the thing that dropped the messages. A guard test fails
+the build if a frame is broadcast but missing from <code>docs/api.md</code>.</p>
+
+<h3 id="i-mcp">6.3 &nbsp;MCP</h3>
+<p><code>rssa mcp</code> serves 25 tools over JSON-RPC on stdio, and is itself an HTTP
+client of the API &mdash; there is no second path into the core. Logging goes to stderr
+only, because stdout is the protocol. <code>--read-only</code> filters on each
+tool&rsquo;s <code>readOnlyHint</code> annotation, leaving the ten that read.</p>
+<div class="sc"><table>
+<thead><tr><th>Tier</th><th>Tools</th></tr></thead>
+<tbody>
+<tr><td class="k">read (10)</td><td class="k">list_feeds get_feed feed_runs list_domains list_objects get_object search list_topics list_plugins stats</td></tr>
+<tr><td class="k">write (12)</td><td class="k">create_feed update_feed set_feed_rules fetch_feed scan_domain set_domain_enabled set_object_flags tag_object untag_object create_topic describe_topic rename_topic</td></tr>
+<tr><td class="k">destructive (3)</td><td class="k">remove_feed remove_domain remove_topic</td></tr>
+</tbody></table></div>
+
+<h3 id="i-sdk">6.4 &nbsp;SDK &mdash; <code>rssa-client</code></h3>
+<p>One file, 999 lines, 37 public methods, no dependency on <code>rssa-server</code>.
+<code>Client::new(server, token)</code>; the server resolves flag &rarr;
+<code>$RSSA_SERVER</code> &rarr; <code>http://127.0.0.1:8787</code>.</p>
+<div class="sc"><table>
+<thead><tr><th>Timeout</th><th>Value</th><th>Applies to</th></tr></thead>
+<tbody>
+<tr><td class="k">DEFAULT_TIMEOUT</td><td class="k num-c">30s</td><td>every ordinary request</td></tr>
+<tr><td class="k">EXPORT_TIMEOUT</td><td class="k num-c">15 min</td><td><code>GET /export</code></td></tr>
+<tr><td class="k">IMPORT_TIMEOUT</td><td class="k num-c">15 min</td><td><code>POST /import</code> &mdash; 1,566 records once took ~30s and a flat 30s gave up while the server was committing</td></tr>
+<tr><td class="k">JOB_WAIT_TIMEOUT</td><td class="k num-c">60 min</td><td><code>run_job(..., wait)</code></td></tr>
+<tr><td class="k">STREAM_CONNECT / READ</td><td class="k num-c">5s / 60s</td><td>SSE, on a second client with <em>no</em> total timeout &mdash; reqwest&rsquo;s total timeout covers the body, so it would guillotine the stream</td></tr>
+</tbody></table></div>
+<p><code>ClientError</code> separates <code>Unreachable</code> from
+<code>Timeout{server, seconds}</code> deliberately, because the advice is opposite:
+&ldquo;start the daemon&rdquo; versus &ldquo;it is running and slow&rdquo;.</p>
+<pre style="background:var(--sunk);border:1px solid var(--line);padding:14px 16px;overflow-x:auto;font-family:var(--mono);font-size:12.5px;line-height:1.55"><code style="background:none;padding:0">use rssa_client::{Client, CreateFeed};
+
+let client = Client::new(Client::resolve_server(None), std::env::var("RSSA_TOKEN").ok());
+
+client.create_feed(&amp;CreateFeed {
+    url: "https://feeds.bbci.co.uk/news/world/rss.xml".into(),
+    schedules: vec!["@hourly".into()],
+    downloaders: vec!["feed".into()],
+}).await?;
+
+let mut events = client.events().await?;      // SSE, reconnect is the caller's job
+while let Some(frame) = events.next().await { println!("{frame:?}"); }</code></pre>
+<p><span class="m m-p">&#9681;</span> <strong>The SDK has no tests at all</strong> &mdash;
+no <code>tests/</code> directory and no <code>#[cfg(test)]</code> block, despite declaring
+a tokio dev-dependency nothing consumes. See finding F14.</p>
+</section>
+
+<section id="cross">
+<h2><span class="num">7</span>Cross-cutting concerns</h2>
+
+<h3>7.1 &nbsp;Configuration</h3>
+<figure class="d">
+<svg viewBox="0 0 880 220" role="img" aria-label="Config is layered defaults, file, environment, then validated">
+<defs><marker id="ar-cf" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="14" y="46" width="140" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="84" y="66" text-anchor="middle" class="bx">Config::default()</text>
+<text x="84" y="82" text-anchor="middle" class="lb">the Rust structs</text>
+<path d="M154 69 H206" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-cf)"/>
+<rect x="210" y="46" width="150" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="285" y="66" text-anchor="middle" class="bx">config.toml</text>
+<text x="285" y="82" text-anchor="middle" class="lb">deny_unknown_fields</text>
+<path d="M360 69 H412" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-cf)"/>
+<rect x="416" y="46" width="170" height="46" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="501" y="66" text-anchor="middle" class="bx">RSSA_* environment</text>
+<text x="501" y="82" text-anchor="middle" class="lb">__ descends into a table</text>
+<path d="M586 69 H638" stroke="var(--acc)" stroke-width="2.2" marker-end="url(#ar-cf)"/>
+<rect x="642" y="40" width="224" height="58" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="754" y="62" text-anchor="middle" class="bx">validate() &mdash; 11 refusals</text>
+<text x="754" y="80" text-anchor="middle" class="lb">the daemon does not start</text>
+
+<text x="14" y="126" class="lb">SEARCH LADDER &mdash; --config, then $RSSA_CONFIG, then /etc/rssa/config.toml, then ~/.config/rssa/config.toml,</text>
+<text x="14" y="142" class="lb">otherwise one is WRITTEN with create_new(true), falling back to XDG on a read-only /etc.</text>
+<text x="14" y="166" class="lb">The DATA DIRECTORY follows the CONFIG FILE, not how it was reached &mdash; so `--config ~/.config/rssa/config.toml`</text>
+<text x="14" y="182" class="lb">and auto-discovery resolve to the same database, which they once did not.</text>
+<text x="14" y="206" class="lb">RESERVED, never read as config keys: RSSA_CONFIG, RSSA_SERVER, RSSA_TOKEN, RSSA_LOG.</text>
+</svg>
+<figcaption>The shipped <code>config.default.toml</code> is asserted byte-for-byte equal
+to <code>Config::default()</code> by a guard test, so its uncommented values are
+authoritative documentation rather than a second opinion. Another test parses the
+<em>commented</em> examples and fails on any key the config would refuse &mdash; because
+<code>deny_unknown_fields</code> turns a renamed field into a hard parse error for
+everyone upgrading.</figcaption>
+</figure>
+<p><strong>What startup refuses.</strong> Zero <code>max_concurrent</code>,
+<code>per_host_concurrent</code>, <code>per_host_requests</code>, or any
+<code>[engine]</code> capacity; an empty <code>pipeline.stages</code>; no enabled
+exporters (&ldquo;objects would be fetched and discarded&rdquo;); a
+<code>backoff.factor</code> below 1.0; an unparseable <code>default_schedules</code>
+entry; retention that prunes with a zero interval; a non-loopback <code>listen</code> with
+no token or one under 16 characters; and <code>scheduler.timeout &lt; 2 &times;
+http.timeout</code>. That last message names both keys and the phrase <em>&ldquo;charges
+them to the publisher&rdquo;</em>, asserted verbatim by a test, because the symptom
+&mdash; a healthy site slowly going quiet &mdash; points nowhere near the config.</p>
+
+<h3>7.2 &nbsp;Bounds, in one place</h3>
+<figure class="d">
+<svg viewBox="0 0 880 250" role="img" aria-label="Where every bound is applied along the path, and the two places nothing bounds">
+<text x="14" y="20" class="lb">EVERY BOUND ON THE HOT PATH, IN ORDER</text>
+<g>
+<rect x="14" y="32" width="122" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="75" y="52" text-anchor="middle" class="el">jobs queue</text>
+<text x="75" y="70" text-anchor="middle" class="bx">1024</text>
+<text x="75" y="84" text-anchor="middle" class="lb">drops when full</text>
+<rect x="146" y="32" width="122" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="207" y="52" text-anchor="middle" class="el">per-host jobs</text>
+<text x="207" y="70" text-anchor="middle" class="bx">2</text>
+<text x="207" y="84" text-anchor="middle" class="lb">admission</text>
+<rect x="278" y="32" width="122" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="339" y="52" text-anchor="middle" class="el">global fetches</text>
+<text x="339" y="70" text-anchor="middle" class="bx">16</text>
+<text x="339" y="84" text-anchor="middle" class="lb">throughput</text>
+<rect x="410" y="32" width="122" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="471" y="52" text-anchor="middle" class="el">per-host requests</text>
+<text x="471" y="70" text-anchor="middle" class="bx">2</text>
+<text x="471" y="84" text-anchor="middle" class="lb">politeness</text>
+<rect x="542" y="32" width="122" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="603" y="52" text-anchor="middle" class="el">one request</text>
+<text x="603" y="70" text-anchor="middle" class="bx">20s / 16 MiB</text>
+<text x="603" y="84" text-anchor="middle" class="lb">+5 redirect hops</text>
+<rect x="674" y="32" width="122" height="58" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="735" y="52" text-anchor="middle" class="el">one job</text>
+<text x="735" y="70" text-anchor="middle" class="bx">60s</text>
+<text x="735" y="84" text-anchor="middle" class="lb">&ge; 2&times; http.timeout</text>
+</g>
+<text x="14" y="112" class="lb">Two per-host limits at different altitudes, counting different things. They look like duplicates and a test pins both.</text>
+
+<line x1="14" y1="130" x2="866" y2="130" stroke="var(--line)"/>
+<text x="14" y="154" class="lb">AND WHERE NOTHING BOUNDS</text>
+<rect x="14" y="164" width="410" height="58" rx="4" fill="var(--bad-bg)" stroke="var(--bad)"/>
+<text x="219" y="186" text-anchor="middle" class="bx">the pipeline lane</text>
+<text x="219" y="204" text-anchor="middle" class="lb">with `extract` on: one fetch per object, no batch ceiling</text>
+<rect x="440" y="164" width="426" height="58" rx="4" fill="var(--bad-bg)" stroke="var(--bad)"/>
+<text x="653" y="186" text-anchor="middle" class="bx">the export lane</text>
+<text x="653" y="204" text-anchor="middle" class="lb">exporter calls have no timeout &mdash; only lane::guarded, against panics</text>
+</svg>
+<figcaption>Capacity arithmetic, measured: peak arrivals = population &divide; jitter
+window; drain &asymp; 2.5 fetches/sec per concurrent slot. At 1,661 feeds on a 30s window
+that is ~55/s arriving against ~40/s draining, ~450 queued against 1,024 &mdash; it holds
+with about 2&times; margin. <code>rssa_queue_depth</code> approaching
+<code>rssa_queue_capacity</code> is the signal to widen jitter, not to change it
+blind.</figcaption>
+</figure>
+
+<h3>7.3 &nbsp;Errors, and who is blamed</h3>
+<p><code>Error::fault()</code> is an <strong>exhaustive</strong> match, so a new error
+variant is a compile error until someone decides whose fault it is. Only
+<code>Fault::Publisher</code> &mdash; <code>Http</code>, <code>NotFound</code>,
+<code>Plugin</code> &mdash; reaches a URI&rsquo;s failure count and backoff curve.
+<code>Config</code>, <code>Store</code>, <code>Cancelled</code>, <code>Invalid</code>,
+<code>Schedule</code>, <code>UnknownPlugin</code> and <code>Other</code> are ours and cost
+the publisher nothing. The HTTP mapping in <code>api/mod.rs:293</code> is
+<em>not</em> exhaustive &mdash; it has a <code>_</code> arm to 500.</p>
+
+<h3>7.4 &nbsp;Observability</h3>
+<p>Eleven integers, one <code>Metrics</code> value, two renderings:
+<code>GET /api/v1/stats</code> as JSON behind the token, and <code>GET /metrics</code> in
+Prometheus text outside it. Nothing about article content, feed URLs or who is reading
+what is exposed, and a test asserts that. Logging goes to stderr whenever it is on
+&mdash; that is where systemd and Docker collect from &mdash; with an optional additional
+file in the XDG <em>state</em> directory, so backing up the database does not sweep up a
+month of text. <code>log.enabled = false</code> is the real off switch;
+<code>level = "off"</code> is a filter that still installs a subscriber.</p>
+<div class="sc"><table>
+<thead><tr><th>Metric</th><th>Reads</th><th>Note</th></tr></thead>
+<tbody>
+<tr><td class="k">rssa_fetches_active / _limit</td><td>global permits held</td><td>under-reports &mdash; F9</td></tr>
+<tr><td class="k">rssa_queue_depth / _capacity</td><td>used slots of <code>engine.fetch_jobs</code></td><td>honest only because of the recv guard</td></tr>
+<tr><td class="k">rssa_sources_total / _failing / _backoff</td><td>a full <code>uri</code> scan, every 2s</td><td>F12</td></tr>
+<tr><td class="k">rssa_objects_stored_total</td><td><code>objects().count()</code></td><td>a gauge named <code>_total</code> &mdash; F7</td></tr>
+<tr><td class="k">rssa_objects_per_minute</td><td>count over 5 min &divide; 5</td><td>F10</td></tr>
+<tr><td class="k">rssa_error_rate</td><td>unhealthy <em>sources</em></td><td>help text says <em>runs</em> &mdash; F8</td></tr>
+<tr><td class="k">rssa_uptime_seconds</td><td>engine start</td><td></td></tr>
+</tbody></table></div>
+
+<h3>7.5 &nbsp;Trust boundaries</h3>
+<p>One bearer token, compared by hashing <em>both</em> sides with blake3 and then
+constant-time comparing &mdash; which removes length leakage as well as content leakage. A
+blank token is treated as absent in both the validator and the middleware, so
+<code>RSSA_SERVER__TOKEN=</code> from an unset shell variable is refused rather than
+silently opening the API. Off loopback a token is mandatory and must be at least 16
+characters. There is no CORS layer, deliberately. The only anonymously reachable write is
+a WebSub delivery, whose blast radius is one conditional GET of a feed rssa already
+polls.</p>
+</section>
+
+<section id="find">
+<h2><span class="num">8</span>Review findings</h2>
+<p class="lede">Twenty-two things drawing this exposed, ranked by consequence. Each names
+where it is, what actually goes wrong, and how to confirm it. Nothing here has been
+fixed &mdash; this page documents and reports.</p>
+
+<div class="f sev-hi" id="f-upsert">
+<div class="f-h"><h3>1 &nbsp;A merge silently drops three columns, and makes a fourth lie</h3>
+<span class="tag t-hi">correctness</span></div>
+<p><code>Objects::upsert</code>&rsquo;s UPDATE names nine columns &mdash; <code>title,
+summary, content, author, url, lang, published_at, categories, properties</code>. It does
+<strong>not</strong> name <code>property_source</code>, <code>extra</code> or
+<code>provenance</code>.</p>
+<p>So when a second contribution merges into an existing object: the second
+downloader&rsquo;s <code>extra</code> (media enclosures) is discarded;
+<code>provenance</code> still lists only the first downloader, though it is documented as
+&ldquo;which downloaders contributed, <em>after the merge</em>&rdquo;; and
+<code>property_source</code> still attributes only the first contribution&rsquo;s values
+while <code>properties</code> now holds the merged set. Per-property provenance was
+decided as a column-shape commitment precisely so a flagged value points at a selector
+&mdash; after a merge it points at the wrong one.</p>
+<p><strong>Confirm:</strong> store one object from a feed, then a second contribution from
+the HTML downloader carrying a different <code>extra</code>, and read the row back.
+<code>every_defined_column_is_named_by_the_repositories</code> does not catch this: it
+only asks whether the string <code>property_source</code> appears in
+<code>objects.rs</code>, and it does &mdash; on the insert path.</p>
+<span class="at">crates/rssa-store/src/repo/objects.rs:969-973 &middot; contract at :277</span>
+</div>
+
+<div class="f sev-hi" id="f-guard">
+<div class="f-h"><h3>2 &nbsp;The schema-drift guard covers 6 of 16 tables</h3>
+<span class="tag t-hi">systemic</span></div>
+<p>A SCHEMAFULL table silently discards a field with no <code>DEFINE FIELD</code>. That is
+this project&rsquo;s signature defect &mdash; <code>Uri::weight</code> and
+<code>Domain::weight</code> looked like working features for months &mdash; and
+<code>schemafull_fields_are_defined.rs</code> exists to catch it from both ends.</p>
+<p>But its <code>OWNERS</code> list is <code>domain, uri, object, run, topic,
+subscription</code>, and <code>row_structs()</code> reads only <code>dto.rs</code> plus
+those six files. <code>LinkRow</code>, <code>RuleRow</code>, <code>ObservationRow</code>,
+<code>JobRunRow</code>, <code>TypeRow</code>, <code>RelationRow</code>,
+<code>PropertyRow</code> and <code>SharedPropertyRow</code> sit outside the scan
+entirely. Adding a field to any of them reproduces the original defect with the guard
+green.</p>
+<p><strong>Confirm:</strong> add a field to <code>ObservationRow</code> with no migration
+and run the suite.</p>
+<span class="at">crates/rssa-store/tests/schemafull_fields_are_defined.rs:118-125, :146</span>
+</div>
+
+<div class="f sev-hi" id="f-ver">
+<div class="f-h"><h3>3 &nbsp;A guard the build depends on does not exist</h3>
+<span class="tag t-hi">systemic</span></div>
+<p><code>Cargo.toml</code> states, as the reason the workspace dependency versions are
+duplicated by hand: <em>&ldquo;<code>crates/rssa-core/tests/workspace_versions_agree.rs</code>
+fails the build when they drift, because they had already drifted a release behind and
+nothing said so.&rdquo;</em></p>
+<p>There is no such file anywhere in the repository. The only occurrence of the name in
+the tree is that comment. The six <code>[workspace.dependencies]</code> version strings
+are currently guarded by nothing, and the comment actively discourages anyone from
+noticing.</p>
+<p><strong>Confirm:</strong> <code>find crates -name 'workspace_versions_agree*'</code>.</p>
+<span class="at">Cargo.toml:41-43</span>
+</div>
+
+<div class="f sev-hi" id="f-pipetime">
+<div class="f-h"><h3>4 &nbsp;The pipeline lane has no timeout</h3>
+<span class="tag t-hi">unbounded</span></div>
+<p><code>Pipeline::process</code> checks only <code>cancel.is_cancelled()</code> between
+stages. With <code>extract</code> in the chain, one batch is one outbound article fetch
+per object, each bounded by <code>http.timeout</code> but nothing bounding the batch. A
+200-item feed is 200 sequential-ish fetches with no ceiling on the whole.</p>
+<p>During normal running there is no limit at all; at shutdown the only ceiling is the 3s
+drain budget plus whatever request is in flight. The export lane has the same shape:
+exporter calls have no timeout either, only <code>lane::guarded</code> against panics.</p>
+<p><strong>Confirm:</strong> enable <code>extract</code>, point a feed at a host that
+stalls, and watch the 10s lane drain in <code>Server::serve</code> log its warning.</p>
+<span class="at">crates/rssa-server/src/engine/pipeline.rs:46 &middot; export.rs:31</span>
+</div>
+
+<div class="f sev-hi" id="f-title">
+<div class="f-h"><h3>5 &nbsp;A crawl-discovered domain can never acquire a title</h3>
+<span class="tag t-hi">correctness</span></div>
+<p><code>Domains::ensure</code> &mdash; the only path a crawl takes &mdash; writes
+<code>title = NONE</code>. <code>Domains</code> has <code>set_language</code>,
+<code>set_tags</code> and <code>set_enabled</code>, but <strong>no
+<code>set_title</code></strong>. The only writer of a real title is
+<code>create_full</code>, reachable only from the portable importer.</p>
+<p>So every domain rssa discovers by crawling is permanently untitled, while every domain
+that arrived by import has a name. This is the same shape as the already-fixed defect
+where a URI&rsquo;s title was dropped on import &mdash; 934 publications imported with zero
+names.</p>
+<p><strong>Confirm:</strong> <code>rssa domain scan</code> a new host, then
+<code>domain list</code> and look at the name column.</p>
+<span class="at">crates/rssa-store/src/repo/domains.rs:228 &middot; :271</span>
+</div>
+
+<div class="f sev-md" id="f-book">
+<div class="f-h"><h3>6 &nbsp;The bookkeeper&rsquo;s drain budget equals its own deadline</h3>
+<span class="tag t-md">shutdown</span></div>
+<p><code>drain_remaining</code> may consume its full 5s <code>LIMIT</code>, and only
+<em>after</em> it returns does <code>abandon_open_runs</code> run. The outer join in
+<code>Server::serve</code> also allows 5s. So the closing writes fall outside the budget,
+and <code>serve</code> can log &ldquo;bookkeeper did not finish within 5s&rdquo; while the
+rows it exists to close are still being written.</p>
+<p>Contrast the deliberately nested pair one level up: a 3s stage drain inside a 10s lane
+join, with the nesting written down in <code>lane.rs</code>.</p>
+<span class="at">bookkeeper.rs:210-211 &middot; lib.rs:162</span>
+</div>
+
+<div class="f sev-md" id="f-total">
+<div class="f-h"><h3>7 &nbsp;<code>rssa_objects_stored_total</code> is a gauge that goes down</h3>
+<span class="tag t-md">observability</span></div>
+<p>It is declared <code>TYPE gauge</code> but named with Prometheus&rsquo;s counter suffix,
+and its value is <code>objects().count()</code> &mdash; so retention pruning makes it
+decrease. Any <code>rate()</code> or <code>increase()</code> a dashboard builds on it
+produces nonsense at every sweep.</p>
+<p>The rationale comment two families up explains carefully why
+<code>objects_per_min</code> is <em>not</em> a <code>_total</code>; this family then took
+the suffix anyway.</p>
+<span class="at">crates/rssa-server/src/api/metrics.rs:123-127 &middot; rationale at :34-41</span>
+</div>
+
+<div class="f sev-md" id="f-erate">
+<div class="f-h"><h3>8 &nbsp;<code>rssa_error_rate</code>&rsquo;s help text describes a different metric</h3>
+<span class="tag t-md">observability</span></div>
+<p>The <code># HELP</code> line says <em>&ldquo;Proportion of recent runs that failed, from
+0 to 1&rdquo;</em>. The computation is the proportion of <em>sources</em> whose status is
+unhealthy, with no time window at all. A stock reported as a flow.</p>
+<p>An operator alerting on &ldquo;error rate above 0.1&rdquo; is alerting on the fraction
+of tracked feeds currently in <code>error</code> or <code>backoff</code> &mdash; which,
+with 16k seeded sites, means something entirely different.
+<code>prometheus_exposition.rs</code> pins the name; nothing pins the meaning.</p>
+<span class="at">metrics.rs:137 vs engine/mod.rs:326-332</span>
+</div>
+
+<div class="f sev-md" id="f-active">
+<div class="f-h"><h3>9 &nbsp;<code>rssa_fetches_active</code> under-reports work in progress</h3>
+<span class="tag t-md">observability</span></div>
+<p><code>in_flight()</code> counts global permits only, and permits are acquired per-host
+first. A task blocked on a busy host&rsquo;s semaphore is genuinely working on a fetch and
+counts as zero.</p>
+<p>The acquisition order was chosen so the meter would not read <em>full</em> while idle;
+this is the residue of that choice in the other direction, and the comment explaining the
+ordering does not mention it.</p>
+<span class="at">download.rs:62 &middot; ordering at :209-210, rationale :341-349</span>
+</div>
+
+<div class="f sev-md" id="f-elapsed">
+<div class="f-h"><h3>10 &nbsp;A run&rsquo;s <code>elapsed_ms</code> is not how long the run took</h3>
+<span class="tag t-md">observability</span></div>
+<p>Three different things are reported under one name. The export path measures only
+<code>export_batch</code>&rsquo;s own duration; the merge lane&rsquo;s empty-batch path
+measures from the first result arriving at merge; and every pipeline-side
+<code>RunFinished</code> hard-codes <code>elapsed_ms: 0</code>. Nothing measures from
+<code>RunStarted</code>, which is where the run began.</p>
+<p>A 304 &mdash; the common case in steady state &mdash; therefore reports a duration that
+excludes the request that produced it.</p>
+<span class="at">export.rs:157 &middot; merge.rs:288 &middot; pipeline.rs:209, :234, :259</span>
+</div>
+
+<div class="f sev-md" id="f-scan">
+<div class="f-h"><h3>11 &nbsp;The metrics sampler scans the whole <code>uri</code> table every two seconds</h3>
+<span class="tag t-md">efficiency</span></div>
+<p><code>sources_failing</code>, <code>sources_backoff</code> and <code>error_rate</code>
+are all computed by listing every URI. With the shipped seed that is 16,486 rows, every
+2s, for as long as one SSE client is attached &mdash; the only thing suppressing it is the
+<code>watchers() == 0</code> skip, so opening the TUI turns it on.</p>
+<p><strong>Confirm:</strong> attach to <code>/api/v1/events</code> on a seeded database and
+watch the store.</p>
+<span class="at">engine/mod.rs:291, :312-320, skip at :548</span>
+</div>
+
+<div class="f sev-md" id="f-client">
+<div class="f-h"><h3>12 &nbsp;The SDK has no tests, and an unused dev-dependency saying it should</h3>
+<span class="tag t-md">test coverage</span></div>
+<p><code>rssa-client</code> has no <code>tests/</code> directory and no
+<code>#[cfg(test)]</code> block in its single 999-line file &mdash; while declaring a tokio
+dev-dependency with <code>rt-multi-thread</code> and <code>macros</code> that nothing
+consumes.</p>
+<p>What is untested includes <code>find_separator</code> and
+<code>parse_sse_frame</code>, both pure functions carrying long comments about bugs that
+merged two SSE frames and lost both, and the timeout selection in <code>run_job</code>.
+Every client of this daemon &mdash; CLI, TUI, MCP, desktop &mdash; goes through this
+code.</p>
+<span class="at">crates/rssa-client/ &middot; dev-dep at Cargo.toml:24-26</span>
+</div>
+
+<div class="f sev-md" id="f-dangling">
+<div class="f-h"><h3>13 &nbsp;Two tests cited in comments do not exist, and one guards fragile arithmetic</h3>
+<span class="tag t-md">test coverage</span></div>
+<p><code>repo/mod.rs:125</code> cites <code>a_multi_statement_query_is_atomic</code>
+&ldquo;in the store&rsquo;s tests&rdquo;; <code>domains.rs:423-425</code> cites
+<code>delete_cascade_returns_what_it_deleted</code>. Neither exists anywhere in the
+workspace.</p>
+<p>The second matters more than the first: the line it defends is
+<code>let ids_at = res.num_statements().saturating_sub(2);</code> &mdash; response-slot
+arithmetic that silently returns the wrong result set if a statement is added to the
+cascade.</p>
+<span class="at">crates/rssa-store/src/repo/domains.rs:426</span>
+</div>
+
+<div class="f sev-md" id="f-fold">
+<div class="f-h"><h3>14 &nbsp;Identity keys fold case and space, but not accents</h3>
+<span class="tag t-md">design</span></div>
+<p><code>TypedObject::identity_key</code> applies <code>.trim().to_lowercase()</code> and
+nothing else &mdash; no Unicode normalisation, no transliteration. So
+<em>Michèle Dupont</em> and <em>Michele Dupont</em> hash to two different
+<code>person</code> objects, as do an NFC and an NFD spelling of the same name, which are
+indistinguishable on screen.</p>
+<p>This is arguably correct for now &mdash; sameness is meant to be a <code>same_as</code>
+edge, not a merge &mdash; but promotion depends on the key folding, and it currently folds
+only the two cheapest differences. Worth stating in the type&rsquo;s own documentation
+either way.</p>
+<span class="at">crates/rssa-core/src/entity.rs:521-541</span>
+</div>
+
+<div class="f sev-md" id="f-formats">
+<div class="f-h"><h3>15 &nbsp;A test suite presented as what CI runs does not exist</h3>
+<span class="tag t-md">docs</span></div>
+<p><code>config/feeds.master.toml:8-16</code> introduces itself in the present tense as
+&ldquo;the index for the end-to-end suite&hellip; That is what CI runs&rdquo;, and gives
+<code>cargo test -p rssa --test feed_formats_end_to_end -- --ignored</code> as a runnable
+command. <code>crates/rssa/tests/</code> contains only <code>fixtures/</code> and one
+guard test.</p>
+<p><code>docs/downloaders.md:185-191</code> already admits the suite was deleted in
+<code>da18720</code> &mdash; so the repository states both things, and the file a reader
+would actually open first states the wrong one.</p>
+<span class="at">config/feeds.master.toml:8-16 vs docs/downloaders.md:185</span>
+</div>
+
+<div class="f sev-md" id="f-datamodel">
+<div class="f-h"><h3>16 &nbsp;The data-model doc covers 12 of 16 tables</h3>
+<span class="tag t-md">docs</span></div>
+<p><code>docs/data-model.md</code> never mentions <code>sprop</code>,
+<code>observation</code>, <code>subscription</code> or <code>jrun</code>. Worse,
+<code>docs/websub.md:163</code> links to that page explicitly &ldquo;for the
+<code>subscription</code> table&rdquo; &mdash; a cross-reference that resolves as a link
+and fails as a fact.</p>
+<span class="at">docs/data-model.md:15-16</span>
+</div>
+
+<div class="f sev-md" id="f-configdoc">
+<div class="f-h"><h3>17 &nbsp;The config reference omits sections the shipped file sets</h3>
+<span class="tag t-md">docs</span></div>
+<p><code>docs/config.md:136</code> says an unknown key is refused outright. Its reference
+block then omits <code>[http.cache]</code>, <code>[seed]</code>, <code>[websub]</code>,
+<code>[server].metrics</code>, <code>log.enabled</code>, <code>log.rotation</code>,
+<code>log.file</code>, <code>http.user_agents</code> and every
+<code>[pipeline.options.*]</code> &mdash; all of which the shipped file does set.</p>
+<p>A reader following <code>config.md</code> alone would conclude those are typos. The
+whole <code>[http.cache]</code> feature &mdash; a two-tier response cache with sixteen
+lines of rationale in the template &mdash; appears in no doc page at all.</p>
+<span class="at">docs/config.md:41-114 vs config/config.default.toml:60-104</span>
+</div>
+
+<div class="f sev-lo" id="f-located">
+<div class="f-h"><h3>18 &nbsp;<code>located_in</code> is dead schema</h3>
+<span class="tag t-lo">cleanup</span></div>
+<p>Six fields and two indexes, declared <code>RELATION IN domain | uri OUT object</code>,
+with no writer and no reader. Its only appearances in Rust are the cascade list, two
+comments, and an assertion in <code>promotion.rs</code> that it is <em>not</em> among the
+named relations. It is defined, indexed, cascaded &mdash; and empty for ever.</p>
+<p>Either finish it or drop it; a table that exists only to be cascaded is a cost with no
+benefit.</p>
+<span class="at">migrations/0001_init.surql:157-163</span>
+</div>
+
+<div class="f sev-lo" id="f-extract">
+<div class="f-h"><h3>19 &nbsp;<code>uri.extract_rules</code> is a column, a definition and a decode, all dead</h3>
+<span class="tag t-lo">cleanup</span></div>
+<p>Superseded by the <code>rule</code> table. It is written as <code>[]</code> by
+<code>Uris::create</code> and by <code>clear_legacy</code>, still decoded into
+<code>Uri.extract_rules</code> at <code>dto.rs:131</code>, and then unconditionally
+overwritten at <code>uris.rs:706</code> with the real rules. The column, its
+<code>DEFINE FIELD</code>, and its decode are all weight with no reader.</p>
+<span class="at">migrations/0001_init.surql:192 &middot; uris.rs:214, :706</span>
+</div>
+
+<div class="f sev-lo" id="f-validate">
+<div class="f-h"><h3>20 &nbsp;A complete, tested stage is not registered</h3>
+<span class="tag t-lo">unfinished</span></div>
+<p><code>stages/validate.rs</code> has <code>Profile</code>, <code>judge</code> and
+<code>Verdict</code>, documentation, and a test suite &mdash; and no <code>Stage</code>
+impl and no entry in <code>stages::builtin</code>. Nothing in the running pipeline invokes
+it; its only caller is its own test.</p>
+<p>The judgement it encodes &mdash; profile a source&rsquo;s stored objects and flag one
+missing several properties nearly every sibling has &mdash; is how a terms-and-conditions
+page extracted as an article gets caught. What a <code>Suspect</code> verdict should
+<em>do</em> is the open question. <span class="m m-d">&#9675;</span></p>
+<span class="at">crates/rssa-plugins/src/stages/validate.rs</span>
+</div>
+
+<div class="f sev-lo" id="f-misc">
+<div class="f-h"><h3>21 &nbsp;Three smaller orphans</h3>
+<span class="tag t-lo">cleanup</span></div>
+<p><code>Rules::delete_statement()</code> returns SQL text and <strong>has no callers
+anywhere in the workspace</strong> (<code>rules.rs:236</code>).</p>
+<p><code>UriStatus::Disabled</code> is mapped and parsed but never written by any
+statement &mdash; it is derived on read from <code>enabled</code>, so a disabled URI&rsquo;s
+stored <code>status</code> keeps whatever it last was. That is intentional, but the enum
+variant reads as a storable state and nothing says otherwise.</p>
+<p><code>Crawl-delay</code> is parsed by <code>texting_robots</code> and deliberately not
+honoured &mdash; per-host time spacing does not exist. That is a defensible choice, but
+the politeness story reads as complete without it.</p>
+<span class="at">rules.rs:236 &middot; dto.rs:154 &middot; robots.rs:30-35</span>
+</div>
+
+<div class="f sev-lo" id="f-docsmall">
+<div class="f-h"><h3>22 &nbsp;Four documentation details that have drifted</h3>
+<span class="tag t-lo">docs</span></div>
+<p><code>docs/README.md:70-73</code> describes <code>rssa</code> and <code>rssa.png</code>
+&ldquo;in the repository root&rdquo;. Neither exists; the Dia document was moved to
+<code>docs/rssa.dia</code> and the PNG deleted. <code>docs/rssa.dia</code> is consequently
+referenced by nothing &mdash; the only orphaned asset in the tree.</p>
+<p><code>docs/README.md:5-6</code> says &ldquo;every page here opens with a
+diagram&rdquo;; <code>websub.md</code>, <code>portable.md</code> and
+<code>config.md</code> have none.</p>
+<p><code>docs/tui.md:27</code> says <code>Tab</code> cycles five panes and then lists six.</p>
+<p><code>docs/pipeline.md:124</code> describes a scoping change in the past tense as
+having happened in <code>v0.1.2</code>; the workspace version is <code>0.1.1</code> and
+the shipped user agent is <code>rssa/0.1.1</code>.</p>
+<span class="at">docs/README.md &middot; docs/tui.md:27 &middot; docs/pipeline.md:124</span>
+</div>
+</section>
+
+<section id="ext">
+<h2><span class="num">9</span>Extending it</h2>
+<p class="lede">Six extension points. For each: what it is for, what you add, and which
+test fails if you forget a step &mdash; because on this project the guard is the
+documentation that cannot go stale.</p>
+
+<figure class="d">
+<svg viewBox="0 0 880 210" role="img" aria-label="Six extension points and the guard test that fails when each is done incompletely">
+<g>
+<rect x="14" y="30" width="132" height="62" rx="4" fill="var(--surface)" stroke="var(--acc)"/>
+<text x="80" y="52" text-anchor="middle" class="bx">a plugin</text>
+<text x="80" y="70" text-anchor="middle" class="lb">4 traits, explicit</text>
+<text x="80" y="84" text-anchor="middle" class="lb">registration</text>
+<rect x="156" y="30" width="132" height="62" rx="4" fill="var(--surface)" stroke="var(--cat)"/>
+<text x="222" y="52" text-anchor="middle" class="bx">an entity type</text>
+<text x="222" y="70" text-anchor="middle" class="lb">rows, not schema &mdash;</text>
+<text x="222" y="84" text-anchor="middle" class="lb">no migration needed</text>
+<rect x="298" y="30" width="132" height="62" rx="4" fill="var(--surface)" stroke="var(--cat)"/>
+<text x="364" y="52" text-anchor="middle" class="bx">a relationship</text>
+<text x="364" y="70" text-anchor="middle" class="lb">+ optional promotion</text>
+<text x="364" y="84" text-anchor="middle" class="lb">via from_property</text>
+<rect x="440" y="30" width="132" height="62" rx="4" fill="var(--surface)" stroke="var(--inf)"/>
+<text x="506" y="52" text-anchor="middle" class="bx">a rule kind</text>
+<text x="506" y="70" text-anchor="middle" class="lb">one enum, one arm,</text>
+<text x="506" y="84" text-anchor="middle" class="lb">one validator branch</text>
+<rect x="582" y="30" width="132" height="62" rx="4" fill="var(--surface)" stroke="var(--inf)"/>
+<text x="648" y="52" text-anchor="middle" class="bx">a ruleset</text>
+<text x="648" y="70" text-anchor="middle" class="lb">TOML in rssa-data,</text>
+<text x="648" y="84" text-anchor="middle" class="lb">plus the table entry</text>
+<rect x="724" y="30" width="142" height="62" rx="4" fill="var(--surface)" stroke="var(--inf)"/>
+<text x="795" y="52" text-anchor="middle" class="bx">a column</text>
+<text x="795" y="70" text-anchor="middle" class="lb">a real migration &mdash;</text>
+<text x="795" y="84" text-anchor="middle" class="lb">the only one that needs one</text>
+</g>
+<g class="el" fill="var(--muted)" text-anchor="middle">
+<text x="80" y="118">plugin_methods_have_callers</text>
+<text x="222" y="118">catalog_bindings_are_real</text>
+<text x="364" y="118">catalog_roundtrip</text>
+<text x="506" y="118">rule_priority</text>
+<text x="648" y="118">shipped_rulesets_are_usable</text>
+<text x="795" y="118">schemafull_fields_are_defined</text>
+</g>
+<line x1="14" y1="132" x2="866" y2="132" stroke="var(--line)"/>
+<text x="14" y="156" class="lb">THE PATTERN: every extension point has a test that fails when someone does four of the five steps.</text>
+<text x="14" y="176" class="lb">That is deliberate &mdash; a comment saying "remember to also…" is the thing that goes stale first.</text>
+<text x="14" y="196" class="lb">Three ways a guard passes WITHOUT guarding are written up in docs/contributing.md; read them before adding one.</text>
+</svg>
+<figcaption>Adding an entity type is the one people expect to be hard and is not: types
+are rows, the eight bindable columns are a closed set, and a property chooses among them.
+That is the whole reason the catalog is data.</figcaption>
+</figure>
+
+<h3>Adding a plugin</h3>
+<p>Registration is explicit &mdash; no <code>inventory</code>, no linker sections &mdash;
+so ordering is deterministic and a test can build a registry containing exactly one stub.
+Define a <code>static META: PluginMeta</code>, implement the instance trait
+(<code>Downloader</code>, <code>Stage</code>, <code>Exporter</code> or <code>Job</code>),
+implement the factory, then add <code>Arc::new(YourFactory)</code> to the relevant
+<code>builtin()</code>. A third-party crate calls
+<code>.exporter(...)</code> on the builder instead. Options are a
+<code>#[serde(default, deny_unknown_fields)]</code> struct read through
+<code>PluginConfig::get::&lt;T&gt;()</code>, and the section is
+<code>[exporters.&lt;name&gt;]</code>.</p>
+<p><strong>If you add a <code>Stage</code>:</strong> declare <code>types()</code> unless
+your stage names no property at all. A stage handed an object type whose properties it
+does not know used to do nothing and say nothing.</p>
+
+<h3>Adding an entity type or relationship</h3>
+<p>Both are rows in the catalog, editable at runtime, so neither is a schema change. A
+property may bind one of the eight spine columns &mdash; and only those; it can never
+create one, which is exactly what makes this true. Bind a column and the property is
+indexed and searchable for free; bind none and it lives in the flexible
+<code>properties</code> bag.</p>
+<p><code>Catalog::validate</code> refuses ten things, including two properties of one type
+binding the same column, an <code>identity</code> naming a property that is not declared,
+and a relation property bound to a column (<code>link</code> has no spine). If you want
+promotion, set <code>from_property</code> &mdash; and note it requires exactly one target
+type whose <code>identity</code> is exactly one property, which is why
+<code>place</code> can never be promoted into.</p>
+
+<h3>Adding a column to the spine</h3>
+<p>The one change that genuinely needs a migration, and the one with a trap: add a
+numbered migration beside <code>0001_init.surql</code> rather than editing it, add the
+variant to <code>Column::ALL</code>, and remember that a model field with no
+<code>DEFINE FIELD</code> is discarded in silence. Both ends are checked against each
+other by <code>catalog_bindings_are_real.rs</code> and
+<code>schemafull_fields_are_defined.rs</code>, which parse the migration files &mdash;
+but see finding 2 for the nine row structs the second one does not currently reach.</p>
+</section>
+
+<footer>
+Generated from the working tree at <code>f1ab578</code>, with uncommitted changes to
+<code>engine/merge.rs</code> and <code>entity.rs</code> noted where they apply. 21
+diagrams, 12 components, 16 tables, 3 flows, 4 interfaces, 22 findings. Schema read from
+<code>migrations/0001_init.surql</code> and <code>0002_job_runs.surql</code>; every claim
+is anchored to a file and line in the source.
+</footer>
+
+</main>
+</div>

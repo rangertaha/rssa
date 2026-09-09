@@ -78,7 +78,6 @@ per_host_requests = 2     # POLITENESS: what a publisher's server actually sees
 
 [engine]                     # tokio channel capacities — see docs/messaging.md
 fetch_jobs       = 1024
-download_results = 512
 batches          = 256
 events           = 1024
 scheduler_cmds   = 64

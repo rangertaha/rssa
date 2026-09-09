@@ -1,43 +1,68 @@
-//! The Merge task.
+//! Assembling a run.
 //!
-//! In the architecture sketch a URI fans out to an RSS parser and an HTML
-//! parser, each producing its own items, and both arrows converge on a single
-//! `MERGE` node before anything downstream. This is that node.
+//! A URI may name several downloaders — `-d feed -d html` is the arrangement
+//! this exists for — and each produces its own outcome. A run is not finished
+//! until all of them have reported, and its status depends on all of them: one
+//! downloader failing while another produced items is not the same as every
+//! one failing, and only the second is the URI's fault.
 //!
-//! It exists because the two downloaders see the *same stories* through
-//! different windows: the feed gives clean metadata and a truncated summary,
-//! the scraper gives the full body but a messier title. Storing both would be
-//! wrong, and picking one would throw away what the other knew. So the merge
-//! collects every downloader's result for one run, groups items by identity,
-//! and folds each group into one item that keeps the best of each field and
-//! records which downloaders contributed.
+//! # This was a lane, and is not any more
 //!
-//! It is a task rather than a pipeline stage because it must join *across*
-//! downloader results, which a stage — handed one batch at a time — cannot see.
+//! It ran as a `merge` task consuming a `DownloadResult` channel, keeping a map
+//! of runs in flight and counting reports against an expected total. All of
+//! that was bookkeeping for a hop that did not need to exist: `run_job` in the
+//! download lane spawns every downloader of ONE job and drains them itself, so
+//! it has always known when a run is complete. The map, the counting and the
+//! channel only rediscovered it.
+//!
+//! # And it no longer merges
+//!
+//! The name was accurate once. Two downloaders see the same story through
+//! different windows — the feed gives clean metadata and a truncated summary,
+//! the page gives the full body — so this grouped items by identity and folded
+//! each group.
+//!
+//! `Objects::upsert` does that now, by `key`, at the store. It has to: a
+//! contribution arriving next week cannot be folded in memory, and having both
+//! meant one article merged differently depending on whether its two sources
+//! arrived in the same run. Contributions now flow through and meet at the
+//! store, on the single code path every later contribution takes.
 
 use chrono::Utc;
-use rssa_core::bus::{DownloadResult, Event, EventBus, SchedulerCmd};
+use rssa_core::bus::{Event, EventBus, SchedulerCmd};
 use rssa_core::entity::{Catalog, PropertyValue};
 use rssa_core::model::Object;
 use rssa_core::model::{DomainId, RawItem, RunStatus, UriId};
 use rssa_core::plugin::{Batch, BatchStats};
 use rssa_plugins::item::Item;
-use std::collections::HashMap;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
-/// Results accumulated for one run, until every downloader has reported.
-struct Pending {
+/// One run being assembled: every downloader a URI names, reporting into it.
+///
+/// # Why this is not a lane
+///
+/// It used to be. A `merge` task consumed a `DownloadResult` channel, kept a
+/// `HashMap` of runs in flight, counted how many downloaders had reported
+/// against how many were expected, and emitted a batch when the count matched.
+///
+/// All of that existed because the results took a detour through a channel and
+/// had to be demultiplexed on the other side. They do not: `run_job` in the
+/// download lane spawns every downloader of ONE job and drains them itself, so
+/// it already knows when a run is complete. The map, the counting and the
+/// channel were bookkeeping for a hop that did not need to exist.
+///
+/// What is left is assembly, and it is genuinely necessary: a URI naming
+/// `-d feed -d html` produces two outcomes, and the run's status depends on
+/// both. Merging is no longer part of it — two contributions to one article
+/// now meet at the store, where `Objects::upsert` folds them by key.
+pub struct Assembly {
     uri: UriId,
     domain: DomainId,
+    /// How many downloaders this run named. Still needed after the counting
+    /// went, because it is what tells a run where EVERY downloader failed from
+    /// one where only some did — and only the first is the URI's failure.
     expected: usize,
-    /// How many downloaders have reported, whatever they reported.
-    ///
-    /// Counted separately from `contributions` because a downloader can report
-    /// *nothing* — a 304, or a feed with no entries — and that is the normal
-    /// steady state of a polled feed. Completing on `contributions.len()` would
-    /// leave those runs open forever and leak an entry per poll.
-    reported: usize,
     /// `(downloader name, items)` for each downloader that produced items.
     contributions: Vec<(String, Vec<RawItem>)>,
     errors: Vec<String>,
@@ -57,49 +82,12 @@ struct Pending {
     started: std::time::Instant,
 }
 
-/// Run the merge task until its input closes or it is cancelled.
-/// Run the merge task.
-///
-/// It is given only what it sends to — its output channel and the event bus —
-/// rather than the whole `Channels`. Handing it the full set would give it a
-/// sender to its own input, which would make the input-closed shutdown path
-/// unreachable.
-pub async fn run(
-    mut results: mpsc::Receiver<DownloadResult>,
-    merged: mpsc::Sender<Batch>,
-    commands: mpsc::Sender<SchedulerCmd>,
-    events: EventBus,
-    store: rssa_store::Store,
-    // Whether discovery may track what it finds — see
-    // `discovery_downloader_enabled`.
-    discovery_enabled: bool,
-    // Whether push is usable. When it is not, a declared hub is not written
-    // down at all: a `subscription` row nothing will ever act on is a record
-    // that reads as "we are subscribed to this" and means nothing.
-    websub_enabled: bool,
-) {
-    let mut pending: HashMap<Uuid, Pending> = HashMap::new();
-
-    loop {
-        // Exits when the input CLOSES, not when the token is cancelled.
-        //
-        // The download lane deliberately waits for its in-flight fetches before
-        // returning, and returning is what drops the last `results` sender. A
-        // fetch outstanding at SIGTERM therefore reports AFTER cancellation —
-        // so leaving on the token discarded precisely the results the shutdown
-        // path exists to preserve, and the run row stayed open forever.
-        //
-        // `serve` caps the whole drain, so this cannot hang the process.
-        let Some(result) = results.recv().await else {
-            break;
-        };
-
-        let run_id = result.run_id;
-        let entry = pending.entry(run_id).or_insert_with(|| Pending {
-            uri: result.uri.clone(),
-            domain: result.domain.clone(),
-            expected: result.expected,
-            reported: 0,
+impl Assembly {
+    pub fn new(uri: UriId, domain: DomainId, expected: usize) -> Self {
+        Self {
+            uri,
+            domain,
+            expected,
             contributions: Vec::new(),
             errors: Vec::new(),
             all_cancelled: true,
@@ -107,14 +95,30 @@ pub async fn run(
             all_ours: true,
             any_not_modified: false,
             started: std::time::Instant::now(),
-        });
+        }
+    }
 
-        entry.reported += 1;
-
-        match result.outcome {
+    /// Take one downloader's outcome.
+    ///
+    /// Side effects that belong to a single downloader's report happen here —
+    /// adopting the feed's title, storing its validators, writing down a hub,
+    /// registering what it discovered — because they are about THAT fetch and
+    /// not about the run.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn absorb(
+        &mut self,
+        downloader: String,
+        outcome: Result<rssa_core::plugin::Fetched, rssa_core::bus::DownloadError>,
+        store: &rssa_store::Store,
+        commands: &mpsc::Sender<SchedulerCmd>,
+        events: &EventBus,
+        discovery_enabled: bool,
+        websub_enabled: bool,
+    ) {
+        match outcome {
             Ok(fetched) => {
                 if fetched.not_modified {
-                    entry.any_not_modified = true;
+                    self.any_not_modified = true;
                 }
                 // Adopt the feed's own title when the source has none.
                 //
@@ -132,8 +136,8 @@ pub async fn run(
                     .map(str::trim)
                     .filter(|t| !t.is_empty())
                 {
-                    if let Err(e) = adopt_title(&store, &result.uri, title).await {
-                        tracing::debug!(source = %result.uri, "could not store the title: {e}");
+                    if let Err(e) = adopt_title(store, &self.uri, title).await {
+                        tracing::debug!(source = %self.uri, "could not store the title: {e}");
                     }
                 }
 
@@ -143,13 +147,13 @@ pub async fn run(
                     if let Err(e) = store
                         .uris()
                         .set_cache_hints(
-                            &result.uri,
+                            &self.uri,
                             fetched.cache.etag.clone(),
                             fetched.cache.last_modified.clone(),
                         )
                         .await
                     {
-                        tracing::debug!(source = %result.uri, "could not store validators: {e}");
+                        tracing::debug!(source = %self.uri, "could not store validators: {e}");
                     }
                 }
                 // A hub the feed declares is written down and nothing more.
@@ -159,7 +163,7 @@ pub async fn run(
                 // server. The websub task picks the row up on its own cadence.
                 if let Some(push) = &fetched.push {
                     if websub_enabled {
-                        record_hub(&store, &result.uri, push).await;
+                        record_hub(store, &self.uri, push).await;
                     }
                 }
 
@@ -167,37 +171,34 @@ pub async fn run(
                 // sources, which is what grows the DOMAIN -> URI -> URI chain
                 // and makes `rssa feed scan` do anything.
                 if !fetched.discovered.is_empty() && discovery_enabled {
-                    register_discovered(
-                        &store,
-                        &commands,
-                        &events,
-                        &result.uri,
-                        &fetched.discovered,
-                    )
-                    .await;
+                    register_discovered(store, commands, events, &self.uri, &fetched.discovered)
+                        .await;
                 }
 
                 if !fetched.items.is_empty() {
-                    entry.contributions.push((result.downloader, fetched.items));
+                    self.contributions.push((downloader, fetched.items));
                 }
             }
             Err(e) => {
                 // A run counts as permanently broken only when nothing that
                 // failed might succeed next time.
-                entry.all_cancelled &= e.cancelled;
-                entry.all_transient &= e.transient;
-                entry.all_ours &= e.fault == rssa_core::bus::Fault::Ours;
-                entry
-                    .errors
-                    .push(format!("{}: {}", result.downloader, e.message));
+                self.all_cancelled &= e.cancelled;
+                self.all_transient &= e.transient;
+                self.all_ours &= e.fault == rssa_core::bus::Fault::Ours;
+                self.errors.push(format!("{downloader}: {}", e.message));
             }
         }
+    }
 
-        if entry.reported < entry.expected {
-            continue;
-        }
-
-        let Pending {
+    /// Every downloader has reported: decide the run and emit its batch.
+    pub async fn finish(
+        self,
+        run_id: Uuid,
+        store: &rssa_store::Store,
+        events: &EventBus,
+        merged: &mpsc::Sender<Batch>,
+    ) {
+        let Assembly {
             uri: source,
             domain,
             contributions,
@@ -208,8 +209,7 @@ pub async fn run(
             any_not_modified,
             started,
             expected,
-            ..
-        } = pending.remove(&run_id).expect("just inserted");
+        } = self;
 
         // Did EVERY downloader fail, or only some of them?
         //
@@ -258,7 +258,7 @@ pub async fn run(
         // one point read against a domain the ingest path just wrote is
         // nothing beside the fetch it followed.
         if !items.is_empty() {
-            apply_site_language(&store, &domain, &mut items).await;
+            apply_site_language(store, &domain, &mut items).await;
         }
         let merged_count = found.saturating_sub(items.len() as u64);
 
@@ -308,7 +308,7 @@ pub async fn run(
                 transient: all_transient,
                 at: Utc::now(),
             });
-            continue;
+            return;
         }
 
         let mut batch = Batch::new(run_id, source, items);
@@ -323,9 +323,10 @@ pub async fn run(
         batch.partial_error = (!errors.is_empty() && !all_cancelled)
             .then(|| format!("some downloaders failed: {}", errors.join("; ")));
 
-        if merged.send(batch).await.is_err() {
-            break; // pipeline gone; we are shutting down
-        }
+        // A closed channel means the pipeline is gone and we are shutting
+        // down. Nothing to report about it that the shutdown has not already
+        // said.
+        let _ = merged.send(batch).await;
     }
 }
 
