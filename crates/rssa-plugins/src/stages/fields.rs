@@ -34,7 +34,7 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
-use rssa_core::entity::{Column, PropertyValue};
+use rssa_core::entity::PropertyValue;
 use rssa_core::model::{ExtractRule, Object, RuleKind, DEFAULT_PRIORITY};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
@@ -69,7 +69,7 @@ impl Stage for Fields {
         &META
     }
 
-    async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
+    async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         if batch.objects.is_empty() {
             return Ok(batch);
         }
@@ -82,31 +82,17 @@ impl Stage for Fields {
         // Taken out before the loop, because the loop borrows the objects
         // mutably and the markup lives beside them on the batch.
         let markup = std::mem::take(&mut batch.markup);
-        let catalog = &ctx.catalog;
 
         for object in &mut batch.objects {
             // The fetched page's markup when a stage before this one kept some,
             // else whatever the feed sent. `extract` keeps only readable TEXT,
             // so without this a rule placed after it reads prose — no `<meta>`,
             // no `link[rel=canonical]`, no JSON-LD — and matches nothing.
-            // The fetched page when a stage before this one kept some, else
-            // whatever the feed sent — the type's body, then its teaser.
-            // `extract` keeps only readable TEXT, so without the markup a rule
-            // placed after it reads prose: no `<meta>`, no
-            // `link[rel=canonical]`, no JSON-LD, and it matches nothing.
             let document = markup
-                .get(Batch::markup_key(object, catalog))
+                .get(Batch::markup_key(object))
                 .map(String::as_str)
-                .or_else(|| {
-                    catalog
-                        .role(&object.kind, Column::Content)
-                        .and_then(|n| object.text(n))
-                })
-                .or_else(|| {
-                    catalog
-                        .role(&object.kind, Column::Summary)
-                        .and_then(|n| object.text(n))
-                })
+                .or_else(|| object.text("content"))
+                .or_else(|| object.text("summary"))
                 .unwrap_or_default()
                 .to_string();
             if document.trim().is_empty() {

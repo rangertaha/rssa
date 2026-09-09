@@ -71,7 +71,6 @@ async fn run(objects: Vec<Object>) -> Vec<Object> {
         http: rssa_plugins::http::build(&rssa_core::config::HttpConfig::default())
             .expect("building a client"),
         cancel: tokio_util::sync::CancellationToken::new(),
-        catalog: std::sync::Arc::new(rssa_core::entity::default_catalog()),
     };
     let batch = rssa_core::plugin::Batch {
         run_id: uuid::Uuid::nil(),

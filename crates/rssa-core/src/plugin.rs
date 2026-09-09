@@ -473,18 +473,8 @@ impl Batch {
     /// One function, used by the stage that writes and the stage that reads, so
     /// the two cannot disagree about what the key is — which is exactly how the
     /// side channel silently emptied itself before.
-    ///
-    /// The address comes from the type, like everywhere else: `url` on an
-    /// article, `homepage` on a person, whatever a runtime type binds to
-    /// [`crate::entity::Column::Url`].
-    pub fn markup_key<'a>(
-        object: &'a crate::model::Object,
-        catalog: &crate::entity::Catalog,
-    ) -> &'a str {
-        catalog
-            .role(&object.kind, crate::entity::Column::Url)
-            .and_then(|name| object.text(name))
-            .unwrap_or_default()
+    pub fn markup_key(object: &crate::model::Object) -> &str {
+        object.text("url").unwrap_or_default()
     }
 }
 
@@ -557,26 +547,6 @@ impl BatchStats {
 /// Context available to a pipeline stage.
 pub struct PipeCtx {
     pub http: HttpClientRef,
-    /// The entity catalog, as read from the DATABASE at startup.
-    ///
-    /// # Why a stage is given this
-    ///
-    /// So that no stage has to name a property. A stage's questions are about
-    /// roles and shapes — which property holds this object's own address, which
-    /// hold prose that wants cleaning, which hold a time — and the type answers
-    /// all three. Spelling `"url"` and `"content"` out instead made every stage
-    /// silently article-only: an agent could declare a `person` and normalize
-    /// would not resolve its `homepage`, language would not read its `bio`, and
-    /// nothing said so.
-    ///
-    /// It is a [`Catalog`], not a `Store`. `docs/plugins.md` promises a plugin
-    /// author never links a database and that still holds: this is an immutable
-    /// snapshot in `rssa-core`, which has no SurrealDB dependency. A stage gets
-    /// the TYPES; it cannot query anything.
-    ///
-    /// Read once at startup and replaced when a type is written, so the hot
-    /// path never queries the type tables per object.
-    pub catalog: std::sync::Arc<crate::entity::Catalog>,
     /// The **drain budget**, not the engine's shutdown token.
     ///
     /// It stays live for a few seconds *after* shutdown begins, so a stage

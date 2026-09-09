@@ -12,7 +12,6 @@
 //! own guid; otherwise title and publication date together.
 
 use async_trait::async_trait;
-use rssa_core::entity::{Catalog, Column};
 use rssa_core::model::Object;
 use rssa_core::plugin::*;
 use rssa_core::Result;
@@ -27,7 +26,7 @@ static META: PluginMeta = PluginMeta {
     description: "Computes the stable content hash used for dedup and merging",
 };
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FingerprintOptions {
     /// Include the source id, so the same article syndicated to two feeds is
@@ -39,24 +38,6 @@ pub struct FingerprintOptions {
     /// Prefer the feed's own guid over the URL. Some publishers rewrite URLs
     /// but keep guids stable; most do the opposite.
     pub prefer_guid: bool,
-    /// Which property carries the publisher's own identifier.
-    ///
-    /// The one property name the pipeline cannot derive. A guid is not a role
-    /// among the bindable columns and is not implied by a kind — it is "what
-    /// the publisher calls this item", which only the publisher's format
-    /// defines. Config rather than a constant, so a type that names it
-    /// differently is a settings change and not a code change.
-    pub guid_property: String,
-}
-
-impl Default for FingerprintOptions {
-    fn default() -> Self {
-        Self {
-            per_source: false,
-            prefer_guid: false,
-            guid_property: "guid".into(),
-        }
-    }
 }
 
 pub struct Fingerprint {
@@ -74,7 +55,7 @@ impl Fingerprint {
     /// deduplication and of merging one story seen by two downloaders. The
     /// rules below are unchanged from when it was called a fingerprint — the
     /// name moved, the reasoning did not.
-    pub fn compute(&self, object: &Object, catalog: &Catalog) -> String {
+    pub fn compute(&self, object: &Object) -> String {
         let mut hasher = blake3::Hasher::new();
 
         if self.options.per_source {
@@ -82,31 +63,16 @@ impl Fingerprint {
             hasher.update(b"\x1f");
         }
 
-        let identity = self.identity(object, catalog);
+        let identity = self.identity(object);
         hasher.update(identity.as_bytes());
 
         hasher.finalize().to_hex().to_string()
     }
 
     /// The strongest identifier the object offers.
-    ///
-    /// The properties come from the object's TYPE. `url` is whatever binds
-    /// [`Column::Url`] — `url` on an article, `homepage` on a person — and the
-    /// title and date likewise. `guid` is named, and is the one property in the
-    /// pipeline that has to be: it is the publisher's own identifier, which is
-    /// neither a role among the bindable columns nor derivable from a kind. It
-    /// is a stage OPTION rather than a constant, so a type that calls it
-    /// something else says so in config instead of needing this file changed.
-    fn identity(&self, object: &Object, catalog: &Catalog) -> String {
-        let kind = &object.kind;
-        let address = catalog.role(kind, Column::Url);
-
-        let guid = object
-            .text(&self.options.guid_property)
-            .filter(|g| !g.trim().is_empty());
-        let url = address
-            .and_then(|n| object.text(n))
-            .filter(|u| !u.trim().is_empty());
+    fn identity(&self, object: &Object) -> String {
+        let guid = object.text("guid").filter(|g| !g.trim().is_empty());
+        let url = object.text("url").filter(|u| !u.trim().is_empty());
 
         let (primary, secondary) = if self.options.prefer_guid {
             (guid, url)
@@ -141,17 +107,12 @@ impl Fingerprint {
 
         // No identifier at all: fall back to the content itself. The date is
         // included because publishers reuse titles ("Morning briefing").
-        let date = catalog
-            .role(kind, Column::PublishedAt)
-            .and_then(|n| object.text(n))
+        let date = object
+            .text("published_at")
             .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
             .map(|d| d.date_naive().to_string())
             .unwrap_or_default();
-        let title = catalog
-            .role(kind, Column::Title)
-            .and_then(|n| object.text(n))
-            .unwrap_or_default();
-        format!("t\x1f{}\x1f{date}", title.trim().to_lowercase())
+        format!("t\x1f{}\x1f{date}", object.title().trim().to_lowercase())
     }
 }
 
@@ -184,9 +145,9 @@ impl Stage for Fingerprint {
         &META
     }
 
-    async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
+    async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         for object in &mut batch.objects {
-            object.key = self.compute(object, &ctx.catalog);
+            object.key = self.compute(object);
         }
 
         // Two entries in one document can be the same story; collapse them here

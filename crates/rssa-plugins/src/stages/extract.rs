@@ -20,7 +20,6 @@
 
 use async_trait::async_trait;
 use futures::stream::{FuturesUnordered, StreamExt};
-use rssa_core::entity::Column;
 use rssa_core::model::Object;
 use rssa_core::plugin::*;
 use rssa_core::Result;
@@ -114,21 +113,14 @@ impl Extract {
     }
 
     /// Whether this object is worth a request.
-    ///
-    /// `address` and `body` are the properties playing the [`Column::Url`] and
-    /// [`Column::Content`] roles for this object's type — `url` and `content`
-    /// on an article, whatever a type declared at runtime binds to them. Named
-    /// literally, this stage only ever repaired articles.
-    fn needs_body(&self, object: &Object, address: &str, body: Option<&str>) -> bool {
-        if object.text(address).unwrap_or_default().trim().is_empty() {
+    fn needs_body(&self, object: &Object) -> bool {
+        if object.text("url").unwrap_or_default().trim().is_empty() {
             return false;
         }
-        let Some(body) = body else {
-            // Nowhere to put a body. Fetching one would be a request whose
-            // result is discarded.
-            return false;
-        };
-        let have = object.text(body).map(|c| c.chars().count()).unwrap_or(0);
+        let have = object
+            .text("content")
+            .map(|c| c.chars().count())
+            .unwrap_or(0);
         have < self.options.min_content_chars
     }
 
@@ -218,28 +210,11 @@ impl Stage for Extract {
     }
 
     async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        let catalog = ctx.catalog.clone();
-        // Resolved per object, because a batch may carry more than one type.
-        let roles = |object: &Object| {
-            (
-                catalog
-                    .role(&object.kind, Column::Url)
-                    .map(str::to_string)
-                    .unwrap_or_default(),
-                catalog
-                    .role(&object.kind, Column::Content)
-                    .map(str::to_string),
-            )
-        };
-
         let wanted: Vec<usize> = batch
             .objects
             .iter()
             .enumerate()
-            .filter(|(_, object)| {
-                let (address, body) = roles(object);
-                self.needs_body(object, &address, body.as_deref())
-            })
+            .filter(|(_, object)| self.needs_body(object))
             .map(|(i, _)| i)
             .collect();
 
@@ -263,9 +238,8 @@ impl Stage for Extract {
                 }
                 let Some(index) = pending.next() else { break };
 
-                let (address, _) = roles(&batch.objects[index]);
                 let url = batch.objects[index]
-                    .text(&address)
+                    .text("url")
                     .unwrap_or_default()
                     .to_string();
                 let http = ctx.http.clone();
@@ -315,17 +289,15 @@ impl Stage for Extract {
                     // fetch) lost them for a 210-character notice, permanently:
                     // `dedupe` recognises the item on every later poll, so
                     // `extract` never runs on it again.
-                    let (address, target) = roles(&batch.objects[index]);
-                    let Some(target) = target else { continue };
                     let have = batch.objects[index]
-                        .text(&target)
+                        .text("content")
                         .map(|c| c.chars().count())
                         .unwrap_or(0);
                     if body.chars().count() > have {
-                        batch.objects[index].set_text(&target, body);
+                        batch.objects[index].set_text("content", body);
                     } else {
                         tracing::debug!(
-                            url = batch.objects[index].text(&address).unwrap_or_default(),
+                            url = batch.objects[index].text("url").unwrap_or_default(),
                             "keeping the feed's body; the article page yielded less"
                         );
                     }
@@ -342,7 +314,7 @@ impl Stage for Extract {
                 // `object.key`, which only `fingerprint` writes — so with
                 // `extract` before it, every key was empty and this silently
                 // dropped the markup it had just paid a request for.
-                let key = Batch::markup_key(&batch.objects[index], &catalog).to_string();
+                let key = Batch::markup_key(&batch.objects[index]).to_string();
                 if !key.is_empty() {
                     batch.markup.insert(key, truncate(&markup, MARKUP_CHARS));
                 }
