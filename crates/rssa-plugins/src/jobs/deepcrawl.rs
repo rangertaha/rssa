@@ -29,11 +29,18 @@
 //! extractions as it takes.
 //!
 //! Pages go to a **directory**, not to the response cache and not to a table.
-//! The response cache is in-memory with a window — right for a crawl that
-//! re-reaches yesterday's articles, wrong for a corpus you come back to next
-//! week. And a directory of recorded pages beside an index is precisely what
-//! `crates/rssa-data/sites/<host>/fixtures/` already is, so what this produces
-//! can become a curated site's fixtures without conversion.
+//! The response cache — both tiers — is keyed by URL hash and expires on a
+//! window: right for a crawl that re-reaches yesterday's articles, wrong for a
+//! corpus you come back to next week. And a directory of recorded pages beside
+//! an index is precisely what `crates/rssa-data/sites/<host>/fixtures/` already
+//! is, so what this produces can become a curated site's fixtures without
+//! conversion.
+//!
+//! So the fetches carry `no_store`. Without it the same archive is written
+//! twice — once here, once into the disk cache — and the second copy is worse
+//! than useless: every page is fetched exactly once, so no entry can ever be
+//! hit, and the writes evict the entries the engine's scheduled polls would
+//! have reused.
 //!
 //! # It defines rules as it goes
 //!
@@ -176,12 +183,16 @@ impl Job for DeepCrawl {
                 break;
             }
 
-            // Through the ordinary HTTP stack: robots, per-host politeness,
-            // redirect policy, body caps. A job may take an hour; it may not be
-            // rude.
             // Through the shared stack: robots, per-host politeness, redirect
             // policy, body caps. A job may take an hour; it may not be rude.
-            let response = match ctx.http.get(&url, HttpRequest::default()).await {
+            //
+            // `no_store` because the corpus below IS this job's copy; see the
+            // module header for why a second one costs rather than saves.
+            let request = HttpRequest {
+                no_store: true,
+                ..HttpRequest::default()
+            };
+            let response = match ctx.http.get(&url, request).await {
                 Ok(response) => response,
                 Err(e) => {
                     tracing::debug!(%url, "deep crawl could not fetch: {e}");

@@ -188,7 +188,10 @@ impl Job for AnalyseCorpus {
             let mut ever_filled: BTreeMap<String, bool> = BTreeMap::new();
 
             for name in &rulesets {
-                let Some(set) = rssa_data::ruleset(name).and_then(|s| s.resolved().ok()) else {
+                let Some(set) = rssa_data::ruleset(name) else {
+                    continue;
+                };
+                let Ok(rules) = set.resolved() else {
                     continue;
                 };
                 let mut filled = 0usize;
@@ -198,10 +201,15 @@ impl Job for AnalyseCorpus {
                     let Ok(html) = tokio::fs::read_to_string(dir.join(file)).await else {
                         continue;
                     };
-                    let mut object = Object::empty("article");
-                    crate::stages::fields::apply_rules(&set, &html, &mut object);
+                    // The ruleset says which type it builds. Hardcoding
+                    // `article` meant a `person` ruleset — rules filling
+                    // `full_name` and `bio` from an author profile — measured
+                    // as covering nothing, because none of its properties
+                    // exist on an article.
+                    let mut object = Object::empty(&set.object_type);
+                    crate::stages::fields::apply_rules(&rules, &html, &mut object);
 
-                    for rule in set.iter().filter_map(|r| r.field.as_deref()) {
+                    for rule in rules.iter().filter_map(|r| r.field.as_deref()) {
                         asked += 1;
                         let got = object.text(rule).is_some_and(|v| !v.trim().is_empty());
                         if got {

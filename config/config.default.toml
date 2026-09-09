@@ -65,6 +65,10 @@ database = "rssa"
 # Every fetch in the process goes through it — the feed downloader, the HTML
 # crawler and the extract stage — because a guarantee each caller has to
 # remember is one some caller will forget.
+#
+# One caller opts out on purpose: the `deep-crawl` job keeps its own copy of
+# every page it walks, so caching them cannot produce a hit and would only
+# evict the entries the scheduled polls reuse.
 [http.cache]
 # enabled = true
 
@@ -84,6 +88,20 @@ database = "rssa"
 # Bodies over this are revalidated but never stored, so one enormous page cannot
 # evict everything else to hold itself.
 # max_body_bytes = 1048576
+
+# A directory for a second, durable tier. Absent — the default — means memory
+# only, which is right for a daemon polling a few dozen feeds: the validators
+# live on the URI row and the next poll is conditional anyway.
+#
+# A crawler is the opposite case. A deep walk is thousands of pages over hours;
+# a restart in the middle re-fetches every one of them from a publisher who did
+# not ask to be crawled twice, and the memory tier evicts its own beginning
+# while the crawl is still running.
+#
+# Unbounded on purpose — a cap that silently discarded the middle of a crawl
+# would be worse than the space. Point it at a filesystem you can afford, and
+# delete the directory to clear it.
+# dir = "/var/lib/rssa/httpcache"
 
 
 [scheduler]
@@ -129,6 +147,22 @@ factor = 2.0
 
 [http]
 user_agent = "rssa/0.1.1"
+
+# Rotate the `User-Agent` HEADER across this list, one picked per request.
+#
+# Empty — the default — always sends `user_agent` above, which is the honest
+# behaviour. Set it because a great many publishers reject an unrecognised
+# User-Agent outright, before robots.txt is consulted, and no amount of
+# politeness elsewhere fixes a 403.
+#
+# robots.txt still matches on `user_agent`, never on the rotated header: a
+# publisher writing a `User-agent: rssa` group still gets it obeyed. Rotation
+# changes what a server is TOLD, never which rules are followed.
+#
+# ["default"] uses the shipped list of real browser strings. Note that a fixed
+# list ages into a fingerprint of its own.
+# user_agents = ["default"]
+
 timeout = "20s"
 connect_timeout = "10s"
 # Redirects are followed one hop at a time so each target can be checked against

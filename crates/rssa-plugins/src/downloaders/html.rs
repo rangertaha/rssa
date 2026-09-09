@@ -164,6 +164,7 @@ impl Downloader for HtmlDownloader {
             last_modified: target.uri.last_modified.clone(),
             accept: Some("text/html,application/xhtml+xml;q=0.9,*/*;q=0.8".into()),
             headers: Default::default(),
+            no_store: false,
         };
 
         let response = ctx.http.get(target.url, request).await?;

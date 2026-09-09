@@ -30,6 +30,7 @@
 use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, State};
 use axum::Json;
+use rssa_core::bus::Event;
 use rssa_core::plugin::{JobCtx, PluginConfig, PluginKind, ProgressSink};
 use rssa_store::repo::JobStatus;
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,34 @@ pub async fn run(
         .start(&name, &request.args)
         .await?;
 
+    // Progress goes to the event stream, which is where every other live
+    // signal in this daemon already goes — so the TUI and `rssa run --wait`
+    // both see a long job move without either learning a second mechanism.
+    //
+    // A forwarding task rather than a direct call, because `JobCtx::progress`
+    // is sync and deliberately non-blocking: a job reporting every page must
+    // not be slowed by anything downstream. The channel absorbs bursts and
+    // drops the rest.
+    let (progress_tx, mut progress_rx) =
+        tokio::sync::mpsc::channel::<rssa_core::plugin::Progress>(64);
+    {
+        let events = state.engine.events.clone();
+        let job = name.clone();
+        let run = record.clone();
+        tokio::spawn(async move {
+            while let Some(p) = progress_rx.recv().await {
+                events.publish(Event::JobProgress {
+                    run: run.clone(),
+                    job: job.clone(),
+                    done: p.done,
+                    total: p.total,
+                    note: p.note,
+                    at: p.at,
+                });
+            }
+        });
+    }
+
     let ctx = JobCtx {
         args: request.args,
         http: state.engine.http.clone(),
@@ -142,7 +171,7 @@ pub async fn run(
         // asked to. A job that ignored it would hold shutdown open for as long
         // as it felt like running.
         cancel: state.engine.cancel_token(),
-        reporter: ProgressSink::none(),
+        reporter: ProgressSink::new(progress_tx),
     };
 
     if request.wait {
@@ -154,6 +183,14 @@ pub async fn run(
                     .job_runs()
                     .finish(&record, JobStatus::Ok, Some(&outcome), None)
                     .await;
+                state.engine.events.publish(Event::JobFinished {
+                    run: record.clone(),
+                    job: name.clone(),
+                    status: JobStatus::Ok.as_str().to_string(),
+                    summary: Some(outcome.summary.clone()),
+                    error: None,
+                    at: chrono::Utc::now(),
+                });
                 Ok(Json(RunResponse {
                     job: name,
                     run: record,
@@ -167,6 +204,14 @@ pub async fn run(
                     .job_runs()
                     .finish(&record, JobStatus::Failed, None, Some(e.to_string()))
                     .await;
+                state.engine.events.publish(Event::JobFinished {
+                    run: record.clone(),
+                    job: name.clone(),
+                    status: JobStatus::Failed.as_str().to_string(),
+                    summary: None,
+                    error: Some(e.to_string()),
+                    at: chrono::Utc::now(),
+                });
                 Ok(Json(RunResponse {
                     job: name,
                     run: record,
@@ -180,6 +225,7 @@ pub async fn run(
 
     let spawned = name.clone();
     let store = state.engine.store.clone();
+    let events = state.engine.events.clone();
     let id = record.clone();
     tokio::spawn(async move {
         match job.run(&ctx).await {
@@ -189,6 +235,14 @@ pub async fn run(
                     .job_runs()
                     .finish(&id, JobStatus::Ok, Some(&outcome), None)
                     .await;
+                events.publish(Event::JobFinished {
+                    run: id.clone(),
+                    job: spawned.clone(),
+                    status: JobStatus::Ok.as_str().to_string(),
+                    summary: Some(outcome.summary),
+                    error: None,
+                    at: chrono::Utc::now(),
+                });
             }
             Err(e) => {
                 tracing::warn!(job = %spawned, "job failed: {e}");
@@ -196,6 +250,14 @@ pub async fn run(
                     .job_runs()
                     .finish(&id, JobStatus::Failed, None, Some(e.to_string()))
                     .await;
+                events.publish(Event::JobFinished {
+                    run: id.clone(),
+                    job: spawned.clone(),
+                    status: JobStatus::Failed.as_str().to_string(),
+                    summary: None,
+                    error: Some(e.to_string()),
+                    at: chrono::Utc::now(),
+                });
             }
         }
     });

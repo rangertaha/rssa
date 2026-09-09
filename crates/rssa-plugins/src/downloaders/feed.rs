@@ -59,6 +59,7 @@ impl Downloader for FeedDownloader {
                     .into(),
             ),
             headers: Default::default(),
+            no_store: false,
         };
 
         let response = ctx.http.get(target.url, request).await?;

@@ -194,6 +194,16 @@ pub struct HttpRequest {
     ///
     /// Values are credentials as often as not, so they are never logged.
     pub headers: std::collections::BTreeMap<String, String>,
+    /// Keep this request out of the response cache entirely — neither read from
+    /// it nor written to it. RFC 9111 `no-store`, and meant literally.
+    ///
+    /// The caller this exists for is a job that walks a site once and keeps the
+    /// bytes itself. Every page it fetches is fetched exactly once, so a cache
+    /// entry for it can never be hit; storing them anyway writes the whole
+    /// archive a second time and evicts the entries the engine's polls would
+    /// actually have reused. A caller that owns its own copy of the bytes wants
+    /// the transport, not the cache.
+    pub no_store: bool,
 }
 
 #[derive(Debug, Clone)]

@@ -201,3 +201,88 @@ async fn a_body_over_the_limit_is_returned_but_not_stored() {
          enormous page must not be able to evict the whole cache to hold itself"
     );
 }
+
+/// A scratch directory for the disk tier, removed when the guard drops.
+///
+/// Hand-rolled rather than a dependency: one test wants one directory, and the
+/// workspace does not otherwise carry `tempfile`.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!(
+            "rssa-{name}-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        std::fs::create_dir_all(&dir).expect("a scratch directory");
+        Self(dir)
+    }
+
+    /// Files the disk tier has written.
+    fn entries(&self) -> usize {
+        std::fs::read_dir(&self.0)
+            .expect("the scratch directory still exists")
+            .count()
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn no_store_keeps_a_page_out_of_both_tiers() {
+    // The caller this is for is `deep-crawl`: it walks an archive once, keeps
+    // the bytes in its own corpus directory, and never asks for a URL twice.
+    // Caching for it cannot produce a hit — it can only write the archive a
+    // second time and evict what the engine's polls would have reused.
+    let scratch = Scratch::new("no-store");
+    let fake = Arc::new(FakeHttpClient::new().with(PAGE, "<h1>one</h1>", "text/html"));
+    let client = caching(
+        fake.clone(),
+        HttpCacheConfig {
+            dir: Some(scratch.0.clone()),
+            ..Default::default()
+        },
+    );
+
+    let url = Url::parse(PAGE).expect("a url");
+    let request = || HttpRequest {
+        no_store: true,
+        ..HttpRequest::default()
+    };
+    for _ in 0..3 {
+        client.get(&url, request()).await.expect("the fake answers");
+    }
+
+    assert_eq!(
+        scratch.entries(),
+        0,
+        "`no_store` must reach the disk tier no more than it reaches the \
+         memory one. A deep crawl of ten thousand pages writing a second copy \
+         here is the defect this exists to prevent."
+    );
+    assert_eq!(
+        fake.request_count(PAGE),
+        3,
+        "`no_store` must not be served from the cache either — a caller that \
+         declines to store also declines to read"
+    );
+
+    // And the memory tier, which is only observable through the transport: an
+    // ordinary caller must still find nothing stored.
+    let plain = get(&client, PAGE).await;
+    assert_eq!(plain.status, 200);
+    assert_eq!(
+        fake.request_count(PAGE),
+        4,
+        "the three `no_store` fetches must have left nothing in memory for an \
+         ordinary caller to hit"
+    );
+}

@@ -207,6 +207,39 @@ pub enum Event {
         objects: Vec<ObjectId>,
         at: DateTime<Utc>,
     },
+    /// A job reported how far it has got.
+    ///
+    /// Jobs run for minutes or hours and the request that started one returns
+    /// immediately, so without this a caller has a run id and no way to see
+    /// anything move until it finishes. `deep-crawl` over a large site is the
+    /// case that makes it matter: forty minutes of silence is
+    /// indistinguishable from a wedge.
+    ///
+    /// Best-effort. A job reporting every page must not be slowed by a client
+    /// that stopped listening, so an update is dropped rather than queued —
+    /// the outcome is recorded in `job_run` regardless, and that is the record
+    /// of truth. This is a progress bar, not an audit trail.
+    JobProgress {
+        /// The `job_run` id, so an update can be matched to the invocation.
+        run: String,
+        job: String,
+        done: u64,
+        /// Zero when the job cannot say how much there is, which is honest and
+        /// better than a percentage invented from nothing.
+        total: u64,
+        note: String,
+        at: DateTime<Utc>,
+    },
+    /// A job ended, however it ended.
+    JobFinished {
+        run: String,
+        job: String,
+        /// `ok`, `failed`, or `cancelled`.
+        status: String,
+        summary: Option<String>,
+        error: Option<String>,
+        at: DateTime<Utc>,
+    },
     /// A URI's record changed — status, schedules, backoff.
     UriUpdated { uri: UriId, at: DateTime<Utc> },
     /// A URI was removed.

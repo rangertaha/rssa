@@ -157,6 +157,7 @@ impl Downloader for JsonApiDownloader {
             last_modified: target.uri.last_modified.clone(),
             accept: Some("application/json".into()),
             headers: self.options.headers.clone(),
+            no_store: false,
         };
 
         let response = ctx.http.get(target.url, request).await?;

@@ -276,6 +276,14 @@ impl CachingClient {
     /// Decide what to do, holding the lock for as short a time as possible and
     /// never across an await.
     fn plan(&self, url: &Url, req: &HttpRequest) -> Plan {
+        // A caller that keeps its own copy of the bytes gets the transport and
+        // nothing else. Reading is pointless for it and writing is harmful: a
+        // one-pass walk of an archive would fill both tiers with entries it
+        // will never ask for again, evicting the polls that would have.
+        if req.no_store {
+            return Plan::PassThrough;
+        }
+
         // A caller that supplied validators is asking the server on purpose —
         // a scheduled feed poll carrying the ETag from its `source` row. Its
         // 304 means something to it that ours does not, so the cache stays out

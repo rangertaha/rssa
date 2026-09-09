@@ -497,6 +497,49 @@ impl App {
                 self.refresh().await;
             }
 
+            // Progress goes to the status line, not the log. A deep crawl
+            // reports once per page and would otherwise push everything else
+            // out of a scrollback the user is reading for feed outcomes; the
+            // status line is exactly the transient surface this wants.
+            Event::JobProgress {
+                job,
+                done,
+                total,
+                note,
+                ..
+            } => {
+                let scale = if total > 0 {
+                    format!("{done}/{total}")
+                } else {
+                    done.to_string()
+                };
+                self.set_status(if note.is_empty() {
+                    format!("{job}: {scale}")
+                } else {
+                    format!("{job}: {scale} — {note}")
+                });
+            }
+
+            // The outcome does go to the log: it is the one line that answers
+            // "did that job work?" after the run is over.
+            Event::JobFinished {
+                job,
+                status,
+                summary,
+                error,
+                ..
+            } => {
+                let detail = summary
+                    .or(error)
+                    .unwrap_or_else(|| "no detail reported".into());
+                let level = if status == "ok" {
+                    LogLevel::Info
+                } else {
+                    LogLevel::Warn
+                };
+                self.log(level, format!("job {job} {status}: {detail}"));
+            }
+
             Event::PluginHealth { name, health, .. } => {
                 if !matches!(health, rssa_core::plugin::Health::Ok) {
                     self.log(LogLevel::Warn, format!("plugin {name}: {health:?}"));
