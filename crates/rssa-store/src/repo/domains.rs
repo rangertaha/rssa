@@ -396,17 +396,20 @@ impl<'a> Domains<'a> {
                 // transaction, and so deleting a domain did nothing whatsoever.
                 // See `Uris::delete`, which had the same line and the same
                 // silence around it.
-                "LET $doomed = (SELECT VALUE id FROM uri
-                                WHERE domain = type::record($tb, $id));
-                 LET $objects = (SELECT VALUE id FROM object WHERE uri IN $doomed);
-                 DELETE link WHERE in IN $objects OR out IN $objects;
-                 DELETE object WHERE uri IN $doomed;
-                 DELETE run   WHERE uri IN $doomed;
-                 DELETE rule  WHERE uri IN $doomed;
-                 UPDATE uri SET parent = NONE WHERE parent IN $doomed;
-                 DELETE uri WHERE domain = type::record($tb, $id);
-                 DELETE type::record($tb, $id);
-                 RETURN $doomed;",
+                &format!(
+                    "LET $doomed = (SELECT VALUE id FROM uri
+                                    WHERE domain = type::record($tb, $id));
+                     LET $objects = (SELECT VALUE id FROM object WHERE uri IN $doomed);
+                     {edges}
+                     DELETE object WHERE uri IN $doomed;
+                     {dependents}
+                     UPDATE uri SET parent = NONE WHERE parent IN $doomed;
+                     DELETE uri WHERE domain = type::record($tb, $id);
+                     DELETE type::record($tb, $id);
+                     RETURN $doomed;",
+                    edges = crate::repo::edges_touching("IN $objects"),
+                    dependents = crate::repo::uri_dependents("IN $doomed"),
+                ),
             ))
             .bind(("tb", table::DOMAIN))
             .bind(("id", id.0.clone()))

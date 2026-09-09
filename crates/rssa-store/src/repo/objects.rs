@@ -521,11 +521,18 @@ impl Objects<'_> {
         let mut res = self
             .store
             .db()
-            .query(format!(
-                "{SELECT_OBJECT} FROM object
-                 WHERE ($after = NONE OR id > type::record('object', $after))
-                 ORDER BY id LIMIT $limit"
-            ))
+            // The WHERE only when there is a cursor — see `Runs::since`. An
+            // `($p = NONE OR …)` guard is an OR, so the id range scan this
+            // paging depends on is not used and every page sorts the largest
+            // table in the database from the beginning.
+            .query(match after {
+                Some(_) => format!(
+                    "{SELECT_OBJECT} FROM object
+                     WHERE id > type::record('object', $after)
+                     ORDER BY id LIMIT $limit"
+                ),
+                None => format!("{SELECT_OBJECT} FROM object ORDER BY id LIMIT $limit"),
+            })
             .bind(("after", after.map(|id| id.0.clone())))
             .bind(("limit", limit.clamp(1, 1000) as i64))
             .await
@@ -946,18 +953,19 @@ impl Objects<'_> {
 
     /// Delete one object and every edge touching it.
     ///
-    ///
-    /// Both directions. `link` is a `RELATION` table and SurrealDB does not
-    /// cascade, so an edge left behind points at a record that no longer
-    /// exists — which the graph says cannot happen.
+    /// Both directions, and every edge TABLE. A `RELATION` is not cascaded by
+    /// SurrealDB, so an edge left behind points at a record that no longer
+    /// exists — which the graph says cannot happen. This said "every edge
+    /// touching it" while deleting only `link`; the list is now
+    /// `repo::OBJECT_EDGES`, which a guard checks against the schema.
     pub async fn delete(&self, id: &ObjectId) -> Result<()> {
         self.store
             .db()
-            .query(crate::repo::atomic(
-                "DELETE link WHERE in = type::record($tb, $id)
-                              OR out = type::record($tb, $id);
+            .query(crate::repo::atomic(&format!(
+                "{edges}
                  DELETE type::record($tb, $id);",
-            ))
+                edges = crate::repo::edges_touching("= type::record($tb, $id)"),
+            )))
             .bind(("tb", table::OBJECT))
             .bind(("id", id.0.clone()))
             .await
@@ -1046,13 +1054,13 @@ impl Objects<'_> {
                 let ids = by_uri.remove(&key).unwrap_or_default();
                 self.store
                     .db()
-                    .query(crate::repo::atomic(
-                        "DELETE tagged WHERE in IN $ids;
-                         DELETE link WHERE in IN $ids OR out IN $ids;
-                         DELETE object WHERE id IN $ids;
-                         UPDATE $uri SET object_count =
-                             IF object_count > $n THEN object_count - $n ELSE 0 END;",
-                    ))
+                    .query(crate::repo::atomic(&format!(
+                        "{edges}
+                             DELETE object WHERE id IN $ids;
+                             UPDATE $uri SET object_count =
+                                 IF object_count > $n THEN object_count - $n ELSE 0 END;",
+                        edges = crate::repo::edges_touching("IN $ids"),
+                    )))
                     .bind(("ids", ids))
                     .bind(("uri", uri))
                     .bind(("n", n))

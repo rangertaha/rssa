@@ -424,3 +424,63 @@ async fn the_secret_never_rides_along_with_the_subscription() {
         "and that call must still work, or no delivery could ever be verified"
     );
 }
+
+#[tokio::test]
+async fn deleting_a_feed_stops_its_subscription_being_renewed() {
+    // WHAT THIS PREVENTS, and it is outward-facing.
+    //
+    // `subscription.uri` is a record link, not a graph edge, so nothing
+    // cascades it — `a_record_link_is_not_cascaded` in the store pins that
+    // difference. `Uris::delete` cleared objects, rules and runs and left the
+    // subscription behind, where `expiring_before` kept finding it: the renewal
+    // sweep re-subscribed to somebody else's hub, on their infrastructure, for
+    // ever, for a feed the user had deleted — and each delivery it provoked
+    // issued a fetch for a URI record that no longer existed.
+    //
+    // The user cannot see it, cannot stop it, and did not ask for it. Deleting
+    // a feed has to mean it.
+    let (store, uri) = store_with_uri().await;
+    let sub = id("s1");
+    store
+        .subscriptions()
+        .create(
+            &sub,
+            &uri,
+            "https://hub.example/",
+            "https://example.com/feed.xml",
+            "a shared secret",
+        )
+        .await
+        .expect("creating the subscription");
+    store
+        .subscriptions()
+        .activate(&sub, std::time::Duration::from_secs(60))
+        .await
+        .expect("activating");
+
+    // It is due for renewal, so the sweep would act on it.
+    let deadline = chrono::Utc::now() + chrono::Duration::hours(1);
+    assert_eq!(
+        store
+            .subscriptions()
+            .expiring_before(deadline)
+            .await
+            .expect("listing")
+            .len(),
+        1,
+        "the sweep sees it while the feed exists"
+    );
+
+    store.uris().delete(&uri).await.expect("deleting the feed");
+
+    assert!(
+        store
+            .subscriptions()
+            .expiring_before(deadline)
+            .await
+            .expect("listing")
+            .is_empty(),
+        "the subscription outlived the feed it is for, so the renewal sweep \
+         keeps re-subscribing to the hub for a source that no longer exists"
+    );
+}

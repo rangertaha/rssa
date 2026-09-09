@@ -633,21 +633,23 @@ impl<'a> Uris<'a> {
     pub async fn delete(&self, id: &UriId) -> Result<()> {
         self.store
             .db()
-            .query(atomic(
+            .query(atomic(&format!(
+                // Edges first, then the objects they pointed at, then
+                // everything else keyed on the URI. Both lists come from
+                // `repo::OBJECT_EDGES` / `repo::URI_DEPENDENTS` rather than
+                // being spelled out here — see those constants for the two
+                // tables this cascade silently stopped covering when they were
+                // added, and the guard that now makes that impossible.
                 "LET $doomed = (SELECT VALUE id FROM object
                                 WHERE uri = type::record($tb, $id));
-                 DELETE link WHERE in IN $doomed OR out IN $doomed;
+                 {edges}
                  DELETE object WHERE uri = type::record($tb, $id);
-                 DELETE run  WHERE uri = type::record($tb, $id);
-                 -- Rules are rows now, and `rule.uri` is a record link that
-                 -- SurrealDB does not cascade. Without this a deleted source
-                 -- leaves its rules behind: rows pointing at a record that no
-                 -- longer exists, invisible to every query that starts from a
-                 -- URI and removable by nothing.
-                 DELETE rule WHERE uri = type::record($tb, $id);
+                 {dependents}
                  UPDATE uri SET parent = NONE WHERE parent = type::record($tb, $id);
                  DELETE type::record($tb, $id);",
-            ))
+                edges = crate::repo::edges_touching("IN $doomed"),
+                dependents = crate::repo::uri_dependents("= type::record($tb, $id)"),
+            )))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .await
