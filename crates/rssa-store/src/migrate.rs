@@ -18,88 +18,11 @@ pub struct Migration {
 }
 
 /// Every migration, in application order.
-pub static MIGRATIONS: &[Migration] = &[
-    Migration {
-        version: 1,
-        name: "init",
-        sql: include_str!("../../../migrations/0001_init.surql"),
-    },
-    Migration {
-        version: 2,
-        name: "topics_are_just_tags",
-        sql: include_str!("../../../migrations/0002_topics_are_just_tags.surql"),
-    },
-    Migration {
-        version: 3,
-        name: "source_extract_rules",
-        sql: include_str!("../../../migrations/0003_source_extract_rules.surql"),
-    },
-    Migration {
-        version: 4,
-        name: "run_started_index",
-        sql: include_str!("../../../migrations/0004_run_started_index.surql"),
-    },
-    Migration {
-        version: 5,
-        name: "entity_catalog",
-        sql: include_str!("../../../migrations/0005_entity_catalog.surql"),
-    },
-    Migration {
-        version: 6,
-        name: "objects",
-        sql: include_str!("../../../migrations/0006_objects.surql"),
-    },
-    Migration {
-        version: 7,
-        name: "domain_language",
-        sql: include_str!("../../../migrations/0007_domain_language.surql"),
-    },
-    Migration {
-        version: 8,
-        name: "located_in",
-        sql: include_str!("../../../migrations/0008_located_in.surql"),
-    },
-    Migration {
-        version: 9,
-        name: "websub",
-        sql: include_str!("../../../migrations/0009_websub.surql"),
-    },
-    Migration {
-        version: 10,
-        name: "objects_not_items",
-        sql: include_str!("../../../migrations/0010_objects_not_items.surql"),
-    },
-    Migration {
-        version: 11,
-        name: "websub_discovered",
-        sql: include_str!("../../../migrations/0011_websub_discovered.surql"),
-    },
-    Migration {
-        version: 12,
-        name: "promotion",
-        sql: include_str!("../../../migrations/0012_promotion.surql"),
-    },
-    Migration {
-        version: 13,
-        name: "rules_are_records",
-        sql: include_str!("../../../migrations/0013_rules_are_records.surql"),
-    },
-    Migration {
-        version: 14,
-        name: "observations",
-        sql: include_str!("../../../migrations/0014_observations.surql"),
-    },
-    Migration {
-        version: 15,
-        name: "learned_schedule",
-        sql: include_str!("../../../migrations/0015_learned_schedule.surql"),
-    },
-    Migration {
-        version: 16,
-        name: "shared_properties_and_cardinality",
-        sql: include_str!("../../../migrations/0016_shared_properties_and_cardinality.surql"),
-    },
-];
+pub static MIGRATIONS: &[Migration] = &[Migration {
+    version: 1,
+    name: "init",
+    sql: include_str!("../../../migrations/0001_init.surql"),
+}];
 
 #[derive(Debug, SurrealValue)]
 struct AppliedRow {
@@ -139,7 +62,8 @@ impl Store {
             // defect; the first one that carries a backfill would have run the
             // backfill twice. A migration and the record that it ran are the
             // definition of a cascade.
-            self.db()
+            let mut res = self
+                .db()
                 .query(crate::repo::atomic(&format!(
                     "{}\nCREATE _migration SET version = $v, name = $n, applied_at = $t;",
                     m.sql
@@ -148,9 +72,30 @@ impl Store {
                 .bind(("n", m.name.to_string()))
                 .bind(("t", Datetime::from(chrono::Utc::now())))
                 .await
-                .map_err(|e| Error::store(format!("migration {} ({}): {e}", m.version, m.name)))?
-                .check()
                 .map_err(|e| Error::store(format!("migration {} ({}): {e}", m.version, m.name)))?;
+
+            // Not `check()`, which for a transaction of a hundred statements
+            // reports the wrapper — "the query was not executed due to a failed
+            // transaction" — naming neither the statement nor the reason. A
+            // migration that fails opaquely is a daemon that will not start and
+            // will not say why, which is the worst possible place for this
+            // message. Same reasoning as `Links::relate`.
+            // The wrapper messages — "not executed due to a failed
+            // transaction", one per statement — carry nothing and drown the
+            // one line that does. A hundred-statement migration produced two
+            // hundred of them around a single real fault.
+            let failures: Vec<String> = crate::repo::failures(res.take_errors())
+                .into_iter()
+                .filter(|m| !m.contains("not executed due to"))
+                .collect();
+            if !failures.is_empty() {
+                return Err(Error::store(format!(
+                    "migration {} ({}): {}",
+                    m.version,
+                    m.name,
+                    crate::repo::failure_message(&failures)
+                )));
+            }
         }
 
         Ok(())
