@@ -74,12 +74,12 @@ DEFINE FIELD column ON prop TYPE none | string;
 DEFINE FIELD kind ON prop TYPE string ASSERT $value != '';
 DEFINE FIELD many ON prop TYPE bool DEFAULT false;
 DEFINE FIELD name ON prop TYPE string ASSERT $value != '';
-DEFINE FIELD owner ON prop TYPE record<objtype | reltype>;
+DEFINE FIELD type ON prop TYPE record<objtype | reltype>;
 DEFINE FIELD position ON prop TYPE int DEFAULT 0;
 DEFINE FIELD required ON prop TYPE bool DEFAULT false;
 DEFINE FIELD shared ON prop TYPE bool DEFAULT false;
-DEFINE INDEX prop_order ON prop FIELDS owner, position;
-DEFINE INDEX prop_unique ON prop FIELDS owner, name UNIQUE;
+DEFINE INDEX prop_order ON prop FIELDS type, position;
+DEFINE INDEX prop_unique ON prop FIELDS type, name UNIQUE;
 
 DEFINE TABLE reltype SCHEMAFULL;
 DEFINE FIELD cardinality ON reltype TYPE string DEFAULT 'many_to_many';

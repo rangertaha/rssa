@@ -216,6 +216,7 @@ footer{grid-column:1/-1;border-top:2px solid var(--ink);margin-top:20px;padding-
   <a href="#i-api" class="sub">http api</a>
   <a href="#i-mcp" class="sub">mcp</a>
   <a href="#i-sdk" class="sub">sdk</a>
+  <a href="#i-tui" class="sub">tui + desktop</a>
   <a href="#cross">7 &nbsp;Cross-cutting</a>
   <a href="#find">8 &nbsp;Findings</a>
   <a href="#ext">9 &nbsp;Extending it</a>
@@ -369,7 +370,6 @@ machine that will never build a GUI (<code>Cargo.toml:11-24</code>).</p>
 <text x="448" y="307" text-anchor="middle" class="lb">types &middot; 4 plugin traits &middot; catalog &middot; config &middot; bus &middot; 5,967</text>
 
 <path d="M136 68 V90" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
-<path d="M226 42 H244" stroke="var(--muted)" stroke-width="1.2" stroke-dasharray="4 3"/>
 <path d="M340 68 V90" stroke="var(--ink)" stroke-width="1.4" marker-end="url(#ar-cr)"/>
 <path d="M310 68 C 300 78, 200 78, 180 90" stroke="var(--muted)" stroke-width="1.2"
  marker-end="url(#ar-cr)"/>
@@ -714,7 +714,7 @@ feed on its second poll pass the whole suite (<code>http.rs:407-419</code>).</fi
 nothing called it, so time-spacing between requests to one host is an unimplemented
 feature, not a silent one (<code>robots.rs:30-35</code>). <span class="m m-d">&#9675;</span></p>
 
-<h3 id="c-merge">3.4 &nbsp;Merge lane <span class="m m-p">&#9681;</span></h3>
+<h3 id="c-merge">3.4 &nbsp;Merge lane <span class="m m-b">&#9679;</span></h3>
 <p><strong>Responsibility.</strong> Wait until every downloader a URI named has reported,
 turn each <code>RawItem</code> into an <code>Item</code> and then an
 <code>Object</code>, and emit one <code>Batch</code>.</p>
@@ -2041,6 +2041,64 @@ because its input closed, which drains work in flight rather than abandoning it.
 the bookkeeper alongside the lanes dropped exactly the records the drain existed to
 write.</figcaption>
 </figure>
+
+<h3>5.4 &nbsp;The failure path &mdash; five ways a fetch ends</h3>
+<figure class="d">
+<svg viewBox="0 0 880 300" role="img" aria-label="Five terminal outcomes for a scheduled fetch, and which of them cost the publisher">
+<defs><marker id="ar-f4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6"
+ orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
+<rect x="14" y="120" width="128" height="52" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="78" y="142" text-anchor="middle" class="bx">a schedule fires</text>
+<text x="78" y="158" text-anchor="middle" class="lb">scheduler::dispatch</text>
+
+<path d="M142 132 C 180 132, 190 40, 228 40" stroke="var(--bad)" stroke-width="1.6" marker-end="url(#ar-f4)"/>
+<rect x="232" y="18" width="196" height="44" rx="4" fill="var(--bad-bg)" stroke="var(--bad)"/>
+<text x="330" y="38" text-anchor="middle" class="bx">JobDropped</text>
+<text x="330" y="54" text-anchor="middle" class="lb">queue full, or source unreadable</text>
+<text x="446" y="34" class="el" fill="var(--bad)">NO run row is ever written &mdash;</text>
+<text x="446" y="50" class="el" fill="var(--bad)">it exists only as an SSE frame and a log line</text>
+
+<path d="M142 148 H228" stroke="var(--acc)" stroke-width="2" marker-end="url(#ar-f4)"/>
+<rect x="232" y="82" width="196" height="180" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="330" y="104" text-anchor="middle" class="bx">the run happens</text>
+<text x="330" y="120" text-anchor="middle" class="lb">RunStarted published here</text>
+
+<path d="M428 140 H492" stroke="var(--acc)" stroke-width="1.6" marker-end="url(#ar-f4)"/>
+<rect x="496" y="118" width="130" height="44" rx="4" fill="var(--acc-bg)" stroke="var(--acc)"/>
+<text x="561" y="138" text-anchor="middle" class="bx">Ok</text>
+<text x="561" y="154" text-anchor="middle" class="lb">objects stored</text>
+
+<path d="M428 168 H492" stroke="var(--muted)" stroke-width="1.4" stroke-dasharray="4 3" marker-end="url(#ar-f4)"/>
+<rect x="496" y="172" width="130" height="44" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="561" y="192" text-anchor="middle" class="bx">Unchanged</text>
+<text x="561" y="208" text-anchor="middle" class="lb">a 304 &mdash; the steady state</text>
+
+<path d="M428 196 C 450 210, 460 240, 492 244" stroke="var(--muted)" stroke-width="1.4" marker-end="url(#ar-f4)"/>
+<rect x="496" y="226" width="130" height="44" rx="4" fill="var(--surface)" stroke="var(--line)"/>
+<text x="561" y="246" text-anchor="middle" class="bx">Skipped</text>
+<text x="561" y="262" text-anchor="middle" class="lb">drain budget expired</text>
+
+<path d="M428 112 C 450 100, 460 92, 492 88" stroke="var(--bad)" stroke-width="1.8" marker-end="url(#ar-f4)"/>
+<rect x="496" y="66" width="130" height="44" rx="4" fill="var(--bad-bg)" stroke="var(--bad)"/>
+<text x="561" y="86" text-anchor="middle" class="bx">Failed</text>
+<text x="561" y="102" text-anchor="middle" class="lb">and only then, a fault</text>
+
+<path d="M626 88 H690" stroke="var(--bad)" stroke-width="1.8" marker-end="url(#ar-f4)"/>
+<rect x="694" y="52" width="172" height="72" rx="4" fill="var(--surface)" stroke="var(--bad)"/>
+<text x="780" y="74" text-anchor="middle" class="bx">Fault::Publisher?</text>
+<text x="780" y="92" text-anchor="middle" class="lb">yes &rarr; failure_count++,</text>
+<text x="780" y="106" text-anchor="middle" class="lb">status, backoff_until</text>
+<text x="780" y="120" text-anchor="middle" class="lb">no &rarr; a warning, nothing more</text>
+
+<line x1="14" y1="278" x2="866" y2="278" stroke="var(--line)"/>
+<text x="14" y="296" class="lb">Only ONE of the five costs a publisher anything, and only when the blame lands on them. Skipped is excluded from the failure count outright.</text>
+</svg>
+<figcaption>The distinction that matters operationally is the top branch: a dropped job
+never becomes a <code>run</code> row, so a feed starved by a full queue looks
+<em>idle</em> in the history rather than failing. <code>rssa_queue_depth</code> is the
+only place that shows up &mdash; which is why the recv guard that makes it honest
+(&sect;3.2) is load-bearing for diagnosis, not just for throughput.</figcaption>
+</figure>
 </section>
 
 <section id="iface">
@@ -2051,7 +2109,7 @@ write.</figcaption>
 <defs><marker id="ar-if" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7"
  orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="context-stroke"/></marker></defs>
 <rect x="14" y="30" width="140" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
-<text x="84" y="55" text-anchor="middle" class="bx">CLI &mdash; 9 groups</text>
+<text x="84" y="55" text-anchor="middle" class="bx">CLI &mdash; 14 commands</text>
 <rect x="14" y="78" width="140" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
 <text x="84" y="103" text-anchor="middle" class="bx">TUI &mdash; 6 views</text>
 <rect x="14" y="126" width="140" height="40" rx="4" fill="var(--surface)" stroke="var(--line)"/>
@@ -2212,9 +2270,32 @@ client.create_feed(&amp;CreateFeed {
 
 let mut events = client.events().await?;      // SSE, reconnect is the caller's job
 while let Some(frame) = events.next().await { println!("{frame:?}"); }</code></pre>
-<p><span class="m m-p">&#9681;</span> <strong>The SDK has no tests at all</strong> &mdash;
+<p><strong>The SDK has no tests at all</strong> &mdash;
 no <code>tests/</code> directory and no <code>#[cfg(test)]</code> block, despite declaring
 a tokio dev-dependency nothing consumes. See finding F14.</p>
+
+<h3 id="i-tui">6.5 &nbsp;TUI and desktop</h3>
+<p>Both are surfaces a person drives, and both are <strong>pure API clients</strong>
+&mdash; neither opens the database, and the TUI health-checks the daemon <em>before</em>
+taking the screen so an error is visible rather than a blank pane.</p>
+<p><strong>TUI</strong> (<code>rssa</code> with no arguments,
+<code>crates/rssa/src/tui/mod.rs:39</code>). Six views cycled with
+<code>Tab</code>/<code>Shift-Tab</code> &mdash; Feeds, Objects, Domains, Topics, Plugins,
+Log &mdash; over four header meters (Fetch, Queue, Objects/min, Errors). It is
+event-driven, not polled: one <code>select!</code> over key events, the SSE stream, a
+reconnect handle and a 100&nbsp;ms frame ticker, with a full resync every 30 seconds.
+Reconnects are spawned rather than awaited in a select arm, because an inline reconnect
+freezes the terminal. Destructive keys are gated per view &mdash; <code>F9</code>/
+<code>d</code> only deletes on the Feeds and Topics views.</p>
+<p><strong>Desktop</strong> (<code>crates/rssa-desktop</code>, 387 lines + a 7&nbsp;KB
+static <code>dist/</code>). A Tauri shell that starts the engine <strong>in-process</strong>
+on a kernel-chosen loopback port rather than spawning the <code>rssa</code> binary, so
+there is one artifact to ship rather than two. It exposes seven
+<code>#[tauri::command]</code>s to its web view &mdash; <code>status</code>,
+<code>feeds</code>, <code>objects</code>, <code>add_feed</code>, <code>fetch_now</code>,
+<code>remove_feed</code>, plus <code>stop</code> &mdash; each a thin wrapper over
+<code>rssa-client</code>. It is excluded from the root workspace, has its own gate, and
+contains zero tests.</p>
 </section>
 
 <section id="cross">
@@ -2772,8 +2853,8 @@ but see finding 2 for the nine row structs the second one does not currently rea
 
 <footer>
 Generated from the working tree at <code>f1ab578</code>, with uncommitted changes to
-<code>engine/merge.rs</code> and <code>entity.rs</code> noted where they apply. 21
-diagrams, 12 components, 16 tables, 3 flows, 4 interfaces, 22 findings. Schema read from
+<code>engine/merge.rs</code> and <code>entity.rs</code> noted where they apply. 22
+diagrams, 12 components, 16 tables, 4 flows, 6 interfaces, 22 findings. Schema read from
 <code>migrations/0001_init.surql</code> and <code>0002_job_runs.surql</code>; every claim
 is anchored to a file and line in the source.
 </footer>

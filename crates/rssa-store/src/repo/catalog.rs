@@ -50,6 +50,14 @@ struct RelationRow {
 
 #[derive(Debug, Clone, SurrealValue)]
 struct PropertyRow {
+    /// The type this property belongs to — an `objtype` or a `reltype`, since
+    /// relationships have properties and they are the same thing.
+    ///
+    /// The column is `type` and the Rust field is not, because `type` is a
+    /// Rust keyword: a field of that name is `r#type` at every use site, which
+    /// is a lot of noise to carry for one column. The rename is the whole of
+    /// the difference — there is no second meaning hiding in it.
+    #[surreal(rename = "type")]
     owner: RecordId,
     name: String,
     kind: String,
@@ -322,7 +330,7 @@ impl CatalogRepo<'_> {
         // unchecked response; `writes_are_checked.rs` is the last.
         self.store
             .db()
-            .query("DELETE prop WHERE owner = type::record($tb, $id)")
+            .query("DELETE prop WHERE type = type::record($tb, $id)")
             .bind(("tb", owner_table.to_string()))
             .bind(("id", owner.to_string()))
             .await
@@ -335,7 +343,7 @@ impl CatalogRepo<'_> {
                 .db()
                 .query(
                     "CREATE prop SET
-                       owner = type::record($tb, $oid), name = $name, kind = $kind,
+                       type = type::record($tb, $oid), name = $name, kind = $kind,
                        required = $required, many = $many, column = $column,
                        position = $position, shared = $shared",
                 )
