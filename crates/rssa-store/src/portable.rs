@@ -585,7 +585,10 @@ impl Store {
                 Some(t) => t.id,
                 None => self.topics().create(name, None).await?.id,
             };
-            self.objects().add_topic(&id, &topic, false).await?;
+            // 1.0: an export carries no degree yet, and a tag that arrives
+            // without one was asserted outright rather than scored. When
+            // `Object::topics` carries the degree, this carries it too.
+            self.objects().add_topic(&id, &topic, false, 1.0).await?;
         }
 
         Ok(true)

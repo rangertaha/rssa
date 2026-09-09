@@ -137,7 +137,22 @@ DEFINE INDEX link_kind ON link FIELDS kind;
 DEFINE TABLE tagged TYPE RELATION IN object OUT topic SCHEMAFULL;
 DEFINE FIELD automatic ON tagged TYPE bool DEFAULT false;
 DEFINE FIELD created_at ON tagged TYPE datetime DEFAULT time::now();
+-- How much of this object is this topic, from 0 to 1.
+--
+-- A story is rarely about one thing: it is mostly politics and somewhat
+-- economics, and a reader who wants politics wants the first and probably not
+-- the second. A tag without a degree cannot express that, so every tag reads as
+-- equally true and a listing for a topic is everything that mentioned it.
+--
+-- 1.0 for a tag a PERSON applied, and that is not a default standing in for
+-- "unknown" — a human saying an article is about politics is not a guess with a
+-- confidence, it is the answer. A classifier's tag carries what the classifier
+-- thought.
+DEFINE FIELD score ON tagged TYPE float DEFAULT 1f ASSERT $value >= 0f AND $value <= 1f;
 DEFINE INDEX tagged_edge ON tagged FIELDS in, out UNIQUE;
+-- `out, score` and not `score`: every query about a degree is about a degree OF
+-- something — "politics above 0.4" — so the topic leads and the range follows.
+DEFINE INDEX tagged_score ON tagged FIELDS out, score;
 
 DEFINE TABLE located_in TYPE RELATION IN domain | uri OUT object SCHEMAFULL;
 DEFINE FIELD asserted_by ON located_in TYPE string DEFAULT 'system';

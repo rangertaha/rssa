@@ -98,7 +98,7 @@ async fn a_tag_survives_being_read_back() {
 
     store
         .objects()
-        .add_topic(&id, &business, false)
+        .add_topic(&id, &business, false, 1.0)
         .await
         .expect("tagging");
 
@@ -133,12 +133,12 @@ async fn tagging_twice_is_one_tag_and_not_an_error() {
 
     store
         .objects()
-        .add_topic(&id, &business, false)
+        .add_topic(&id, &business, false, 1.0)
         .await
         .expect("tagging");
     store
         .objects()
-        .add_topic(&id, &business, false)
+        .add_topic(&id, &business, false, 1.0)
         .await
         .expect("tagging again must not be an error");
 
@@ -163,7 +163,7 @@ async fn tagging_with_a_topic_that_does_not_exist_is_refused() {
 
     let err = store
         .objects()
-        .add_topic(&id, &TopicId::new("ghost"), false)
+        .add_topic(&id, &TopicId::new("ghost"), false, 1.0)
         .await
         .expect_err("an edge to a topic that is not there must be refused");
     assert!(
@@ -202,7 +202,7 @@ async fn listing_narrows_by_topic() {
     let business = topic(&store, "business").await;
     store
         .objects()
-        .add_topic(&tagged, &business, false)
+        .add_topic(&tagged, &business, false, 1.0)
         .await
         .expect("tagging");
 
@@ -265,7 +265,7 @@ async fn a_prune_takes_the_edges_with_the_object() {
     let business = topic(&store, "business").await;
     store
         .objects()
-        .add_topic(&id, &business, false)
+        .add_topic(&id, &business, false, 1.0)
         .await
         .expect("tagging");
 
@@ -383,5 +383,103 @@ async fn scanning_resumes_after_a_cursor_and_visits_everything_once() {
         "keyset paging must visit each object exactly once — an offset scan \
          skips or repeats rows whenever the engine inserts or retention deletes \
          while it runs, and reports having scanned everything either way"
+    );
+}
+
+#[tokio::test]
+async fn a_topic_listing_can_ask_how_much_of_it_a_story_is() {
+    // A story is rarely about one thing. Without a floor, a listing for
+    // `politics` is everything that so much as mentioned it — which is the
+    // difference between a topic and a keyword.
+    let (store, uri, domain) = store_with_uri().await;
+    let politics = topic(&store, "politics").await;
+
+    let mostly = article(&store, &uri, &domain, "a", "Budget passes").await;
+    let barely = article(&store, &uri, &domain, "b", "Cricket result").await;
+
+    store
+        .objects()
+        .add_topic(&mostly, &politics, true, 0.92)
+        .await
+        .expect("tagging");
+    store
+        .objects()
+        .add_topic(&barely, &politics, true, 0.11)
+        .await
+        .expect("tagging");
+
+    let listed = |min: Option<f64>| {
+        let store = store.clone();
+        let politics = politics.clone();
+        async move {
+            store
+                .objects()
+                .list(&rssa_store::repo::ObjectFilter {
+                    topic: Some(politics),
+                    min_topic_score: min,
+                    limit: 50,
+                    ..Default::default()
+                })
+                .await
+                .expect("listing")
+                .len()
+        }
+    };
+
+    assert_eq!(
+        listed(None).await,
+        2,
+        "with no floor, a tag is a tag: both are returned"
+    );
+    assert_eq!(
+        listed(Some(0.4)).await,
+        1,
+        "above 0.4, only the story that is substantially about politics"
+    );
+    assert_eq!(listed(Some(0.95)).await, 0);
+}
+
+#[tokio::test]
+async fn tagging_the_same_pair_again_updates_the_degree() {
+    // A classifier re-running on a fuller body should be able to revise what it
+    // thought. The alternative is that the first score it ever produced is
+    // permanent, which makes re-classification pointless.
+    let (store, uri, domain) = store_with_uri().await;
+    let politics = topic(&store, "politics").await;
+    let id = article(&store, &uri, &domain, "a", "Budget passes").await;
+
+    store
+        .objects()
+        .add_topic(&id, &politics, true, 0.2)
+        .await
+        .expect("tagging");
+    store
+        .objects()
+        .add_topic(&id, &politics, true, 0.9)
+        .await
+        .expect("re-tagging");
+
+    let above = store
+        .objects()
+        .list(&rssa_store::repo::ObjectFilter {
+            topic: Some(politics.clone()),
+            min_topic_score: Some(0.5),
+            limit: 50,
+            ..Default::default()
+        })
+        .await
+        .expect("listing");
+    assert_eq!(above.len(), 1, "the revised score is what counts");
+
+    assert_eq!(
+        store
+            .topics()
+            .get(&politics)
+            .await
+            .expect("fetching")
+            .expect("the topic")
+            .usage,
+        1,
+        "and it is still ONE tag, not two"
     );
 }

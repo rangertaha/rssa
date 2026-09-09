@@ -83,6 +83,16 @@ pub struct ObjectFilter {
     pub kind: Option<String>,
     pub uri: Option<UriId>,
     pub topic: Option<TopicId>,
+    /// How much of an object `topic` must be, 0 to 1.
+    ///
+    /// A story is rarely about one thing. Without a floor, a listing for
+    /// `politics` is everything that so much as mentioned it, which is the
+    /// difference between a topic and a keyword. With one, "politics above
+    /// 0.4" asks for stories that are substantially about politics.
+    ///
+    /// Meaningless without `topic`, and ignored when it is absent: a degree is
+    /// always a degree OF something.
+    pub min_topic_score: Option<f64>,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
     pub unread_only: bool,
     pub starred_only: bool,
@@ -458,7 +468,17 @@ impl Objects<'_> {
             wheres.push("uri = type::record('uri', $src)");
         }
         if filter.topic.is_some() {
-            wheres.push("type::record('topic', $topic) IN ->tagged->topic");
+            // Filtering on the EDGE, not just on membership. `->tagged->topic`
+            // asks whether the tag exists; `->tagged[WHERE score >= $min]` asks
+            // how much of the object it is, which is the question a topic
+            // listing is actually about.
+            if filter.min_topic_score.is_some() {
+                wheres.push(
+                    "type::record('topic', $topic) IN                      ->tagged[WHERE score >= $min_topic_score]->topic",
+                );
+            } else {
+                wheres.push("type::record('topic', $topic) IN ->tagged->topic");
+            }
         }
         if filter.since.is_some() {
             wheres.push("fetched_at >= $since");
@@ -491,6 +511,10 @@ impl Objects<'_> {
             .bind(("kind", filter.kind.clone()))
             .bind(("src", filter.uri.as_ref().map(|s| s.0.clone())))
             .bind(("topic", filter.topic.as_ref().map(|t| t.0.clone())))
+            .bind((
+                "min_topic_score",
+                filter.min_topic_score.unwrap_or(0.0).clamp(0.0, 1.0),
+            ))
             .bind(("since", filter.since.map(Datetime::from)))
             .bind(("limit", limit as i64))
             .bind(("offset", filter.offset as i64))
@@ -739,7 +763,18 @@ impl Objects<'_> {
     ///
     /// `automatic` records whether a rule applied the tag or a person did — the
     /// distinction a retagging job needs in order not to undo someone's work.
-    pub async fn add_topic(&self, id: &ObjectId, topic: &TopicId, automatic: bool) -> Result<()> {
+    /// Tag an object with a topic, to a degree.
+    ///
+    /// `score` is how much of this object is that topic, 0 to 1. A person
+    /// applying a tag means 1.0 — that is an answer, not a guess with a
+    /// confidence — and a classifier passes what it thought.
+    pub async fn add_topic(
+        &self,
+        id: &ObjectId,
+        topic: &TopicId,
+        automatic: bool,
+        score: f64,
+    ) -> Result<()> {
         let mut res = self
             .store
             .db()
@@ -750,7 +785,14 @@ impl Objects<'_> {
                      THROW 'no such topic';
                  };
                  IF array::len((SELECT VALUE id FROM tagged WHERE in = $o AND out = $t)) = 0 {
-                     RELATE $o->tagged->$t SET automatic = $automatic;
+                     RELATE $o->tagged->$t SET automatic = $automatic, score = $score;
+                 } ELSE {
+                     -- A second opinion on the same pair updates the degree
+                     -- rather than being dropped. A classifier re-running on a
+                     -- fuller body should be able to say so; the alternative is
+                     -- that the first score it ever produced is permanent.
+                     UPDATE tagged SET score = $score, automatic = $automatic
+                     WHERE in = $o AND out = $t;
                  };",
             ))
             .bind(("tb", table::OBJECT))
@@ -758,6 +800,7 @@ impl Objects<'_> {
             .bind(("ttb", table::TOPIC))
             .bind(("topic", topic.0.clone()))
             .bind(("automatic", automatic))
+            .bind(("score", score.clamp(0.0, 1.0)))
             .await
             .map_err(|e| db_err("tagging an object", e))?;
 

@@ -423,7 +423,7 @@ async fn with_a_graph() -> Store {
         .expect("creating a topic");
     store
         .objects()
-        .add_topic(&article, &topic.id, false)
+        .add_topic(&article, &topic.id, false, 1.0)
         .await
         .expect("tagging");
 

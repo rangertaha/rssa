@@ -15,6 +15,11 @@ pub struct ListQuery {
     pub kind: Option<String>,
     pub feed: Option<String>,
     pub topic: Option<String>,
+    /// How much of an object `topic` must be, 0 to 1.
+    ///
+    /// `?topic=politics&min_score=0.4` asks for stories substantially about
+    /// politics rather than every story that mentioned it.
+    pub min_score: Option<f64>,
     pub since: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub unread: bool,
@@ -51,6 +56,7 @@ pub async fn list(
         kind: query.kind.clone(),
         uri,
         topic,
+        min_topic_score: query.min_score,
         since: query.since,
         unread_only: query.unread,
         starred_only: query.starred,
@@ -180,7 +186,9 @@ pub async fn tag(
         .engine
         .store
         .objects()
-        .add_topic(&object, &topic, false)
+        // A person applying a tag means 1.0. That is an answer, not a guess
+        // carrying a confidence.
+        .add_topic(&object, &topic, false, 1.0)
         .await?;
     Ok(Json(serde_json::json!({ "tagged": true })))
 }

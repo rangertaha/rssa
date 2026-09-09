@@ -466,7 +466,7 @@ mod cascade_behaviour {
             .expect("creating a topic");
         store
             .objects()
-            .add_topic(&object, &topic.id, false)
+            .add_topic(&object, &topic.id, false, 1.0)
             .await
             .expect("tagging");
         assert_eq!(edges(&store).await, 1, "the edge exists to begin with");

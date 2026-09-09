@@ -33,7 +33,7 @@ GET|PATCH|DELETE /api/v1/feeds/{id}     PATCH {schedules, downloaders,
 POST   /api/v1/feeds/{id}/fetch            run now
 GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
 
-GET    /api/v1/objects?kind=&feed=&topic=&since=&unread=&starred=&limit=&offset=
+GET    /api/v1/objects?kind=&feed=&topic=&min_score=&since=&unread=&starred=&limit=&offset=
 GET    /api/v1/objects/{id}                one object, every property
 PATCH  /api/v1/objects/{id}                {read, starred}; null leaves a flag alone
 GET    /api/v1/search?q=&topic=&limit=
@@ -101,6 +101,27 @@ asked for; a job running when the daemon stops is closed as `cancelled` at the
 next start, because nothing can be running at that moment.
 
 ## Identifiers are forgiving
+
+## Topics have a degree
+
+A story is rarely about one thing: it is mostly politics and somewhat
+economics. `tagged` carries a `score` from 0 to 1 saying how much of the object
+a topic is, and `?min_score=` filters on it:
+
+```
+GET /api/v1/objects?topic=politics                 every story that mentions it
+GET /api/v1/objects?topic=politics&min_score=0.4   stories substantially about it
+```
+
+Without a floor a topic listing is everything that so much as mentioned the
+topic, which is the difference between a topic and a keyword.
+
+A tag a **person** applies scores 1.0 — that is an answer, not a guess carrying
+a confidence. A classifier's tag carries what the classifier thought, and
+tagging the same pair again revises the degree rather than adding a second edge.
+
+`min_score` is meaningless without `topic` and is ignored without it: a degree
+is always a degree of something.
 
 `{id}` accepts what the caller has to hand:
 
