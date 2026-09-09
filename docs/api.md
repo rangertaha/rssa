@@ -190,8 +190,20 @@ data: {"event":"metrics","fetches_active":12,"queue_depth":47,"objects_per_min":
 data: {"event":"job_dropped","uri":"…","reason":"queue_full","at":"…"}
 data: {"event":"plugin_health","kind":"exporter","name":"nats","health":{"state":"degraded",…}}
 data: {"event":"uri_updated","uri":"…","at":"…"}
+data: {"event":"uri_removed","uri":"…","at":"…"}
+data: {"event":"uri_discovered","uri":"…","parent":"…","url":"…","at":"…"}
+data: {"event":"job_progress","run":"…","job":"deep-crawl","done":142,"total":500,"note":"…","at":"…"}
+data: {"event":"job_finished","run":"…","job":"deep-crawl","status":"ok","summary":"…","error":null,"at":"…"}
 data: {"event":"lagged","missed":18,"at":"…"}
 ```
+
+A job reports `job_progress` as often as it has something to say, so a client
+that renders every frame will render thousands over a deep crawl; the TUI puts
+them on its transient status line rather than in the log for that reason.
+`total` is **zero** when the job cannot say how much there is, which is honest
+and better than a percentage invented from nothing. `job_finished` carries
+`ok`, `failed` or `cancelled`, and is the one frame that answers "did that job
+work?" after the client that started it has gone.
 
 `lagged` is not an error condition to hide: the underlying channel is a
 broadcast, and a client that cannot keep up is told how many events it missed so

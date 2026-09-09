@@ -185,3 +185,102 @@ fn every_api_route_appears_in_the_api_docs() {
             .join("\n  ")
     );
 }
+
+/// Every variant of `Event`, as the tag it serialises to.
+///
+/// Text, like `mcp_tools` and `api_routes` above: the enum is in another crate
+/// and its variants are `Serialize`-derived, so nothing in Rust can enumerate
+/// them here.
+fn event_frames() -> Vec<String> {
+    let source = std::fs::read_to_string(root().join("crates/rssa-core/src/bus.rs"))
+        .expect("bus.rs is readable");
+
+    // Only the body of `pub enum Event`, so `Command`'s variants above it and
+    // anything after it are not swept in.
+    let body = source
+        .split_once("pub enum Event {")
+        .expect("the Event enum is declared")
+        .1;
+
+    let mut out = Vec::new();
+    for line in body.lines() {
+        if line == "}" {
+            break;
+        }
+        // A variant sits at exactly one level of indentation and starts with a
+        // capital; a field sits deeper, and prose is a `///` comment.
+        let Some(rest) = line.strip_prefix("    ") else {
+            continue;
+        };
+        if rest.starts_with(' ') || !rest.starts_with(|c: char| c.is_ascii_uppercase()) {
+            continue;
+        }
+        let name: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if name.is_empty() {
+            continue;
+        }
+        // `rename_all = "snake_case"` on the enum.
+        let mut tag = String::new();
+        for (i, c) in name.chars().enumerate() {
+            if c.is_ascii_uppercase() {
+                if i > 0 {
+                    tag.push('_');
+                }
+                tag.push(c.to_ascii_lowercase());
+            } else {
+                tag.push(c);
+            }
+        }
+        out.push(tag);
+    }
+    out
+}
+
+#[test]
+fn every_event_frame_appears_in_the_api_docs() {
+    // The THIRD enumerated surface in this file, and the one that had no guard.
+    //
+    // `GET /api/v1/events` is documented as a hand-written list of example
+    // frames, which is exactly the shape the other two tests exist for: a list
+    // maintained by memory drifts, silently, and the drift is invisible until
+    // somebody writes a client against the page. Four variants had already gone
+    // missing from it — `uri_removed`, `uri_discovered`, and both job frames.
+    //
+    // An undocumented frame is worse here than an undocumented route. A client
+    // deserialises the stream by tag, so a frame nobody wrote down is one that
+    // every client's match arm treats as unknown — and the one thing the
+    // `lagged` note on that page says must never happen is a client silently
+    // discarding what it was not told about.
+    let frames = event_frames();
+    let docs = std::fs::read_to_string(root().join("docs/api.md")).expect("api.md is readable");
+
+    assert!(
+        frames.len() >= 10,
+        "only {} event frames were found — the scanner is no longer reading the \
+         `Event` enum: {frames:?}",
+        frames.len()
+    );
+
+    // As a whole quoted tag, for the reason the route test gives: "metrics"
+    // appears in prose on that page, and a bare substring check would be
+    // satisfied by a sentence.
+    let missing: Vec<&String> = frames
+        .iter()
+        .filter(|frame| !docs.contains(&format!("\"event\":\"{frame}\"")))
+        .collect();
+
+    assert!(
+        missing.is_empty(),
+        "these events are broadcast and appear nowhere in docs/api.md:\n\n  {}\n\n\
+         That page is the only description of the SSE stream. A frame missing \
+         from it is one every client will meet and none was told to expect.",
+        missing
+            .iter()
+            .map(|f| f.as_str())
+            .collect::<Vec<_>>()
+            .join("\n  ")
+    );
+}

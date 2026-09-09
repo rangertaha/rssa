@@ -5213,6 +5213,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rssa-data"
+version = "0.1.1"
+dependencies = [
+ "rssa-core",
+ "serde",
+ "serde_json",
+ "toml 1.1.5+spec-1.1.0",
+]
+
+[[package]]
 name = "rssa-desktop"
 version = "0.1.1"
 dependencies = [
@@ -5245,9 +5255,11 @@ dependencies = [
  "form_urlencoded",
  "futures",
  "humantime-serde",
+ "quick-xml 0.41.0",
  "regex",
  "reqwest",
  "rssa-core",
+ "rssa-data",
  "rssa-store",
  "scraper",
  "serde",
@@ -5279,6 +5291,7 @@ dependencies = [
  "humantime",
  "regex",
  "rssa-core",
+ "rssa-data",
  "rssa-plugins",
  "rssa-store",
  "scraper",
