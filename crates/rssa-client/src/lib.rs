@@ -18,9 +18,23 @@ pub const DEFAULT_SERVER: &str = "http://127.0.0.1:8787";
 
 /// How long any ordinary request may take.
 ///
-/// Every endpoint but one answers in milliseconds, so a long wait means
-/// something is wrong rather than slow.
+/// Ordinary endpoints answer in milliseconds, so a long wait means something is
+/// wrong rather than slow. The three whose duration is the DATA's rather than
+/// the endpoint's each carry their own: [`IMPORT_TIMEOUT`], [`EXPORT_TIMEOUT`]
+/// and [`JOB_WAIT_TIMEOUT`].
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How long an export may take.
+///
+/// The mirror of [`IMPORT_TIMEOUT`], and it was missing. `GET /api/v1/export`
+/// serialises the whole selection into memory before sending a byte — the
+/// module header in `api/portable.rs` claimed it streamed, which is why nobody
+/// revisited this — so on a store with a few hundred thousand objects the
+/// server is still building the body when the 30-second default fires. The
+/// caller is then told the request timed out, and there is no way to take the
+/// export at all: unlike a slow import, re-running does not help, because the
+/// work is the same work.
+const EXPORT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// How long the event stream may take to connect.
 ///
@@ -702,11 +716,16 @@ impl Client {
     /// writing it to a file or to stdout, and re-serialising records it has no
     /// reason to inspect would only be a chance to change them.
     pub async fn export(&self, objects: bool, links: bool) -> Result<String> {
-        self.send_text(self.http.get(format!(
-            "{}/api/v1/export?objects={objects}&links={links}",
-            self.base
-        )))
-        .await
+        // A per-request override, which reqwest lets take precedence over the
+        // client's own. See `EXPORT_TIMEOUT`.
+        let request = self
+            .http
+            .get(format!(
+                "{}/api/v1/export?objects={objects}&links={links}",
+                self.base
+            ))
+            .timeout(EXPORT_TIMEOUT);
+        self.send_text_with_timeout(request, EXPORT_TIMEOUT).await
     }
 
     /// Apply an export. Returns what changed.
@@ -859,43 +878,29 @@ impl Client {
         self.send_with_timeout(request, DEFAULT_TIMEOUT).await
     }
 
-    /// Like [`Self::send`], but hands back the body as text.
+    /// The one send: auth header, transport error, HTTP status, body as text.
     ///
-    /// For an endpoint whose response is not JSON — the export is JSON Lines,
-    /// a stream of documents rather than one. It shares the auth header and the
-    /// error handling deliberately: a second copy of "read the server's
-    /// `{"error": ...}` and show that instead of a status code" is a second
-    /// copy that will eventually say something different.
-    async fn send_text(&self, mut request: reqwest::RequestBuilder) -> Result<String> {
-        if let Some(token) = &self.token {
-            request = request.bearer_auth(token);
-        }
-        let response = request
-            .send()
-            .await
-            .map_err(|e| self.transport_error(e, Some(DEFAULT_TIMEOUT)))?;
-
-        let status = response.status();
-        let body = response.text().await.unwrap_or_default();
-
-        if !status.is_success() {
-            let message = serde_json::from_str::<serde_json::Value>(&body)
-                .ok()
-                .and_then(|v| v.get("error").and_then(|e| e.as_str()).map(str::to_owned))
-                .unwrap_or_else(|| format!("server returned {status}"));
-            return Err(ClientError::Api {
-                status: status.as_u16(),
-                message,
-            });
-        }
-        Ok(body)
-    }
-
-    async fn send_with_timeout<T: for<'de> Deserialize<'de>>(
+    /// Used directly by an endpoint whose response is not JSON — the export is
+    /// JSON Lines, a stream of documents rather than one — and underneath
+    /// [`Self::send_with_timeout`], which adds the decode.
+    ///
+    /// # Why everything goes through here
+    ///
+    /// This and the JSON variant were two copies that differed only in the
+    /// final decode — and `send_text`'s own doc comment warned that "a second
+    /// copy of 'read the server's `{"error": ...}`' is a second copy that will
+    /// eventually say something different". It already had: `send_text` named
+    /// `DEFAULT_TIMEOUT` in its transport error whatever timeout the request
+    /// actually carried, so an export that overran a 15-minute budget reported
+    /// having waited 30 seconds.
+    ///
+    /// Adding a THIRD copy for the export's timeout is what prompted collapsing
+    /// them instead.
+    async fn send_text_with_timeout(
         &self,
         mut request: reqwest::RequestBuilder,
         applied_timeout: Duration,
-    ) -> Result<T> {
+    ) -> Result<String> {
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }
@@ -920,7 +925,17 @@ impl Client {
                 message,
             });
         }
+        Ok(body)
+    }
 
+    async fn send_with_timeout<T: for<'de> Deserialize<'de>>(
+        &self,
+        request: reqwest::RequestBuilder,
+        applied_timeout: Duration,
+    ) -> Result<T> {
+        let body = self
+            .send_text_with_timeout(request, applied_timeout)
+            .await?;
         serde_json::from_str(&body).map_err(|e| ClientError::Decode(format!("{e}: {body}")))
     }
 }

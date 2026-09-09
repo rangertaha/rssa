@@ -1,12 +1,21 @@
 //! Export and import over HTTP.
 //!
-//! # Export streams; import does not
+//! # Neither streams yet, and only one of them is meant to
 //!
-//! Export is a streaming body: records are serialised and sent as they are
-//! produced, so a crawl of two thousand sites does not have to fit in memory at
-//! either end. Import reads a whole body, because it is bounded by what the
-//! caller chose to send and because an import that half-applied would be worse
-//! than one that was refused.
+//! Export is sent as a stream BODY, but the bytes are collected first: the
+//! store's readers are async and the serialising callback is not, so the whole
+//! selection is built in memory before anything is written. That is stated here
+//! rather than in a comment twenty lines down, because this header said the
+//! opposite for long enough that the client's timeout was never revisited —
+//! `EXPORT_TIMEOUT` in `rssa-client` exists because of it.
+//!
+//! When objects land in an export this becomes a channel and a `StreamBody`,
+//! which is why the store's side already streams. Until then, an export is
+//! bounded by what fits in RAM.
+//!
+//! Import reads a whole body deliberately: it is bounded by what the caller
+//! chose to send, and an import that half-applied would be worse than one that
+//! was refused.
 //!
 //! Both sit **inside** the bearer middleware, unlike the WebSub callbacks.
 //! There is no third party who needs to reach them, and an export is a complete

@@ -132,19 +132,79 @@ impl Exporter for WebhookExporter {
         }
 
         if self.options.batch {
+            // One request for the whole batch, so it genuinely is
+            // all-or-nothing and `?` says exactly the right thing.
             let body = serde_json::to_value(&batch.objects)
                 .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing items: {e}")))?;
             self.post(&body).await?;
-        } else {
-            for item in &batch.objects {
-                let body = serde_json::to_value(item).map_err(|e| {
-                    Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}"))
-                })?;
-                self.post(&body).await?;
+            return Ok(ExportReport::exported(batch.objects.len()));
+        }
+
+        // ONE ITEM'S FAILURE DOES NOT THROW THE BATCH AWAY.
+        //
+        // This loop used to `?` on the first error — the same defect
+        // `exporters/store.rs` documents having fixed, still standing here. A
+        // 413 on one oversized article body meant the forty-seven items after
+        // it were never POSTed at all, and the report carrying the count of
+        // those already delivered was dropped on the floor. Nothing retries a
+        // batch, so on a fast-rotating feed those stories were simply gone.
+        //
+        // The two kinds of failure are not the same and are not treated the
+        // same:
+        //
+        // - A **permanent** refusal (a 4xx, a redirect, an item that will not
+        //   serialise) is about THAT ITEM. Count it, keep going: the rest of
+        //   the batch has done nothing wrong.
+        // - A **transient** failure (5xx, 429, the connection itself) is about
+        //   the DESTINATION. Stop — continuing means N more requests, each
+        //   waiting out the full timeout, hammering an endpoint that has
+        //   already said it cannot cope, and blocking the export lane for
+        //   minutes to learn what the first failure said.
+        //
+        // Either way the report is returned rather than thrown, because
+        // `export_batch` turns `failed` into a note on the run and an unhealthy
+        // URI, and that is the only way the operator learns a slice of every
+        // batch is being dropped.
+        let mut report = ExportReport::default();
+        let mut first_error: Option<String> = None;
+        let mut failed = 0u64;
+
+        for (sent, item) in batch.objects.iter().enumerate() {
+            let outcome = match serde_json::to_value(item) {
+                Ok(body) => self.post(&body).await,
+                Err(e) => Err(Error::plugin(
+                    NAME,
+                    anyhow::anyhow!("serializing an item: {e}"),
+                )),
+            };
+
+            match outcome {
+                Ok(()) => report.exported += 1,
+                Err(e) => {
+                    let transient = e.is_transient();
+                    if first_error.is_none() {
+                        first_error = Some(e.to_string());
+                    }
+                    if transient {
+                        // Everything not yet attempted is undelivered, and
+                        // saying so is the difference between a run that looks
+                        // healthy and one that reports what it lost.
+                        failed += (batch.objects.len() - sent) as u64;
+                        break;
+                    }
+                    failed += 1;
+                }
             }
         }
 
-        Ok(ExportReport::exported(batch.objects.len()))
+        if let Some(first) = first_error {
+            report.failed = Some(Failures {
+                count: failed,
+                first,
+            });
+        }
+
+        Ok(report)
     }
 }
 
