@@ -35,6 +35,9 @@ humantime-serde.workspace = true
 futures.workspace = true
 
 feed-rs = "2.4"
+# Already in the tree via feed-rs; named here because `sitemap` parses XML
+# directly rather than through a feed parser.
+quick-xml = "0.41"
 scraper = "0.27"
 ego-tree = "0.11"   # must match the version scraper uses, or the node types differ
 whatlang = "0.18"

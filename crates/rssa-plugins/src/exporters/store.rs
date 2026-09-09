@@ -69,13 +69,19 @@ impl Exporter for StoreExporter {
                 }
             };
 
-            // The unique key index is the last line of defence: the `dedupe`
-            // stage removes what it can see, but two runs of the same URI can
-            // race, and only the database can settle that.
+            // `upsert`, not `insert`: a key that is already stored is not
+            // necessarily a duplicate. `dedupe` has already dropped what THIS
+            // source said before; anything reaching here with a stored key is
+            // either a race between two runs of one URI, or a second source
+            // contributing to the same object — an article page fetched
+            // because a feed linked to it. Skipping the second keeps whichever
+            // arrived first, which on most sites is the feed's teaser.
+            //
+            // The fold is the merge policy, so nothing is lost either way.
             match self
                 .store
                 .objects()
-                .insert(
+                .upsert(
                     &typed,
                     &rssa_store::repo::Stored {
                         uri: &object.uri,
@@ -88,20 +94,33 @@ impl Exporter for StoreExporter {
                 )
                 .await
             {
-                Ok(Some(id)) => {
-                    report.exported += 1;
+                Ok((id, outcome)) => {
+                    use rssa_store::repo::Upserted;
+                    match outcome {
+                        Upserted::Created => report.exported += 1,
+                        // Counted as duplicates for the run's accounting — no
+                        // new ITEM arrived — though a merge did change the
+                        // object. The report is about items, not writes.
+                        Upserted::Merged | Upserted::Unchanged => report.duplicates += 1,
+                    }
+
+                    // Nothing changed, so nothing to promote. Skipping this is
+                    // the difference between a re-poll costing one read and
+                    // costing two lookups and two no-op relates per item.
+                    if outcome == Upserted::Unchanged {
+                        continue;
+                    }
 
                     // Deterministic promotion, HERE and not in a stage: a
                     // `link` is ENFORCED, so both endpoints must be rows, and
                     // the article becomes one on the line above and not a
                     // moment earlier. See `rssa_store::repo::promote`.
                     //
-                    // Only on a real insert. `Ok(None)` is the unique index
-                    // settling a race between two runs of one URI, and that
-                    // article was promoted when it was first stored — doing it
-                    // again would be two lookups and two no-op relates per
-                    // duplicate, on the crawl's budget, to reach the state it
-                    // is already in.
+                    // Only on a real insert. A merge is a second contribution
+                    // to an article that was promoted when it was first
+                    // stored — doing it again would be two lookups and two
+                    // no-op relates per contribution, on the crawl's budget,
+                    // to reach the state it is already in.
                     let promoted = self
                         .store
                         .promotions()
@@ -138,7 +157,6 @@ impl Exporter for StoreExporter {
                         );
                     }
                 }
-                Ok(None) => report.duplicates += 1,
                 Err(e) => {
                     tracing::warn!(key = %object.key, "storing an object failed: {e}");
                     failed += 1;

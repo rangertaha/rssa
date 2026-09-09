@@ -63,6 +63,8 @@ pub struct CachingClient {
     inner: HttpClientRef,
     cfg: HttpCacheConfig,
     state: Mutex<State>,
+    /// The second tier, when the operator named a directory. See [`DiskCache`].
+    disk: Option<DiskCache>,
 }
 
 #[derive(Default)]
@@ -87,11 +89,34 @@ fn key(url: &Url) -> String {
 
 impl CachingClient {
     pub fn new(inner: HttpClientRef, cfg: HttpCacheConfig) -> Self {
+        let disk = cfg.dir.clone().map(DiskCache::new);
         Self {
             inner,
             cfg,
             state: Mutex::new(State::default()),
+            disk,
         }
+    }
+
+    /// Look in the disk tier and promote a hit into memory.
+    ///
+    /// Promoted, because the tiers are a hierarchy and not two caches: a page
+    /// read from disk once during a crawl will be read again minutes later, and
+    /// paying a file read every time defeats the point of the fast tier.
+    ///
+    /// `None` when there is no disk tier, which is the default — a crawler
+    /// wants one and a daemon polling twenty feeds does not, and turning it on
+    /// by default would write every fetched page to somebody's disk without
+    /// their asking.
+    async fn disk_hit(&self, key: &str) -> Option<HttpResponse> {
+        let (response, stored_at) = self.disk.as_ref()?.get(key).await?;
+        let age = chrono::Utc::now() - stored_at;
+        // Stale on disk is still stale. A cache that survives restarts and
+        // ignores freshness is a stale copy of the web.
+        if age > chrono::Duration::from_std(window(&self.cfg)).ok()? {
+            return None;
+        }
+        Some(response)
     }
 
     /// Entries currently held, for the meters.
@@ -182,7 +207,27 @@ impl HttpClient for CachingClient {
             Plan::Serve(response) => Ok(response),
 
             Plan::Fetch { key } => {
+                // The disk tier before the network. A restart mid-crawl would
+                // otherwise re-fetch every page already walked, from a
+                // publisher who did not ask to be crawled twice.
+                if let Some(response) = self.disk_hit(&key).await {
+                    self.store(key, &response);
+                    return Ok(response);
+                }
+
                 let response = self.inner.get(url, req).await?;
+                // EVERY response is kept on disk, not only the 200s the memory
+                // tier holds. A 404 or a 301 is a fact about the site worth the
+                // same as a page, and re-asking for it is the same request to
+                // the same publisher — which is exactly what a crawl repeated
+                // over days would do, thousands of times.
+                //
+                // Memory stays 200-only: it is bounded and competes with the
+                // process for RAM, so it holds what a caller will actually read
+                // back.
+                if let Some(disk) = &self.disk {
+                    disk.put(&key, &response).await;
+                }
                 if response.status == 200 {
                     self.store(key, &response);
                 }
@@ -201,6 +246,12 @@ impl HttpClient for CachingClient {
                     ..req
                 };
                 let response = self.inner.get(url, conditional).await?;
+
+                if response.status == 200 {
+                    if let Some(disk) = &self.disk {
+                        disk.put(&key, &response).await;
+                    }
+                }
 
                 if response.status == 304 {
                     // The caller did not ask a conditional question, so it must
@@ -277,4 +328,123 @@ impl CachingClient {
 /// anything that wants to report the policy rather than restate it.
 pub fn window(cfg: &HttpCacheConfig) -> Duration {
     cfg.min_refetch
+}
+
+// ────────────────────────────────────────────────────────────── the disk tier
+
+/// A second cache tier that survives a restart.
+///
+/// # Why memory alone is not enough for a crawler
+///
+/// The in-memory tier is bounded by entry count and bytes, and it is gone when
+/// the process is. For polling a feed that hardly matters — the validators live
+/// on the URI row and the next poll is conditional anyway. For crawling it
+/// matters a great deal:
+///
+/// - A deep walk of a site is thousands of pages over hours. A restart in the
+///   middle re-fetches every one of them, from a publisher who did not ask to
+///   be crawled twice.
+/// - The memory tier evicts what is least recently useful, so a long crawl
+///   evicts its own beginning while it is still running.
+/// - Writing rules against a corpus means reading the same pages repeatedly,
+///   days apart. That is precisely what an in-memory cache with a window
+///   cannot do.
+///
+/// # What it is not
+///
+/// Not a replacement for the memory tier — a hit there costs a hash lookup and
+/// a hit here costs a file read, so the fast tier stays in front. And not
+/// authoritative: a disk entry is still revalidated on the same rules, because
+/// a cache that survives restarts and ignores freshness is just a stale copy
+/// of the web.
+///
+/// # Layout
+///
+/// One file per entry, named by the hash of the cache key, holding a small
+/// JSON header and then the body. Flat rather than nested: a directory of a
+/// hundred thousand files is fine on every filesystem rssa targets, and a
+/// scheme that shards by prefix is one more thing to get wrong for a benefit
+/// nobody has measured.
+pub struct DiskCache {
+    dir: std::path::PathBuf,
+}
+
+/// What is stored beside the body, so an entry can be revalidated without
+/// re-fetching it first.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Header {
+    url: String,
+    status: u16,
+    etag: Option<String>,
+    last_modified: Option<String>,
+    content_type: Option<String>,
+    links: Vec<String>,
+    final_url: String,
+    stored_at: chrono::DateTime<chrono::Utc>,
+}
+
+impl DiskCache {
+    pub fn new(dir: std::path::PathBuf) -> Self {
+        Self { dir }
+    }
+
+    fn path(&self, key: &str) -> std::path::PathBuf {
+        self.dir
+            .join(format!("{}.bin", blake3::hash(key.as_bytes()).to_hex()))
+    }
+
+    /// Read an entry, or `None` for anything unreadable.
+    ///
+    /// A corrupt or half-written file is a miss, not an error. The cost of
+    /// being wrong is one refetch; the cost of propagating it is a crawl that
+    /// stops because a disk filled up once.
+    pub async fn get(&self, key: &str) -> Option<(HttpResponse, chrono::DateTime<chrono::Utc>)> {
+        let raw = tokio::fs::read(self.path(key)).await.ok()?;
+        let split = raw.iter().position(|b| *b == b'\n')?;
+        let header: Header = serde_json::from_slice(&raw[..split]).ok()?;
+        Some((
+            HttpResponse {
+                status: header.status,
+                body: raw[split + 1..].to_vec(),
+                etag: header.etag,
+                last_modified: header.last_modified,
+                content_type: header.content_type,
+                links: header.links,
+                final_url: Url::parse(&header.final_url).ok()?,
+            },
+            header.stored_at,
+        ))
+    }
+
+    /// Write an entry. Failures are logged and swallowed, for the same reason.
+    pub async fn put(&self, key: &str, response: &HttpResponse) {
+        let header = Header {
+            url: key.to_string(),
+            status: response.status,
+            etag: response.etag.clone(),
+            last_modified: response.last_modified.clone(),
+            content_type: response.content_type.clone(),
+            links: response.links.clone(),
+            final_url: response.final_url.to_string(),
+            stored_at: chrono::Utc::now(),
+        };
+        let Ok(mut bytes) = serde_json::to_vec(&header) else {
+            return;
+        };
+        bytes.push(b'\n');
+        bytes.extend_from_slice(&response.body);
+
+        if let Err(e) = tokio::fs::create_dir_all(&self.dir).await {
+            tracing::debug!("disk cache directory: {e}");
+            return;
+        }
+        // Written to a temporary name and renamed, so a reader never sees half
+        // a file — which on this layout would be a header with no body, and a
+        // response with an empty body is worse than a miss.
+        let final_path = self.path(key);
+        let tmp = final_path.with_extension("tmp");
+        if tokio::fs::write(&tmp, &bytes).await.is_ok() {
+            let _ = tokio::fs::rename(&tmp, &final_path).await;
+        }
+    }
 }

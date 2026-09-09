@@ -16,6 +16,8 @@ use url::Url;
 pub struct ReqwestClient {
     client: reqwest::Client,
     max_body_bytes: usize,
+    /// Which browser to present as, per host. See `crate::agents`.
+    agents: crate::agents::UserAgents,
 }
 
 impl ReqwestClient {
@@ -28,6 +30,16 @@ impl ReqwestClient {
         // only `Authorization`-family headers on a cross-host redirect, so the
         // `X-Api-Key` that `jsonapi` documents as the place to put a key was
         // re-sent to whatever host the endpoint named.
+        // `user_agents` is resolved once here rather than per request: the
+        // shipped list is a constant and building it per fetch would be a
+        // hundred allocations a second to answer a question whose answer never
+        // changes.
+        let agents = if cfg.user_agents.iter().any(|a| a == "default") {
+            crate::agents::UserAgents::shipped(&cfg.user_agent)
+        } else {
+            crate::agents::UserAgents::new(&cfg.user_agent, cfg.user_agents.clone())
+        };
+
         let client = reqwest::Client::builder()
             .user_agent(&cfg.user_agent)
             .timeout(cfg.timeout)
@@ -38,6 +50,7 @@ impl ReqwestClient {
         Ok(Self {
             client,
             max_body_bytes: cfg.max_body_bytes,
+            agents,
         })
     }
 }
@@ -112,7 +125,14 @@ pub fn header_overrides(
 #[async_trait]
 impl HttpClient for ReqwestClient {
     async fn get(&self, url: &Url, req: HttpRequest) -> Result<HttpResponse> {
-        let request = apply_headers(self.client.get(url.clone()), &req)?;
+        let mut request = self.client.get(url.clone());
+        // Per host, overriding the client default. Only when a pool is
+        // configured — otherwise the builder's `user_agent` stands and this
+        // adds nothing.
+        if self.agents.rotates() {
+            request = request.header(reqwest::header::USER_AGENT, self.agents.for_url(url));
+        }
+        let request = apply_headers(request, &req)?;
 
         let response = request.send().await.map_err(|e| {
             // Timeouts, connection resets and DNS failures deserve a retry;
