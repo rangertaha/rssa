@@ -595,17 +595,36 @@ fn identity(raw: &RawItem) -> String {
 /// a present field beats an absent one, the earliest publication date wins
 /// because that is when the story actually appeared.
 fn fold(object: &mut Object, raw: RawItem) {
-    /// Take the new value when it is longer than what is there.
+    /// Take the new value when it is longer AND what is there looks cut off.
     ///
     /// This is the whole point of running a scraper alongside a feed: the feed
     /// truncates the body and the scraper does not.
+    ///
+    /// The truncation check is not optional, and leaving it out here was a real
+    /// divergence. `Objects::upsert` folds through
+    /// `rssa_core::merge::merge_properties`, whose `Policy::Longer` replaces
+    /// only when the incumbent shows the marks of truncation — and both that
+    /// function and this file's callers describe the two as ONE policy, "so two
+    /// contributions combine the same way whether they meet in one run or a
+    /// week apart". They did not: within a batch, plain "longest wins" let an
+    /// HTML scrape carrying the nav and the related-stories rail overwrite a
+    /// complete `<content:encoded>` body, while the identical pair meeting at
+    /// the store one run later kept the feed's text.
+    ///
+    /// It calls the shared predicate rather than restating it, because a second
+    /// copy of "does this look truncated" is a second copy that will drift.
     fn prefer_longer(object: &mut Object, name: &str, candidate: Option<String>) {
         let Some(candidate) = candidate.filter(|c| !c.trim().is_empty()) else {
             return;
         };
-        let existing = object.text(name).map(str::len).unwrap_or(0);
-        if candidate.len() > existing {
-            object.set_text(name, candidate);
+        match object.text(name) {
+            None => object.set_text(name, candidate),
+            Some(existing) if existing.trim().is_empty() => object.set_text(name, candidate),
+            Some(existing) => {
+                if candidate.len() > existing.len() && rssa_core::merge::looks_truncated(existing) {
+                    object.set_text(name, candidate);
+                }
+            }
         }
     }
 
@@ -835,5 +854,80 @@ fn to_object(raw: RawItem, uri: &UriId, domain: &DomainId, now: chrono::DateTime
         read: false,
         starred: false,
         extra,
+    }
+}
+
+#[cfg(test)]
+mod fold_tests {
+    //! The merge lane and the store must fold the same way.
+    //!
+    //! Two contributions for one story can meet in two places: in the lane,
+    //! when a URI names several downloaders and they finish in the same run;
+    //! or at the store, when a later run's contribution is folded into the
+    //! stored object by `Objects::upsert`. `upsert`'s doc says they are the
+    //! same policy, "so two contributions combine the same way whether they
+    //! meet in one run or a week apart".
+    //!
+    //! They were not. The store went through `rssa_core::merge`, whose
+    //! `Policy::Longer` replaces only when the incumbent looks truncated; the
+    //! lane had a private `prefer_longer` that was plain "longest wins". So a
+    //! feed and an HTML scrape of the same article produced one object when
+    //! they arrived together and a different one when they did not.
+
+    use super::fold;
+    use rssa_core::model::{Object, RawItem};
+
+    /// The clean body a feed's `<content:encoded>` carries.
+    const CLEAN: &str = "The council met on Tuesday to discuss the proposal, which \
+                         would rezone the eastern quarter for housing.";
+
+    /// The same article scraped from the page, with the furniture attached.
+    const WITH_FURNITURE: &str = "Skip to content. Menu. Search. The council met on \
+                                  Tuesday to discuss the proposal, which would rezone \
+                                  the eastern quarter for housing. Related stories. \
+                                  Sign up for our newsletter. Cookie notice.";
+
+    fn article(content: &str) -> Object {
+        let mut object = Object::empty("article");
+        object.set_text("content", content.to_string());
+        object
+    }
+
+    fn contribution(content: &str) -> RawItem {
+        RawItem {
+            content: Some(content.to_string()),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_longer_scrape_does_not_replace_a_complete_body() {
+        // "Longest wins" traded the good text for the furniture on every feed
+        // that ships full content — which is most of the ones worth crawling.
+        let mut object = article(CLEAN);
+        fold(&mut object, contribution(WITH_FURNITURE));
+        assert_eq!(
+            object.text("content"),
+            Some(CLEAN),
+            "the feed's complete body must survive an HTML scrape of the same \
+             article that is longer only because it carries the nav"
+        );
+    }
+
+    #[test]
+    fn a_longer_body_still_replaces_a_truncated_one() {
+        // The reason `prefer_longer` exists at all, and it must still work:
+        // a feed teaser stopping mid-sentence is what the page's text is for.
+        let teaser = "The council met on Tuesday to discuss the proposal, which would";
+        let mut object = article(teaser);
+        fold(&mut object, contribution(CLEAN));
+        assert_eq!(object.text("content"), Some(CLEAN));
+    }
+
+    #[test]
+    fn a_body_arrives_when_there_was_none() {
+        let mut object = Object::empty("article");
+        fold(&mut object, contribution(CLEAN));
+        assert_eq!(object.text("content"), Some(CLEAN));
     }
 }

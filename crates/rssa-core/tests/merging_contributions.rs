@@ -231,3 +231,59 @@ fn truncation_is_recognised_by_its_marks() {
         assert!(!looks_truncated(whole), "{whole:?} is complete");
     }
 }
+
+#[test]
+fn a_complete_body_is_recognised_in_scripts_that_do_not_end_in_a_full_stop() {
+    // The same protection as `a_complete_body_is_not_replaced_by_a_longer_one`,
+    // for the articles it did not cover.
+    //
+    // `looks_truncated` decides whether a longer scrape may replace what is
+    // there, and it decided by looking for ASCII terminal punctuation. A
+    // complete Chinese article ends in `。`, a Hindi one in `।`, and neither is
+    // a full stop — so every one of them was declared truncated, and the
+    // nav-and-cookie-banner version of the page replaced the clean body. The
+    // English protection worked; the failure was silent everywhere else.
+    let complete = [
+        // Chinese, ending in an ideographic full stop.
+        "这是一篇完整的文章，每一段都在这里。",
+        // Japanese, ending in reported speech.
+        "これは完全な記事です「引用はここで終わる」",
+        // Hindi, ending in a danda.
+        "यह एक पूरा लेख है।",
+        // English wire copy. This ending is not unusual, it is the house style
+        // of two of the largest news agencies in the world.
+        "Talks continued into the evening. (Reporting by Ali Sawafta; Editing by Ros Russell)",
+    ];
+
+    for body in complete {
+        let mut object = map(&[("content", text(body))]);
+        merge_properties(
+            &mut object,
+            map(&[(
+                "content",
+                text(&format!(
+                    "Skip to content. Menu. Search. {body} Related stories. Sign up."
+                )),
+            )]),
+        );
+        assert_eq!(
+            object.get("content"),
+            Some(&text(body)),
+            "`{body}` is a finished article and must not be replaced by a \
+             longer scrape of the page it came from"
+        );
+    }
+}
+
+#[test]
+fn a_genuinely_truncated_body_is_still_replaced() {
+    // The other direction, so widening the terminal-punctuation set cannot
+    // have turned the feature off: a feed teaser that stops mid-sentence is
+    // exactly what the page's fuller text is for.
+    let teaser = "The council met on Tuesday to discuss the proposal, which would";
+    let full = "The council met on Tuesday to discuss the proposal, which would \
+                rezone the eastern quarter for housing.";
+    let mut object = map(&[("content", text(teaser))]);
+    merge_properties(&mut object, map(&[("content", text(full))]));
+    assert_eq!(object.get("content"), Some(&text(full)));
+}

@@ -103,7 +103,24 @@ pub fn looks_truncated(text: &str) -> bool {
         return true;
     }
     // Ending mid-sentence: no terminal punctuation and no closing tag.
-    !trimmed.ends_with(['.', '!', '?', '"', '\u{201d}', '>'])
+    //
+    // The set is not ASCII-only, and cannot be. A complete Chinese or Japanese
+    // article ends in `。`, not `.`, so an ASCII-only list declared every one of
+    // them truncated — and "truncated" here means "let a longer scrape of the
+    // page replace it", which is how a clean body gets swapped for one carrying
+    // the nav, the cookie banner and the related-stories rail.
+    //
+    // `)` is here for the same reason and is just as common in English: wire
+    // copy ends `(Reporting by …; Editing by …)`, and that is a finished
+    // article, not a cut-off one.
+    !trimmed.ends_with([
+        '.', '!', '?', '"', '\u{201d}', '>', ')',
+        // CJK: full stop, exclamation, question mark, and the closing
+        // quotation marks that end reported speech.
+        '\u{3002}', '\u{ff01}', '\u{ff1f}', '\u{300d}', '\u{300f}',
+        // Devanagari danda, which ends a sentence in Hindi and Marathi.
+        '\u{0964}',
+    ])
 }
 
 /// Fold `from` into `into`, property by property.
