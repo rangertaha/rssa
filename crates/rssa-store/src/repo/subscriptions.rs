@@ -281,6 +281,8 @@ impl Subscriptions<'_> {
             .bind(("id", id.0.clone()))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
+            .map_err(|e| db_err("recording a delivery", e))?
+            .check()
             .map_err(|e| db_err("recording a delivery", e))?;
         Ok(())
     }
@@ -294,6 +296,8 @@ impl Subscriptions<'_> {
             .bind(("id", id.0.clone()))
             .bind(("why", why.to_string()))
             .await
+            .map_err(|e| db_err("failing a subscription", e))?
+            .check()
             .map_err(|e| db_err("failing a subscription", e))?;
         Ok(())
     }
@@ -332,6 +336,8 @@ impl Subscriptions<'_> {
             .bind(("tb", table::SUBSCRIPTION))
             .bind(("id", id.0.clone()))
             .await
+            .map_err(|e| db_err("deleting a subscription", e))?
+            .check()
             .map_err(|e| db_err("deleting a subscription", e))?;
         Ok(())
     }

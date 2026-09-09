@@ -220,6 +220,8 @@ impl Rules<'_> {
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .await
+            .map_err(|e| db_err("clearing the legacy rules array", e))?
+            .check()
             .map_err(|e| db_err("clearing the legacy rules array", e))?;
         Ok(())
     }

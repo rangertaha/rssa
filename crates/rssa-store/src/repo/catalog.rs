@@ -228,6 +228,8 @@ impl CatalogRepo<'_> {
                 .bind(("description", t.description.clone()))
                 .bind(("identity", t.identity.clone()))
                 .await
+                .map_err(|e| db_err("writing a type", e))?
+                .check()
                 .map_err(|e| db_err("writing a type", e))?;
 
             self.write_properties(table::ENTITY_TYPE, &t.name, &t.properties)
@@ -249,6 +251,8 @@ impl CatalogRepo<'_> {
                 .bind(("column", s.column.map(|c| c.as_str().to_string())))
                 .bind(("description", s.description.clone()))
                 .await
+                .map_err(|e| db_err("writing a shared property", e))?
+                .check()
                 .map_err(|e| db_err("writing a shared property", e))?;
         }
 
@@ -283,6 +287,8 @@ impl CatalogRepo<'_> {
                         .collect::<Vec<_>>(),
                 ))
                 .await
+                .map_err(|e| db_err("writing a relation", e))?
+                .check()
                 .map_err(|e| db_err("writing a relation", e))?;
 
             self.write_properties(table::RELATION_TYPE, &r.name, &r.properties)
@@ -303,12 +309,25 @@ impl CatalogRepo<'_> {
         // Delete then insert, rather than upsert: a property removed from a type
         // has to actually go, and a diff would be more code for a set this
         // small.
+        //
+        // EVERY statement here is `check()`ed, and that is not decoration.
+        // `.await` on a `query()` yields `Ok` for a response carrying
+        // statement-level errors — the errors are inside it, waiting to be
+        // asked for. Without the check, a `CREATE property` refused by an
+        // `ASSERT` (an imported type with an empty property name is enough)
+        // was discarded, and since the DELETE above had already run, the
+        // property was gone: the import reported success, `Catalog::object`
+        // then refused every article carrying that property, and nothing
+        // anywhere said why. The fourth time this crate has been bitten by an
+        // unchecked response; `writes_are_checked.rs` is the last.
         self.store
             .db()
             .query("DELETE property WHERE owner = type::record($tb, $id)")
             .bind(("tb", owner_table.to_string()))
             .bind(("id", owner.to_string()))
             .await
+            .map_err(|e| db_err("clearing properties", e))?
+            .check()
             .map_err(|e| db_err("clearing properties", e))?;
 
         for (position, p) in properties.iter().enumerate() {
@@ -330,6 +349,8 @@ impl CatalogRepo<'_> {
                 .bind(("position", position as i64))
                 .bind(("shared", p.shared))
                 .await
+                .map_err(|e| db_err("writing a property", e))?
+                .check()
                 .map_err(|e| db_err("writing a property", e))?;
         }
         Ok(())
