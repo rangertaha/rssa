@@ -128,14 +128,14 @@ fn a_date_in_the_future_is_treated_as_a_guess() {
     let far = text(normalize(K::Datetime, "2027-01-01T00:00:00Z", &ctx()));
     assert_eq!(
         far.as_deref(),
-        Some("2026-09-09T12:00:00+00:00"),
+        Some("2026-09-09T12:00:00Z"),
         "a date past the tolerance becomes the moment we saw it"
     );
 
     // Just inside the tolerance is left alone: a publisher an hour ahead of us
     // is a clock difference, not a guess.
     let soon = text(normalize(K::Datetime, "2026-09-09T18:00:00Z", &ctx()));
-    assert_eq!(soon.as_deref(), Some("2026-09-09T18:00:00+00:00"));
+    assert_eq!(soon.as_deref(), Some("2026-09-09T18:00:00Z"));
 }
 
 #[test]

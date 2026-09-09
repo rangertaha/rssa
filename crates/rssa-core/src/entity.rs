@@ -260,6 +260,36 @@ pub struct Promotion<'a> {
     pub to_property: &'a str,
 }
 
+/// How a plain string resolves to an object at a relationship's far end.
+///
+/// # The question this answers
+///
+/// An item carries `authored_by: "Jane Smith"`. That names a relationship, and
+/// a person — but "Jane Smith" is a string, and a person is a row. Something
+/// has to say which PROPERTY of the far type a string like that is a value of.
+///
+/// The type already says it. `person` declares `identity = ["full_name"]`,
+/// meaning that is what makes one person a different person from another, so a
+/// bare string identifying a person is a `full_name`. Nothing new is declared
+/// and nothing is guessed.
+///
+/// # When a string is not enough
+///
+/// `place` declares `identity = ["name", "country"]` — deliberately, because
+/// there is a Springfield in most countries. One string cannot fill two
+/// identity properties, so a relationship to a `place` does not resolve from a
+/// bare string and [`Catalog::resolution`] returns `None` for it. That is the
+/// honest answer: the alternative is inventing a country.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Resolution<'a> {
+    /// The edge to create, e.g. `authored_by`.
+    pub relation: &'a str,
+    /// The type at the far end, e.g. `person`.
+    pub to_kind: &'a str,
+    /// That type's single identity property, e.g. `full_name`.
+    pub to_property: &'a str,
+}
+
 /// How many objects may sit at each end of a relationship.
 ///
 /// The thing an entity-relationship model has that a bare graph does not.
@@ -780,17 +810,38 @@ impl Catalog {
             .iter()
             .filter_map(|r| {
                 let from_property = r.from_property.as_deref()?;
-                let to_kind = (r.to_types.len() == 1).then(|| r.to_types[0].as_str())?;
-                let identity = self.get_type(to_kind)?.identity.first()?;
+                let resolved = self.resolution(&r.name)?;
                 Some(Promotion {
-                    relation: &r.name,
+                    relation: resolved.relation,
                     from_types: &r.from_types,
                     from_property,
-                    to_kind,
-                    to_property: identity,
+                    to_kind: resolved.to_kind,
+                    to_property: resolved.to_property,
                 })
             })
             .collect()
+    }
+
+    /// How a bare string resolves to an object at `relation`'s far end.
+    ///
+    /// `None` when it cannot: the relationship points at more than one type, so
+    /// which one a string names is undecidable; or the far type composes its
+    /// identity from more than one property, so a single value cannot fill it.
+    /// See [`Resolution`].
+    ///
+    /// This is the one rule, and both callers use it — the promotion that turns
+    /// an article's byline into a person, and the item transform resolving a
+    /// key that names a relationship. Two implementations of "which property is
+    /// a string a value of" would be two answers.
+    pub fn resolution(&self, relation: &str) -> Option<Resolution<'_>> {
+        let r = self.relation(relation)?;
+        let to_kind = (r.to_types.len() == 1).then(|| r.to_types[0].as_str())?;
+        let identity = self.get_type(to_kind)?.identity.first()?;
+        Some(Resolution {
+            relation: &r.name,
+            to_kind,
+            to_property: identity,
+        })
     }
 
     /// Build an object of `kind`, checking every property against the type.
@@ -925,11 +976,38 @@ fn check(owner: &str, p: &PropertyDef, value: &PropertyValue) -> Result<(), Cata
 ///
 /// Split out so a list property and a single one ask the same question, which
 /// is the bug the split exists to prevent.
+/// Whether a value is what its kind says it is.
+///
+/// # Shape AND content
+///
+/// For most kinds the Rust variant settles it: an `int` property holds
+/// [`PropertyValue::Int`] or it does not. Two kinds are carried as text and are
+/// not merely text, and checking only the variant let both through:
+///
+/// - **`url`** must parse as an ABSOLUTE url. A relative path stored in a url
+///   property looks like a URL and 404s for whoever finally fetches it, long
+///   after the crawl that could have said what it was relative to has finished.
+/// - **`datetime`** must parse as RFC 3339, which is what the datetime
+///   normalizer emits. Two dates that do not share a format do not compare
+///   equal, so a date in any other shape silently breaks ordering and merging
+///   rather than failing.
+///
+/// This is the gate agreeing with the normalizers rather than trusting them. A
+/// value that went through `normalizers::normalize` already satisfies it; one
+/// that reached a property another way — a rule with no normalizer, a
+/// downloader writing directly, an agent POSTing an object — is refused here,
+/// which is the last point anything can be.
 fn scalar_matches(kind: PropertyKind, value: &PropertyValue) -> bool {
     match kind {
-        PropertyKind::String | PropertyKind::Text | PropertyKind::Url | PropertyKind::Datetime => {
-            matches!(value, PropertyValue::Text(_))
-        }
+        PropertyKind::String | PropertyKind::Text => matches!(value, PropertyValue::Text(_)),
+        PropertyKind::Url => match value {
+            PropertyValue::Text(s) => url::Url::parse(s).is_ok(),
+            _ => false,
+        },
+        PropertyKind::Datetime => match value {
+            PropertyValue::Text(s) => chrono::DateTime::parse_from_rfc3339(s).is_ok(),
+            _ => false,
+        },
         PropertyKind::Int => matches!(value, PropertyValue::Int(_)),
         PropertyKind::Float => matches!(value, PropertyValue::Float(_) | PropertyValue::Int(_)),
         PropertyKind::Bool => matches!(value, PropertyValue::Bool(_)),

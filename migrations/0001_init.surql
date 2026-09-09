@@ -199,6 +199,7 @@ DEFINE TABLE rule SCHEMAFULL;
 DEFINE FIELD created_at ON rule TYPE datetime DEFAULT time::now();
 DEFINE FIELD field ON rule TYPE none | string;
 DEFINE FIELD kind ON rule TYPE string ASSERT $value != '';
+DEFINE FIELD normalizer ON rule TYPE none | string;
 DEFINE FIELD parent ON rule TYPE none | record<rule>;
 DEFINE FIELD position ON rule TYPE int;
 DEFINE FIELD priority ON rule TYPE int DEFAULT 0;

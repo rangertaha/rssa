@@ -50,6 +50,7 @@ struct RuleRow {
     value: String,
     priority: i64,
     validation: Option<String>,
+    normalizer: Option<String>,
 }
 
 pub struct Rules<'a> {
@@ -269,6 +270,9 @@ fn flatten(
         if let Some(field) = &rule.field {
             spec.insert("field".into(), field.clone().into());
         }
+        if let Some(normalizer) = &rule.normalizer {
+            spec.insert("normalizer".into(), normalizer.clone().into());
+        }
         if let Some(validation) = &rule.validation {
             spec.insert("validation".into(), validation.clone().into());
         }
@@ -283,7 +287,8 @@ fn flatten(
              parent = {parent_expr}, position = $rules[{me}].position, \
              field = $rules[{me}].field, kind = $rules[{me}].kind, \
              value = $rules[{me}].value, priority = $rules[{me}].priority, \
-             validation = $rules[{me}].validation RETURN VALUE id)[0];"
+             validation = $rules[{me}].validation,
+             normalizer = $rules[{me}].normalizer RETURN VALUE id)[0];"
         ));
 
         flatten(&rule.rules, Some(me), statements, specs);
@@ -305,6 +310,7 @@ fn assemble(rows: &[RuleRow]) -> Vec<ExtractRule> {
                 value: r.value.clone(),
                 priority: r.priority as i32,
                 validation: r.validation.clone(),
+                normalizer: r.normalizer.clone(),
                 rules: children(rows, Some(&key_of(&r.id))),
             })
             .collect()

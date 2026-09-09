@@ -26,6 +26,7 @@ fn rule(value: &str, field: &str, priority: i32) -> ExtractRule {
         value: value.into(),
         priority,
         validation: None,
+        normalizer: None,
         rules: Vec::new(),
     }
 }
@@ -176,6 +177,7 @@ fn a_priority_on_a_narrowing_rule_is_refused() {
         value: "article".into(),
         priority: 5,
         validation: None,
+        normalizer: None,
         rules: vec![rule(".name", "author", 0)],
     }];
     let err = fields::validate(&rules).expect_err("a priority on a parent must be refused");

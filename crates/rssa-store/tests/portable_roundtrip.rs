@@ -59,6 +59,7 @@ async fn populated() -> Store {
                 value: ".byline .author".into(),
                 priority: 10,
                 validation: Some("^[A-Z]".into()),
+                normalizer: None,
                 rules: Vec::new(),
             }],
         )

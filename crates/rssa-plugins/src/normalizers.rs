@@ -64,6 +64,31 @@ impl Default for Context {
 /// real, for as long as the guess is wrong.
 const FUTURE_TOLERANCE_HOURS: i64 = 24;
 
+/// Every normalizer, by the name a rule uses to ask for one.
+///
+/// The names are the kinds, because the kinds ARE the normalizers — this is a
+/// way to ask for one explicitly, not a second set. A rule naming `datetime`
+/// gets exactly what a `datetime` property would have got.
+pub const NAMES: &[&str] = &["text", "string", "url", "datetime", "int", "float", "bool"];
+
+/// Look one up by the name a rule gave.
+///
+/// `None` for a name that is not a normalizer, which the rule writer is told
+/// about when the rule is SAVED rather than by the value quietly arriving
+/// unnormalized.
+pub fn by_name(name: &str) -> Option<PropertyKind> {
+    Some(match name {
+        "text" => PropertyKind::Text,
+        "string" => PropertyKind::String,
+        "url" => PropertyKind::Url,
+        "datetime" => PropertyKind::Datetime,
+        "int" => PropertyKind::Int,
+        "float" => PropertyKind::Float,
+        "bool" => PropertyKind::Bool,
+        _ => return None,
+    })
+}
+
 /// Normalize one extracted value according to the kind its property declares.
 ///
 /// `None` means do not set the property.
@@ -107,7 +132,14 @@ pub fn normalize(kind: PropertyKind, raw: &str, ctx: &Context) -> Option<Propert
             } else {
                 parsed
             };
-            Some(PropertyValue::Text(settled.to_rfc3339()))
+            // `Z`, not `+00:00`. Both are RFC 3339 and mean the same instant,
+            // and the choice is arbitrary right up until two of them have to
+            // compare equal as strings — which is what normalizing a date is
+            // FOR. `Z` because it is what publishers emit and what the recorded
+            // fixtures carry, so the canonical form is the common form.
+            Some(PropertyValue::Text(
+                settled.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
+            ))
         }
 
         PropertyKind::Int => raw.trim().parse::<i64>().ok().map(PropertyValue::Int),

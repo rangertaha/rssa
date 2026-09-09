@@ -158,3 +158,69 @@ fn the_default_catalog_declares_what_a_news_crawler_needs() {
         "`same_as` must permit the same types at both ends"
     );
 }
+
+#[test]
+fn a_url_property_refuses_something_that_is_not_a_url() {
+    // The gate checked that a `url` value was TEXT, which every string is. A
+    // relative path stored in a url property looks like a URL and 404s for
+    // whoever finally fetches it, long after the crawl that could have said
+    // what it was relative to has finished.
+    use rssa_core::entity::{default_catalog, PropertyValue};
+    use std::collections::BTreeMap;
+
+    let catalog = default_catalog();
+    let article = |url: &str| {
+        catalog.object(
+            "article",
+            BTreeMap::from([
+                ("title".to_string(), PropertyValue::Text("A story".into())),
+                ("url".to_string(), PropertyValue::Text(url.into())),
+            ]),
+        )
+    };
+
+    assert!(article("https://example.com/story").is_ok());
+    assert!(
+        article("/story").is_err(),
+        "a relative path is not a url, and storing it as one is the failure \
+         `resolve_relative_urls` exists to prevent — caught here too, because \
+         this is the last point anything can be"
+    );
+    assert!(article("not a url at all").is_err());
+    assert!(article("").is_err());
+}
+
+#[test]
+fn a_datetime_property_refuses_a_date_in_any_other_shape() {
+    // Two dates that do not share a format do not compare equal, so a date in
+    // any other shape silently breaks ordering and merging rather than
+    // failing. RFC 3339 is what the datetime normalizer emits, so a value that
+    // went through it already satisfies this; one that reached the property
+    // another way is refused.
+    use rssa_core::entity::{default_catalog, PropertyValue};
+    use std::collections::BTreeMap;
+
+    let catalog = default_catalog();
+    let article = |at: &str| {
+        catalog.object(
+            "article",
+            BTreeMap::from([
+                ("title".to_string(), PropertyValue::Text("A story".into())),
+                (
+                    "url".to_string(),
+                    PropertyValue::Text("https://example.com/s".into()),
+                ),
+                ("published_at".to_string(), PropertyValue::Text(at.into())),
+            ]),
+        )
+    };
+
+    assert!(article("2026-03-04T09:30:00Z").is_ok());
+    assert!(
+        article("Wed, 04 Mar 2026 09:30:00 +0000").is_err(),
+        "RFC 2822 is a date a publisher emits and the normalizer's job to \
+         convert — reaching the gate in that shape means it did not"
+    );
+    assert!(article("last Tuesday").is_err());
+    assert!(article("2026-03-04").is_err());
+}

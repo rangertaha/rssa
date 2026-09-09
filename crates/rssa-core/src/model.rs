@@ -350,6 +350,23 @@ pub struct ExtractRule {
     /// code — the distinction that a `regex` rule already had to learn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub validation: Option<String>,
+    /// Which normalizer to run on what this rule matched.
+    ///
+    /// Absent — the usual case — means the one for the target property's KIND,
+    /// which is right almost always: a `datetime` property wants the datetime
+    /// normalizer whichever selector found the value.
+    ///
+    /// Naming one is for when the selector knows something the property cannot.
+    /// A `string` property fed from a `<div>` whose text carries entities wants
+    /// `text` handling; a value that is a URL but lands in a property declared
+    /// `string` wants resolving against the page. The rule is what read the
+    /// page, so the rule is what knows.
+    ///
+    /// Checked when the rule is SAVED, against `normalizers::NAMES`. An
+    /// unrecognised name is refused there rather than ignored at extraction
+    /// time, which would leave a rule that looks configured and is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normalizer: Option<String>,
     /// Rules applied to what this one matched, rather than to the whole
     /// document.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

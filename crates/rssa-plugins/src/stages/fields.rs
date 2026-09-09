@@ -217,6 +217,16 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
                 continue;
             };
             if let Some(value) = meaningful(rule, matched) {
+                // Normalized HERE, while the rule and the page are both still
+                // in hand. The rule may name a normalizer; otherwise the
+                // property's declared kind chooses one. Either way what leaves
+                // this stage is clean, so nothing downstream has to know that
+                // an article's prose is called `content`.
+                let base = object.text("url").and_then(|u| url::Url::parse(u).ok());
+                let Some(value) = normalized(rule, property, &object.kind, value, base.as_ref())
+                else {
+                    continue;
+                };
                 assign(object, property, value);
                 if !collects {
                     // Won. Everything below it in the chain is a fallback that
@@ -852,6 +862,57 @@ impl StageFactory for FieldsFactory {
 
     fn build(&self, _cfg: &PluginConfig) -> Result<Arc<dyn Stage>> {
         Ok(Arc::new(Fields::new(self.store.clone())))
+    }
+}
+
+/// Normalize what a rule matched.
+///
+/// The rule's own `normalizer` when it names one — it read the page and may
+/// know something the property cannot — otherwise the one for the target
+/// property's declared kind, which is right almost always.
+///
+/// `None` drops the match and lets the next rule in the chain try, which is the
+/// same treatment a failed `validation` gets: a value that normalizes to
+/// nothing did not really match.
+fn normalized(
+    rule: &ExtractRule,
+    property: &str,
+    kind: &str,
+    value: String,
+    base: Option<&url::Url>,
+) -> Option<String> {
+    let by_rule = rule
+        .normalizer
+        .as_deref()
+        .and_then(crate::normalizers::by_name);
+
+    let by_property = || {
+        rssa_core::entity::default_catalog()
+            .get_type(kind)
+            .and_then(|t| t.properties.iter().find(|p| p.name == property))
+            .map(|p| p.kind)
+    };
+
+    let Some(with) = by_rule.or_else(by_property) else {
+        // Nothing says how to treat it. Leave it as the page gave it rather
+        // than guessing at a kind.
+        return Some(value);
+    };
+
+    let ctx = crate::normalizers::Context {
+        base: base.cloned(),
+        now: chrono::Utc::now(),
+    };
+    match crate::normalizers::normalize(with, &value, &ctx) {
+        Some(rssa_core::entity::PropertyValue::Text(s)) => Some(s),
+        Some(other) => Some(match other {
+            rssa_core::entity::PropertyValue::Int(i) => i.to_string(),
+            rssa_core::entity::PropertyValue::Float(f) => f.to_string(),
+            rssa_core::entity::PropertyValue::Bool(b) => b.to_string(),
+            rssa_core::entity::PropertyValue::Text(s) => s,
+            rssa_core::entity::PropertyValue::List(_) => return None,
+        }),
+        None => None,
     }
 }
 

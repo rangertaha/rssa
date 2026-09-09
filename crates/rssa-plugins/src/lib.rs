@@ -20,6 +20,7 @@ pub mod cache;
 pub mod downloaders;
 pub mod exporters;
 pub mod http;
+pub mod item;
 pub mod jobs;
 pub mod normalizers;
 pub mod politeness;

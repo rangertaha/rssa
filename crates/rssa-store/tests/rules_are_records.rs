@@ -24,6 +24,7 @@ fn rule(field: &str, kind: RuleKind, value: &str, priority: i32) -> ExtractRule 
         value: value.to_string(),
         priority,
         validation: None,
+        normalizer: None,
         rules: Vec::new(),
     }
 }
