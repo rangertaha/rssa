@@ -21,6 +21,7 @@ pub mod downloaders;
 pub mod exporters;
 pub mod http;
 pub mod jobs;
+pub mod normalizers;
 pub mod politeness;
 pub mod robots;
 pub mod stages;
