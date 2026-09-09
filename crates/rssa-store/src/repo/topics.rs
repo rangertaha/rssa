@@ -84,27 +84,6 @@ impl<'a> Topics<'a> {
         Ok(row.map(Topic::from))
     }
 
-    /// Resolve several names at once, for `--topic 'sports politics'`.
-    /// Unknown names are reported rather than silently ignored, so a typo does
-    /// not quietly return the unfiltered result set.
-    pub async fn resolve_all(&self, names: &[String]) -> Result<Vec<Topic>> {
-        let mut found = Vec::new();
-        let mut missing = Vec::new();
-        for name in names {
-            match self.by_name(name).await? {
-                Some(t) => found.push(t),
-                None => missing.push(name.clone()),
-            }
-        }
-        if !missing.is_empty() {
-            return Err(Error::NotFound(format!(
-                "no such topic: {}",
-                missing.join(", ")
-            )));
-        }
-        Ok(found)
-    }
-
     pub async fn create(&self, name: &str, description: Option<&str>) -> Result<Topic> {
         let slug = slugify(name);
         if slug.is_empty() {

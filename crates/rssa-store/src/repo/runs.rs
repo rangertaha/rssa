@@ -79,14 +79,21 @@ impl<'a> Runs<'a> {
     /// Bounded by run retention, so this cannot grow without end — the sweep
     /// that makes the fold necessary is also what caps it.
     pub async fn since(&self, after: Option<chrono::DateTime<chrono::Utc>>) -> Result<Vec<Run>> {
+        // The WHERE is written only when there IS one, for the reason spelled
+        // out twenty lines below in `recent`: `($p = NONE OR …)` is an OR, and
+        // SurrealDB considers an index only when every conjunct is ANDed. With
+        // the guard in the string this sorted the whole `run` table on every
+        // fold — a million rows on a daemon polling five hundred feeds hourly —
+        // to return the few hundred newer than the watermark, with
+        // `run_started` sitting unused.
+        let sql = match after {
+            Some(_) => "SELECT * FROM run WHERE started_at > $after ORDER BY started_at, id",
+            None => "SELECT * FROM run ORDER BY started_at, id",
+        };
         let mut res = self
             .store
             .db()
-            .query(
-                "SELECT * FROM run
-                 WHERE $after = NONE OR started_at > $after
-                 ORDER BY started_at, id",
-            )
+            .query(sql)
             .bind(("after", after.map(Datetime::from)))
             .await
             .map_err(|e| db_err("reading runs to fold", e))?;

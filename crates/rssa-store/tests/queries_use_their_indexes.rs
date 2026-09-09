@@ -155,3 +155,61 @@ async fn search_ranks_rather_than_returning_a_flat_zero() {
         hit.score
     );
 }
+
+#[test]
+fn no_query_carries_an_optional_filter_as_an_or() {
+    // The class test for the shape the module header describes.
+    //
+    // The two `EXPLAIN` tests above prove the pattern MATTERS, on the two
+    // queries it was caught on. They cannot prove it is absent everywhere, and
+    // it was not: after both fixes, and after the comment in `Runs::recent`
+    // spelling out the reason, three more live queries still carried the guard
+    // — `Runs::since`, `Objects::scan_after` and `Links::scan_after`. One of
+    // them sat twenty lines below that comment.
+    //
+    // An EXPLAIN test per query would need a query per test and would still
+    // only cover the ones somebody thought of. The pattern is a string, so
+    // reading for it catches every occurrence including the ones nobody has
+    // written yet — which is the difference between fixing three instances and
+    // retiring the class.
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/repo");
+
+    let mut offenders = Vec::new();
+    for entry in std::fs::read_dir(&repo).expect("the repo directory is readable") {
+        let path = entry.expect("a directory entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("?")
+            .to_string();
+        let source = std::fs::read_to_string(&path).expect("a readable module");
+
+        for (i, line) in source.lines().enumerate() {
+            let trimmed = line.trim();
+            // Prose explaining the trap is not the trap. Every occurrence in
+            // this crate that is not SQL is a comment saying not to do it.
+            if trimmed.starts_with("//") || trimmed.starts_with("///") {
+                continue;
+            }
+            if trimmed.contains("= NONE OR") {
+                offenders.push(format!("{name}:{}: {trimmed}", i + 1));
+            }
+        }
+    }
+
+    assert!(
+        offenders.is_empty(),
+        "these queries write an optional filter as an OR:\n\n  {}\n\n\
+         SurrealDB's planner considers an index only when every conjunct is \
+         ANDed, so a `($p = NONE OR …)` guard disables the plan for the WHOLE \
+         query — including the order-backed scan that a paged export depends \
+         on. Name only the conditions the caller actually gave, the way \
+         `Runs::recent` and `Objects::list` build their SQL. The answer is \
+         right either way; that is what makes this invisible until the table \
+         is large.",
+        offenders.join("\n  ")
+    );
+}

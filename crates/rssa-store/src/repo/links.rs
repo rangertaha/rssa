@@ -182,11 +182,16 @@ impl Links<'_> {
         let mut res = self
             .store
             .db()
-            .query(
-                "SELECT * FROM link
-                 WHERE ($after = NONE OR id > type::record('link', $after))
-                 ORDER BY id LIMIT $limit",
-            )
+            // Conditional, not an `($p = NONE OR …)` guard — see
+            // `Runs::since` for what that costs.
+            .query(match after {
+                Some(_) => {
+                    "SELECT * FROM link
+                     WHERE id > type::record('link', $after)
+                     ORDER BY id LIMIT $limit"
+                }
+                None => "SELECT * FROM link ORDER BY id LIMIT $limit",
+            })
             .bind(("after", after.map(str::to_string)))
             .bind(("limit", limit.clamp(1, 1000) as i64))
             .await
