@@ -27,6 +27,7 @@ pub mod fields;
 pub mod fingerprint;
 pub mod language;
 pub mod normalize;
+pub mod validate;
 
 use rssa_core::plugin::StageFactory;
 use rssa_store::Store;
