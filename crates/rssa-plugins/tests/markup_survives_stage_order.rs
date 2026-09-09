@@ -23,6 +23,10 @@
 use rssa_core::model::Object;
 use rssa_core::plugin::Batch;
 
+fn catalog() -> rssa_core::entity::Catalog {
+    rssa_core::entity::default_catalog()
+}
+
 fn article(url: &str) -> Object {
     let mut object = Object::empty("article");
     object.set_text("url", url.to_string());
@@ -39,7 +43,7 @@ fn the_markup_key_does_not_depend_on_the_fingerprint() {
     );
 
     assert_eq!(
-        Batch::markup_key(&object),
+        Batch::markup_key(&object, &catalog()),
         "https://example.com/story",
         "the key must come from something present at every point in the \
          pipeline — an empty key silently discards the fetched page"
@@ -62,7 +66,7 @@ fn what_extract_writes_is_what_fields_reads() {
     };
 
     // What `extract` does with a page it fetched.
-    let written = Batch::markup_key(&batch.objects[0]).to_string();
+    let written = Batch::markup_key(&batch.objects[0], &catalog()).to_string();
     assert!(!written.is_empty(), "there is a key to write under");
     batch
         .markup
@@ -72,7 +76,7 @@ fn what_extract_writes_is_what_fields_reads() {
     assert!(
         batch
             .markup
-            .contains_key(Batch::markup_key(&batch.objects[0])),
+            .contains_key(Batch::markup_key(&batch.objects[0], &catalog())),
         "the fetched page must be findable by the stage that needs its tags"
     );
 }
@@ -82,7 +86,7 @@ fn a_fingerprinted_object_is_found_by_the_same_key() {
     // And the key must not change once `fingerprint` HAS run, or the channel
     // would break in the ordinary chain instead of the unusual one.
     let mut object = article("https://example.com/story");
-    let before = Batch::markup_key(&object).to_string();
+    let before = Batch::markup_key(&object, &catalog()).to_string();
     object.key = "a-computed-fingerprint".into();
-    assert_eq!(Batch::markup_key(&object), before);
+    assert_eq!(Batch::markup_key(&object, &catalog()), before);
 }

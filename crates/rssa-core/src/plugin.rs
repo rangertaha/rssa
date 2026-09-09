@@ -473,8 +473,18 @@ impl Batch {
     /// One function, used by the stage that writes and the stage that reads, so
     /// the two cannot disagree about what the key is — which is exactly how the
     /// side channel silently emptied itself before.
-    pub fn markup_key(object: &crate::model::Object) -> &str {
-        object.text("url").unwrap_or_default()
+    ///
+    /// The address comes from the type, like everywhere else: `url` on an
+    /// article, `homepage` on a person, whatever a runtime type binds to
+    /// [`crate::entity::Column::Url`].
+    pub fn markup_key<'a>(
+        object: &'a crate::model::Object,
+        catalog: &crate::entity::Catalog,
+    ) -> &'a str {
+        catalog
+            .role(&object.kind, crate::entity::Column::Url)
+            .and_then(|name| object.text(name))
+            .unwrap_or_default()
     }
 }
 

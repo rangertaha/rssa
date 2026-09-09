@@ -342,7 +342,7 @@ impl Stage for Extract {
                 // `object.key`, which only `fingerprint` writes — so with
                 // `extract` before it, every key was empty and this silently
                 // dropped the markup it had just paid a request for.
-                let key = Batch::markup_key(&batch.objects[index]).to_string();
+                let key = Batch::markup_key(&batch.objects[index], &catalog).to_string();
                 if !key.is_empty() {
                     batch.markup.insert(key, truncate(&markup, MARKUP_CHARS));
                 }
