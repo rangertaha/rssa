@@ -68,6 +68,32 @@ impl<'a> Runs<'a> {
         Ok(())
     }
 
+    /// Every run that started after `after`, oldest first.
+    ///
+    /// For the observation fold, which needs a window rather than a count. One
+    /// query for every URI at once: the alternative is a query per URI per
+    /// fold, which is eighteen thousand round trips to answer a question that
+    /// is one, and the fold then filters each run against that URI's own
+    /// watermark.
+    ///
+    /// Bounded by run retention, so this cannot grow without end — the sweep
+    /// that makes the fold necessary is also what caps it.
+    pub async fn since(&self, after: Option<chrono::DateTime<chrono::Utc>>) -> Result<Vec<Run>> {
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "SELECT * FROM run
+                 WHERE $after = NONE OR started_at > $after
+                 ORDER BY started_at, id",
+            )
+            .bind(("after", after.map(Datetime::from)))
+            .await
+            .map_err(|e| db_err("reading runs to fold", e))?;
+        let rows: Vec<RunRow> = res.take(0).map_err(|e| db_err("reading runs to fold", e))?;
+        Ok(rows.into_iter().map(Run::from).collect())
+    }
+
     /// Recent runs, newest first. Optionally for one URI.
     ///
     /// The `id` tiebreak makes the order total: several runs of one URI can

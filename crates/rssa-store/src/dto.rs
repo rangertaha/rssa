@@ -18,8 +18,10 @@ pub mod table {
     pub const RUN: &str = "run";
     pub const SUBSCRIPTION: &str = "subscription";
     pub const OBJECT: &str = "object";
+    pub const OBSERVATION: &str = "observation";
     pub const ENTITY_TYPE: &str = "entity_type";
     pub const RELATION_TYPE: &str = "relation_type";
+    pub const SHARED_PROPERTY: &str = "shared_property";
 }
 
 /// The bare key of a record id, as the model stores it.
@@ -86,6 +88,9 @@ pub struct UriRow {
     pub title: Option<String>,
     pub downloaders: Vec<String>,
     pub schedules: Vec<String>,
+    pub learned_schedule: Option<String>,
+    pub learned_at: Option<Datetime>,
+    pub learned_reason: Option<String>,
     pub config: Value,
     pub extract_rules: Value,
     pub enabled: bool,
@@ -118,6 +123,9 @@ impl TryFrom<UriRow> for Uri {
             title: r.title,
             downloaders: r.downloaders,
             schedules: r.schedules,
+            learned_schedule: r.learned_schedule,
+            learned_at: from_opt_dt(r.learned_at),
+            learned_reason: r.learned_reason,
             config: value_to_config_map(r.config),
             extract_rules: decode_array(r.extract_rules, "source.extract_rules"),
             enabled: r.enabled,
@@ -354,7 +362,7 @@ fn decimal_to_json(d: Decimal) -> serde_json::Value {
 /// the same forward-compatibility problem: degrade the one field, keep the
 /// rest. Element-wise decoding brings arrays in line, and says out loud what it
 /// dropped.
-fn decode_array<T: serde::de::DeserializeOwned>(v: Value, column: &str) -> Vec<T> {
+pub(crate) fn decode_array<T: serde::de::DeserializeOwned>(v: Value, column: &str) -> Vec<T> {
     let json = match value_to_json(v) {
         Some(serde_json::Value::Array(elems)) => elems,
         Some(serde_json::Value::Null) | None => return Vec::new(),

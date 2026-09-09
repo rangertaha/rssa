@@ -111,7 +111,7 @@ impl<'a> Uris<'a> {
             .await
             .map_err(|e| db_err("listing URIs", e))?;
         let rows: Vec<UriRow> = res.take(0).map_err(|e| db_err("listing URIs", e))?;
-        rows.into_iter().map(Uri::try_from).collect()
+        self.decode(rows).await
     }
 
     /// Direct children of a URI — one level of the `URI -> URI` chain.
@@ -127,7 +127,7 @@ impl<'a> Uris<'a> {
             .await
             .map_err(|e| db_err("listing child URIs", e))?;
         let rows: Vec<UriRow> = res.take(0).map_err(|e| db_err("listing child URIs", e))?;
-        rows.into_iter().map(Uri::try_from).collect()
+        self.decode(rows).await
     }
 
     pub async fn get(&self, id: &UriId) -> Result<Option<Uri>> {
@@ -140,7 +140,7 @@ impl<'a> Uris<'a> {
             .await
             .map_err(|e| db_err("fetching a URI", e))?;
         let row: Option<UriRow> = res.take(0).map_err(|e| db_err("fetching a URI", e))?;
-        row.map(Uri::try_from).transpose()
+        self.decode_one(row).await
     }
 
     /// Look a URI up by URL — how every `rssa feed` verb addresses one.
@@ -153,7 +153,7 @@ impl<'a> Uris<'a> {
             .await
             .map_err(|e| db_err("fetching a URI by url", e))?;
         let row: Option<UriRow> = res.take(0).map_err(|e| db_err("fetching a URI", e))?;
-        row.map(Uri::try_from).transpose()
+        self.decode_one(row).await
     }
 
     /// Create a URI under `domain`.
@@ -249,8 +249,9 @@ impl<'a> Uris<'a> {
         }
 
         let row: Option<UriRow> = q.take(0).map_err(|e| db_err("creating a URI", e))?;
-        row.ok_or_else(|| Error::store("creating a URI returned no record"))
-            .and_then(Uri::try_from)
+        self.decode_one(row)
+            .await?
+            .ok_or_else(|| Error::store("creating a URI returned no record"))
     }
 
     /// Apply a partial update. Absent fields are left as they are, and a field
@@ -322,8 +323,9 @@ impl<'a> Uris<'a> {
             .map_err(|e| db_err("updating a URI", e))?;
 
         let row: Option<UriRow> = res.take(0).map_err(|e| db_err("updating a URI", e))?;
-        row.ok_or_else(|| Error::NotFound(format!("uri {id}")))
-            .and_then(Uri::try_from)
+        self.decode_one(row)
+            .await?
+            .ok_or_else(|| Error::NotFound(format!("uri {id}")))
     }
 
     /// Store the HTTP validators from a fetch, so the next one can be
@@ -447,28 +449,75 @@ impl<'a> Uris<'a> {
         .await
     }
 
+    /// Record what a predictor worked out, or clear it.
+    ///
+    /// `None` clears — which is how prediction is turned off for one source:
+    /// the operator's `schedules` was never touched, so it simply takes effect
+    /// again. That is the whole reason these are separate fields.
+    ///
+    /// Retried on a lost race for the same reason `set_extract_rules` is: the
+    /// scheduler writes `next_run` on this row on every tick, and a job that
+    /// lands on the wrong millisecond is a correct request failing.
+    pub async fn set_learned_schedule(
+        &self,
+        id: &UriId,
+        schedule: Option<&str>,
+        reason: &str,
+    ) -> Result<()> {
+        crate::repo::retrying("recording a learned schedule", || async {
+            self.store
+                .db()
+                .query(
+                    "UPDATE type::record($tb, $id) SET
+                         learned_schedule = $schedule,
+                         learned_at = $now,
+                         learned_reason = $reason",
+                )
+                .bind(("tb", table::URI))
+                .bind(("id", id.0.clone()))
+                .bind(("schedule", schedule.map(str::to_string)))
+                .bind(("now", Datetime::from(chrono::Utc::now())))
+                .bind(("reason", reason.to_string()))
+                .await
+                .map_err(|e| db_err("recording a learned schedule", e))?
+                .check()
+                .map_err(|e| db_err("recording a learned schedule", e))?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Rules are rows now, so this writes rows and then reads the URI back.
+    ///
+    /// Two statements rather than one because they are two tables. The write is
+    /// atomic within itself — `Rules::set` deletes and recreates in one
+    /// transaction — and the read after it is the same read any caller would
+    /// do, so a concurrent edit shows up as the later value rather than as a
+    /// half-applied chain.
     async fn set_extract_rules_once(
         &self,
         id: &UriId,
         rules: &[rssa_core::model::ExtractRule],
     ) -> Result<Uri> {
-        let value = json_to_value(&serde_json::to_value(rules).unwrap_or_default());
+        self.store.rules().set(id, rules).await?;
+
+        // `updated_at` is still the URI's, because a rule change IS a change to
+        // the source as far as anybody reading the list is concerned.
         let mut res = self
             .store
             .db()
             .query(format!(
-                "UPDATE type::record($tb, $id) MERGE {{ extract_rules: $rules }} {RETURN_URI}"
+                "UPDATE type::record($tb, $id) SET updated_at = time::now() {RETURN_URI}"
             ))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
-            .bind(("rules", value))
             .await
             .map_err(|e| db_err("setting extraction rules", e))?;
         let row: Option<UriRow> = res
             .take(0)
             .map_err(|e| db_err("setting extraction rules", e))?;
-        row.map(Uri::try_from)
-            .transpose()?
+        self.decode_one(row)
+            .await?
             .ok_or_else(|| Error::NotFound(format!("uri {id}")))
     }
 
@@ -562,13 +611,40 @@ impl<'a> Uris<'a> {
         Ok(())
     }
 
-    /// Delete a URI and every item it produced.
+    /// Delete a URI and everything that hangs off it.
+    ///
+    /// # Four tables, and three of them were wrong
+    ///
+    /// This said `DELETE item`, and migration 10 removed the `item` table. A
+    /// missing table aborts the transaction, so the whole cascade failed and
+    /// **deleting a feed did nothing at all** — `DELETE /api/v1/feeds/{id}`
+    /// returned an error about a table nobody had heard of. Nothing caught it
+    /// because no test deleted a URI; this one now does.
+    ///
+    /// `link` is here because a `RELATION` table is not cascaded either, and
+    /// promotion means an article has edges as a matter of course now. An edge
+    /// left behind points at a record that no longer exists, which the graph
+    /// says cannot happen.
+    ///
+    /// Promoted objects — the `person` an author became — are deliberately NOT
+    /// deleted. A person is reached from articles on other sources too, and
+    /// deleting them with one feed would take somebody else's byline with it.
+    /// They become unreferenced, which is a sweep's job and not a delete's.
     pub async fn delete(&self, id: &UriId) -> Result<()> {
         self.store
             .db()
             .query(atomic(
-                "DELETE item WHERE uri = type::record($tb, $id);
+                "LET $doomed = (SELECT VALUE id FROM object
+                                WHERE uri = type::record($tb, $id));
+                 DELETE link WHERE in IN $doomed OR out IN $doomed;
+                 DELETE object WHERE uri = type::record($tb, $id);
                  DELETE run  WHERE uri = type::record($tb, $id);
+                 -- Rules are rows now, and `rule.uri` is a record link that
+                 -- SurrealDB does not cascade. Without this a deleted source
+                 -- leaves its rules behind: rows pointing at a record that no
+                 -- longer exists, invisible to every query that starts from a
+                 -- URI and removable by nothing.
+                 DELETE rule WHERE uri = type::record($tb, $id);
                  UPDATE uri SET parent = NONE WHERE parent = type::record($tb, $id);
                  DELETE type::record($tb, $id);",
             ))
@@ -600,6 +676,41 @@ impl<'a> Uris<'a> {
             .await
             .map_err(|e| db_err("listing URIs", e))?;
         let rows: Vec<UriRow> = res.take(0).map_err(|e| db_err("listing URIs", e))?;
-        rows.into_iter().map(Uri::try_from).collect()
+        self.decode(rows).await
+    }
+
+    /// Rows become URIs, with their rules attached. **The only door.**
+    ///
+    /// Rules moved out of `uri.extract_rules` and into the `rule` table, so a
+    /// decoded row no longer carries them — and a read that forgets to attach
+    /// them does not fail. It returns a source with NO rules, which is
+    /// indistinguishable from a source nobody has written rules for, on a path
+    /// that then extracts with the defaults and stores the result. There were
+    /// ten places decoding a `UriRow` when the move happened, and this is the
+    /// one; `rules_are_read_through_one_door.rs` keeps it that way.
+    ///
+    /// One query for the whole batch, not one per row: `list()` is how the
+    /// scheduler loads every source at startup, and a per-row lookup there is
+    /// eighteen thousand queries to answer a question that is one.
+    async fn decode(&self, rows: Vec<UriRow>) -> Result<Vec<Uri>> {
+        let mut uris: Vec<Uri> = rows
+            .into_iter()
+            .map(Uri::try_from)
+            .collect::<Result<Vec<_>>>()?;
+
+        let ids: Vec<UriId> = uris.iter().map(|u| u.id.clone()).collect();
+        let mut by_uri = self.store.rules().for_uris(&ids).await?;
+        for uri in &mut uris {
+            uri.extract_rules = by_uri.remove(&uri.id).unwrap_or_default();
+        }
+        Ok(uris)
+    }
+
+    /// [`Self::decode`] for the reads that return at most one.
+    async fn decode_one(&self, row: Option<UriRow>) -> Result<Option<Uri>> {
+        match row {
+            Some(row) => Ok(self.decode(vec![row]).await?.into_iter().next()),
+            None => Ok(None),
+        }
     }
 }

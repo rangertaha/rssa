@@ -122,6 +122,16 @@ struct Spine {
     categories: Vec<String>,
 }
 
+/// The `published_at` column is a `datetime`; the property is a string.
+///
+/// In one place, because it was in two the moment `upsert` existed and the
+/// second one bound the string raw — which the database refuses with
+/// "Expected `none | datetime`", loudly, but only on the path that merges.
+fn as_datetime(text: Option<String>) -> Option<Datetime> {
+    text.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
+        .map(|d| Datetime::from(d.with_timezone(&chrono::Utc)))
+}
+
 /// Split declared properties into the indexed spine and the flexible bag.
 fn split(
     catalog: &Catalog,
@@ -261,6 +271,24 @@ pub struct Stored<'a> {
     pub extra: &'a BTreeMap<String, serde_json::Value>,
 }
 
+/// What [`Objects::upsert`] did.
+///
+/// Three outcomes and not two, because the caller has a different job for each:
+/// a merge that adds an `author` the feed never had must be promoted into a
+/// `person`, and a merge that changed nothing must not be — promoting it again
+/// is two lookups and two no-op relates per contribution, on the crawl's
+/// budget, to reach the state it is already in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Upserted {
+    /// A new object.
+    Created,
+    /// Folded into one that was already there, and it changed.
+    Merged,
+    /// Already there and already said everything this contribution says. The
+    /// common case on a re-poll.
+    Unchanged,
+}
+
 pub struct Objects<'a> {
     pub(crate) store: &'a Store,
 }
@@ -343,13 +371,7 @@ impl Objects<'_> {
             .bind(("author", spine.author))
             .bind(("url", spine.url))
             .bind(("lang", spine.lang))
-            .bind((
-                "published",
-                spine
-                    .published_at
-                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-                    .map(|d| Datetime::from(d.with_timezone(&chrono::Utc))),
-            ))
+            .bind(("published", as_datetime(spine.published_at)))
             .bind(("categories", spine.categories))
             .bind((
                 "properties",
@@ -533,6 +555,48 @@ impl Objects<'_> {
             .map_err(|e| db_err("checking for existing objects", e))?;
         res.take(0)
             .map_err(|e| db_err("checking for existing objects", e))
+    }
+
+    /// Which of these keys are stored, and which URI stored each.
+    ///
+    /// The URI is what separates two cases that look identical from a key
+    /// alone:
+    ///
+    /// - **The same source saying the same thing again.** A feed polled hourly
+    ///   lists the same twenty stories; those are duplicates and dropping them
+    ///   is what keeps the steady state cheap.
+    /// - **A second source contributing.** An article page fetched because a
+    ///   feed linked to it fingerprints to the same key — and it is not a
+    ///   duplicate, it is the other half of the object. Dropping it means the
+    ///   page is fetched, parsed and discarded on every run, silently, and the
+    ///   merge never happens.
+    ///
+    /// `dedupe` needs both answers, and one query gives them.
+    pub async fn stored_by(&self, keys: &[String]) -> Result<Vec<(String, UriId)>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        #[derive(SurrealValue)]
+        struct Row {
+            key: String,
+            uri: RecordId,
+        }
+
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT key, uri FROM object WHERE key IN $keys")
+            .bind(("keys", keys.to_vec()))
+            .await
+            .map_err(|e| db_err("checking for existing objects", e))?;
+        let rows: Vec<Row> = res
+            .take(0)
+            .map_err(|e| db_err("checking for existing objects", e))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| (r.key, UriId::new(key_of(&r.uri))))
+            .collect())
     }
 
     /// Full-text search over the indexed spine, backing `rssa search`.
@@ -785,6 +849,124 @@ impl Objects<'_> {
     /// are not enforced against a vanished record — so a prune that only deleted
     /// objects would leave edges that traverse to nothing, for ever, with
     /// nothing to find them by. They are deleted in the same transaction.
+    /// Store an object, folding it into whatever is already under that key.
+    ///
+    /// # Why this is not `insert`
+    ///
+    /// `insert` treats a key collision as a duplicate and returns `Ok(None)` —
+    /// right for a re-polled feed listing the same twenty stories, and wrong
+    /// for the case this exists to serve: an article page fetched *because* a
+    /// feed linked to it. Both fingerprint to the same key, and the page's
+    /// contribution is not a duplicate of the feed's, it is the other half of
+    /// it.
+    ///
+    /// A feed knows the publication date, the guid and the categories; the page
+    /// knows the full body, the image and the canonical URL. Skipping the
+    /// second means keeping whichever arrived first, which on most sites is the
+    /// feed's teaser.
+    ///
+    /// # Nothing is ever lost
+    ///
+    /// The fold is [`rssa_core::merge::merge_properties`] — the same policy the
+    /// merge lane applies within a batch, so two contributions combine the same
+    /// way whether they meet in one run or a week apart. It can add a property
+    /// or improve one; it cannot remove or empty one.
+    ///
+    /// Returns the id and what actually happened — see [`Upserted`], and note
+    /// that the caller needs all three: a merge that ADDS an author has to be
+    /// promoted, and one that changed nothing must not be.
+    pub async fn upsert(
+        &self,
+        typed: &TypedObject,
+        about: &Stored<'_>,
+    ) -> Result<(ObjectId, Upserted)> {
+        if let Some(id) = self.insert(typed, about).await? {
+            return Ok((id, Upserted::Created));
+        }
+
+        // Lost the race, or genuinely a second contribution. Either way the row
+        // is there and the question is what it should now contain.
+        let existing = self
+            .id_by_key(about.key)
+            .await?
+            .ok_or_else(|| {
+                Error::store(format!(
+                    "`{}` collided on insert and then could not be found, which                      means something deleted it in between",
+                    about.key
+                ))
+            })?;
+        let current = self.get(&existing).await?.ok_or_else(|| {
+            Error::store(format!("`{}` vanished between lookup and read", about.key))
+        })?;
+
+        let mut properties = current.properties.clone();
+        rssa_core::merge::merge_properties(&mut properties, typed.properties().clone());
+        if properties == current.properties {
+            // Nothing new. The common case on a re-poll, and worth not writing:
+            // an UPDATE here would touch every row of every feed on every hour.
+            return Ok((existing, Upserted::Unchanged));
+        }
+
+        let catalog = self.store.types();
+        let merged = catalog
+            .object(typed.kind(), properties)
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        let (spine, bag) = split(&catalog, merged.kind(), merged.properties());
+
+        self.store
+            .db()
+            .query(
+                "UPDATE type::record($tb, $id) SET
+                     title = $title, summary = $summary, content = $content,
+                     author = $author, url = $url, lang = $lang,
+                     published_at = $published, categories = $categories,
+                     properties = $properties",
+            )
+            .bind(("tb", table::OBJECT))
+            .bind(("id", existing.0.clone()))
+            .bind(("title", spine.title))
+            .bind(("summary", spine.summary))
+            .bind(("content", spine.content))
+            .bind(("author", spine.author))
+            .bind(("url", spine.url))
+            .bind(("lang", spine.lang))
+            .bind(("published", as_datetime(spine.published_at)))
+            .bind(("categories", spine.categories))
+            .bind((
+                "properties",
+                crate::dto::json_to_value(&serde_json::Value::Object(bag)),
+            ))
+            .await
+            .map_err(|e| db_err("merging into an object", e))?
+            .check()
+            .map_err(|e| db_err("merging into an object", e))?;
+
+        Ok((existing, Upserted::Merged))
+    }
+
+    /// Delete one object and every edge touching it.
+    ///
+    ///
+    /// Both directions. `link` is a `RELATION` table and SurrealDB does not
+    /// cascade, so an edge left behind points at a record that no longer
+    /// exists — which the graph says cannot happen.
+    pub async fn delete(&self, id: &ObjectId) -> Result<()> {
+        self.store
+            .db()
+            .query(crate::repo::atomic(
+                "DELETE link WHERE in = type::record($tb, $id)
+                              OR out = type::record($tb, $id);
+                 DELETE type::record($tb, $id);",
+            ))
+            .bind(("tb", table::OBJECT))
+            .bind(("id", id.0.clone()))
+            .await
+            .map_err(|e| db_err("deleting an object", e))?
+            .check()
+            .map_err(|e| db_err("deleting an object", e))?;
+        Ok(())
+    }
+
     pub async fn prune_before(&self, cutoff: chrono::DateTime<chrono::Utc>) -> Result<u64> {
         /// Rows per statement. Large enough that a routine sweep is one round
         /// trip, small enough that a huge backlog is many cheap ones.

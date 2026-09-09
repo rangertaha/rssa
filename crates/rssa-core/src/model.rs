@@ -123,6 +123,24 @@ pub struct Uri {
     pub downloaders: Vec<String>,
     /// Cron expressions or `@` macros. Repeatable `-s` on the CLI lands here.
     pub schedules: Vec<String>,
+    /// What the `optimise-schedule` job worked out from this URI's history.
+    ///
+    /// Separate from `schedules`, which is what the OPERATOR asked for. The
+    /// planner prefers this when set, so the two never both fire — a URI polled
+    /// on a cron AND a learned interval would be polled twice.
+    ///
+    /// Writing the learned value into `schedules` would destroy the operator's
+    /// expression, and turning prediction off would then mean restoring config
+    /// from memory rather than clearing a field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_schedule: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_at: Option<DateTime<Utc>>,
+    /// Why the job chose it, for whoever asks why a feed is polled every four
+    /// hours. A learned schedule with no stated reason is a number nobody can
+    /// argue with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learned_reason: Option<String>,
     /// Per-URI plugin options, keyed by plugin name.
     #[serde(default)]
     pub config: BTreeMap<String, toml::Value>,
@@ -391,6 +409,23 @@ impl RuleKind {
             RuleKind::Attr => "attr",
             RuleKind::JsonLd => "jsonld",
         }
+    }
+
+    /// The inverse of [`RuleKind::as_str`].
+    ///
+    /// Exists because a rule is a ROW now, and a row's `kind` comes back as a
+    /// string. `None` rather than a default, so a hand-edited row naming
+    /// nothing is refused by whoever asked rather than quietly becoming a `css`
+    /// selector for a regex somebody wrote.
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "css" => RuleKind::Css,
+            "xpath" => RuleKind::XPath,
+            "regex" => RuleKind::Regex,
+            "attr" => RuleKind::Attr,
+            "jsonld" => RuleKind::JsonLd,
+            _ => return None,
+        })
     }
 
     /// Whether a match keeps its markup, and can therefore have child rules

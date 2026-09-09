@@ -318,6 +318,21 @@ pub struct HttpConfig {
     /// being a downloader.
     pub per_host_requests: usize,
     pub user_agent: String,
+    /// Browsers to present as instead, one per host.
+    ///
+    /// Empty — the default — means rssa always sends `user_agent`, which is the
+    /// honest behaviour. Set it because a great many publishers reject an
+    /// unrecognised `User-Agent` outright, before robots.txt is consulted, and
+    /// no amount of politeness elsewhere fixes a 403.
+    ///
+    /// **robots.txt still matches on `user_agent`.** Only the header rotates,
+    /// so a publisher writing a `User-agent: rssa` group still gets it obeyed.
+    /// Rotation changes what a server is told, never which rules are followed.
+    ///
+    /// `["default"]` uses the shipped list — see `rssa_plugins::agents`, and
+    /// note that a fixed list ages into a fingerprint of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub user_agents: Vec<String>,
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
     #[serde(with = "humantime_serde")]
@@ -363,6 +378,26 @@ pub struct HttpCacheConfig {
     /// Bodies larger than this are revalidated but never stored, so one huge
     /// page cannot evict everything else.
     pub max_body_bytes: usize,
+    /// A directory for the second, durable tier. Absent means memory only.
+    ///
+    /// Off by default because it writes every fetched page to somebody's disk,
+    /// and a daemon polling twenty feeds gains nothing from it — the validators
+    /// live on the URI row and the next poll is conditional anyway.
+    ///
+    /// A crawler is the opposite case. A deep walk is thousands of pages over
+    /// hours, and a restart in the middle re-fetches every one of them from a
+    /// publisher who did not ask to be crawled twice; the memory tier evicts
+    /// its own beginning while the crawl is still running; and writing rules
+    /// against a corpus means reading the same pages days apart, which is
+    /// exactly what a bounded in-memory cache cannot do.
+    ///
+    /// Unbounded on purpose. The memory tier has limits because it competes
+    /// with the process for RAM; a disk tier competes with nothing, and a cap
+    /// that silently discarded the middle of a crawl would be worse than the
+    /// space. Point it at a filesystem you can afford, and delete the directory
+    /// to clear it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dir: Option<std::path::PathBuf>,
 }
 
 impl Default for HttpCacheConfig {
@@ -373,6 +408,7 @@ impl Default for HttpCacheConfig {
             max_entries: 20_000,
             max_bytes: 256 * 1024 * 1024,
             max_body_bytes: 1024 * 1024,
+            dir: None,
         }
     }
 }
@@ -381,6 +417,7 @@ impl Default for HttpConfig {
     fn default() -> Self {
         Self {
             user_agent: concat!("rssa/", env!("CARGO_PKG_VERSION")).into(),
+            user_agents: Vec::new(),
             timeout: Duration::from_secs(20),
             connect_timeout: Duration::from_secs(10),
             max_redirects: 5,

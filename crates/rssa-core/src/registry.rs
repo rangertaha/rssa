@@ -17,8 +17,8 @@
 
 use crate::error::{Error, Result};
 use crate::plugin::{
-    Downloader, DownloaderFactory, Exporter, ExporterFactory, PluginConfig, PluginKind, PluginMeta,
-    Stage, StageFactory,
+    Downloader, DownloaderFactory, Exporter, ExporterFactory, Job, JobFactory, JobParam,
+    PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
 };
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -29,6 +29,7 @@ pub struct Registry {
     downloaders: BTreeMap<&'static str, Arc<dyn DownloaderFactory>>,
     stages: BTreeMap<&'static str, Arc<dyn StageFactory>>,
     exporters: BTreeMap<&'static str, Arc<dyn ExporterFactory>>,
+    jobs: BTreeMap<&'static str, Arc<dyn JobFactory>>,
 }
 
 impl Registry {
@@ -69,6 +70,27 @@ impl Registry {
             .build(cfg)
     }
 
+    /// Build a job instance.
+    pub fn job(&self, name: &str, cfg: &PluginConfig) -> Result<Arc<dyn Job>> {
+        self.jobs
+            .get(name)
+            .ok_or_else(|| Error::UnknownPlugin {
+                kind: "job",
+                name: name.to_string(),
+            })?
+            .build(cfg)
+    }
+
+    /// What a job accepts, so a caller's arguments can be checked before the
+    /// job starts rather than inside it.
+    pub fn job_params(&self, name: &str) -> Option<&'static [JobParam]> {
+        self.jobs.get(name).map(|f| f.params())
+    }
+
+    pub fn has_job(&self, name: &str) -> bool {
+        self.jobs.contains_key(name)
+    }
+
     pub fn has_downloader(&self, name: &str) -> bool {
         self.downloaders.contains_key(name)
     }
@@ -87,6 +109,7 @@ impl Registry {
         out.extend(self.downloaders.values().map(|f| f.meta().clone()));
         out.extend(self.stages.values().map(|f| f.meta().clone()));
         out.extend(self.exporters.values().map(|f| f.meta().clone()));
+        out.extend(self.jobs.values().map(|f| f.meta().clone()));
         out
     }
 
@@ -95,6 +118,7 @@ impl Registry {
             PluginKind::Downloader => self.downloaders.keys().copied().collect(),
             PluginKind::Stage => self.stages.keys().copied().collect(),
             PluginKind::Exporter => self.exporters.keys().copied().collect(),
+            PluginKind::Job => self.jobs.keys().copied().collect(),
         }
     }
 }
@@ -105,6 +129,7 @@ impl std::fmt::Debug for Registry {
             .field("downloaders", &self.downloaders.keys())
             .field("stages", &self.stages.keys())
             .field("exporters", &self.exporters.keys())
+            .field("jobs", &self.jobs.keys())
             .finish()
     }
 }
@@ -129,6 +154,18 @@ impl RegistryBuilder {
 
     pub fn exporter<F: ExporterFactory>(mut self, factory: F) -> Self {
         self.add_exporter(Arc::new(factory));
+        self
+    }
+
+    pub fn job<F: JobFactory>(mut self, factory: F) -> Self {
+        self.add_job(Arc::new(factory));
+        self
+    }
+
+    pub fn jobs(mut self, factories: Vec<Arc<dyn JobFactory>>) -> Self {
+        for f in factories {
+            self.add_job(f);
+        }
         self
     }
 
@@ -183,6 +220,13 @@ impl RegistryBuilder {
         let name = f.meta().name;
         if self.registry.exporters.insert(name, f).is_some() {
             self.conflicts.push(format!("exporter `{name}`"));
+        }
+    }
+
+    fn add_job(&mut self, f: Arc<dyn JobFactory>) {
+        let name = f.meta().name;
+        if self.registry.jobs.insert(name, f).is_some() {
+            self.conflicts.push(format!("job `{name}`"));
         }
     }
 }

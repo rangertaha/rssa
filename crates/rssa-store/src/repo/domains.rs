@@ -391,10 +391,18 @@ impl<'a> Domains<'a> {
             .store
             .db()
             .query(atomic(
+                // `DELETE item` here for as long as the `item` table has not
+                // existed — migration 10 removed it, a missing table aborts the
+                // transaction, and so deleting a domain did nothing whatsoever.
+                // See `Uris::delete`, which had the same line and the same
+                // silence around it.
                 "LET $doomed = (SELECT VALUE id FROM uri
                                 WHERE domain = type::record($tb, $id));
-                 DELETE item WHERE uri IN $doomed;
-                 DELETE run  WHERE uri IN $doomed;
+                 LET $objects = (SELECT VALUE id FROM object WHERE uri IN $doomed);
+                 DELETE link WHERE in IN $objects OR out IN $objects;
+                 DELETE object WHERE uri IN $doomed;
+                 DELETE run   WHERE uri IN $doomed;
+                 DELETE rule  WHERE uri IN $doomed;
                  UPDATE uri SET parent = NONE WHERE parent IN $doomed;
                  DELETE uri WHERE domain = type::record($tb, $id);
                  DELETE type::record($tb, $id);

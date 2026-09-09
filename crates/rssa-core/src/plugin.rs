@@ -67,6 +67,7 @@ pub enum PluginKind {
     Downloader,
     Stage,
     Exporter,
+    Job,
 }
 
 impl PluginKind {
@@ -75,6 +76,7 @@ impl PluginKind {
             PluginKind::Downloader => "downloader",
             PluginKind::Stage => "stage",
             PluginKind::Exporter => "exporter",
+            PluginKind::Job => "job",
         }
     }
 }
@@ -606,4 +608,139 @@ pub trait Exporter: Send + Sync {
 pub trait ExporterFactory: Send + Sync + 'static {
     fn meta(&self) -> &'static PluginMeta;
     fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Exporter>>;
+}
+
+// ─────────────────────────────────────────────────────────────────────── jobs
+
+/// Work that runs OUTSIDE the crawl, on its own budget.
+///
+/// # Why this is a separate kind and not a lane
+///
+/// The engine is built for time-to-first-item: a 30 second job timeout,
+/// bounded channels, per-host politeness, and a rule that a pipeline stage may
+/// only do work whose worst-case latency can be stated. A job is the opposite
+/// of that in every respect — it may take an hour, it may call a model, it may
+/// sweep the whole graph — and the boundary that makes both safe is that **the
+/// engine never waits on a job**. A lane would share the crawl's lifecycle;
+/// this does not.
+///
+/// So the deferred half of the entity work lives here: named-entity extraction
+/// over article text, embedding and `same_as` resolution, folding runs into
+/// observations, recomputing incomplete-object counts.
+///
+/// # Invoked by name, never by command line
+///
+/// A client asks for a job by NAME. The set of runnable things is the set of
+/// registered implementations, fixed at build time — an API that took a command
+/// line would be remote code execution with extra steps, however well
+/// authenticated. Arguments are a validated map, not a shell string, and a job
+/// that needs none should accept none.
+#[async_trait]
+pub trait Job: Send + Sync {
+    /// Do the work.
+    ///
+    /// `ctx` carries cancellation and the progress channel. A job that runs
+    /// longer than a few seconds should report progress and check `cancel`,
+    /// because the only other way to stop it is to end the process.
+    async fn run(&self, ctx: &JobCtx) -> Result<JobOutcome>;
+}
+
+/// What a job is given.
+pub struct JobCtx {
+    /// Arguments the caller supplied, already validated against the job's
+    /// declared parameters. Never interpolated into anything executable.
+    pub args: std::collections::BTreeMap<String, String>,
+    /// Fires when the daemon is shutting down or a client cancelled the job.
+    ///
+    /// Unlike a stage's, this is not a drain budget with seconds left on it —
+    /// a job may take an hour, so this is the only thing that stops one.
+    pub cancel: tokio_util::sync::CancellationToken,
+    /// Where to report progress. See [`JobCtx::progress`].
+    pub reporter: ProgressSink,
+}
+
+impl JobCtx {
+    /// Report how far along the job is.
+    ///
+    /// `done` of `total`, plus a line saying what it is doing. Cheap and
+    /// fire-and-forget: a job that reports every item must not be slowed by a
+    /// client that has stopped listening, so a full channel drops the update
+    /// rather than blocking. The final outcome is recorded regardless.
+    pub fn progress(&self, done: u64, total: u64, note: impl Into<String>) {
+        self.reporter.send(Progress {
+            done,
+            total,
+            note: note.into(),
+            at: chrono::Utc::now(),
+        });
+    }
+}
+
+/// How far a job has got.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Progress {
+    pub done: u64,
+    /// Zero when the job cannot say how much there is — which is honest, and
+    /// better than a percentage invented from nothing.
+    pub total: u64,
+    pub note: String,
+    pub at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Where progress goes. Dropping updates is deliberate — see
+/// [`JobCtx::progress`].
+#[derive(Clone)]
+pub struct ProgressSink(Option<tokio::sync::mpsc::Sender<Progress>>);
+
+impl ProgressSink {
+    pub fn new(tx: tokio::sync::mpsc::Sender<Progress>) -> Self {
+        Self(Some(tx))
+    }
+
+    /// A sink that discards everything, for a job run with nobody watching.
+    pub fn none() -> Self {
+        Self(None)
+    }
+
+    pub fn send(&self, progress: Progress) {
+        if let Some(tx) = &self.0 {
+            let _ = tx.try_send(progress);
+        }
+    }
+}
+
+/// What a job produced.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct JobOutcome {
+    /// One line for a person reading `rssa job runs`.
+    pub summary: String,
+    /// Whatever the job wants to report, for a client that understands it.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub detail: std::collections::BTreeMap<String, serde_json::Value>,
+}
+
+/// One argument a job accepts.
+///
+/// Declared rather than free-form, so an argument that does not match is
+/// refused before the job starts rather than reaching it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobParam {
+    pub name: &'static str,
+    pub description: &'static str,
+    pub required: bool,
+    /// A regex the value must match in full. `None` accepts any string, which
+    /// should be rare — a job taking an unconstrained string is a job whose
+    /// author has not decided what it takes.
+    pub pattern: Option<&'static str>,
+}
+
+pub trait JobFactory: Send + Sync + 'static {
+    fn meta(&self) -> &'static PluginMeta;
+
+    /// What this job accepts. Empty is the common and preferred case.
+    fn params(&self) -> &'static [JobParam] {
+        &[]
+    }
+
+    fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Job>>;
 }

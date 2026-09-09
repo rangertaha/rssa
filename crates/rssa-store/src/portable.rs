@@ -61,6 +61,18 @@ impl Store {
 
         if selection.catalog {
             let catalog = self.catalog().load().await?;
+            // Before the types: a type's property may say it uses one, and the
+            // importer resolves that as it reads.
+            for shared in catalog.shared() {
+                emit(Record::SharedProperty(
+                    rssa_core::portable::SharedPropertyRecord {
+                        name: shared.name.clone(),
+                        kind: shared.kind,
+                        column: shared.column.map(|c| c.as_str().to_string()),
+                        description: shared.description.clone(),
+                    },
+                ))?;
+            }
             for t in catalog.types() {
                 emit(Record::Type(TypeRecord {
                     name: t.name.clone(),
@@ -77,6 +89,7 @@ impl Store {
                     from_types: r.from_types.clone(),
                     to_types: r.to_types.clone(),
                     from_property: r.from_property.clone(),
+                    cardinality: Some(r.cardinality.as_str().to_string()),
                     properties: r.properties.iter().map(property_record).collect(),
                 }))?;
             }
@@ -318,6 +331,31 @@ impl Store {
                     }
                 }
 
+                Record::SharedProperty(sp) => {
+                    let def = rssa_core::entity::SharedPropertyDef {
+                        name: sp.name.clone(),
+                        kind: sp.kind,
+                        column: sp
+                            .column
+                            .as_deref()
+                            .and_then(rssa_core::entity::Column::parse),
+                        description: sp.description.clone(),
+                    };
+                    let mut shared: Vec<_> = catalog
+                        .shared()
+                        .iter()
+                        .filter(|x| x.name != def.name)
+                        .cloned()
+                        .collect();
+                    shared.push(def);
+                    catalog = rssa_core::entity::Catalog::with_shared(
+                        catalog.types().to_vec(),
+                        catalog.relations().to_vec(),
+                        shared,
+                    );
+                    catalog_changed = true;
+                }
+
                 Record::Type(t) => {
                     let existed = catalog.get_type(&t.name).is_some();
                     match type_def(&t) {
@@ -329,9 +367,15 @@ impl Store {
                                 .cloned()
                                 .collect();
                             types.push(def);
-                            catalog = rssa_core::entity::Catalog::new(
+                            // `with_shared`, not `new`: rebuilding without the
+                            // shared declarations drops them, and a later type
+                            // that uses one then fails to validate — which is
+                            // how a stream that exported correctly refused to
+                            // import itself.
+                            catalog = rssa_core::entity::Catalog::with_shared(
                                 types,
                                 catalog.relations().to_vec(),
+                                catalog.shared().to_vec(),
                             );
                             catalog_changed = true;
                             if existed {
@@ -355,6 +399,11 @@ impl Store {
                         from_types: r.from_types.clone(),
                         to_types: r.to_types.clone(),
                         from_property: r.from_property.clone(),
+                        cardinality: r
+                            .cardinality
+                            .as_deref()
+                            .and_then(rssa_core::entity::Cardinality::parse)
+                            .unwrap_or_default(),
                         properties: r
                             .properties
                             .iter()
@@ -368,7 +417,11 @@ impl Store {
                         .cloned()
                         .collect();
                     relations.push(def);
-                    catalog = rssa_core::entity::Catalog::new(catalog.types().to_vec(), relations);
+                    catalog = rssa_core::entity::Catalog::with_shared(
+                        catalog.types().to_vec(),
+                        relations,
+                        catalog.shared().to_vec(),
+                    );
                     catalog_changed = true;
                     if existed {
                         report.relations_updated += 1;
@@ -831,11 +884,13 @@ fn property_record(p: &rssa_core::entity::PropertyDef) -> PropertyRecord {
         required: p.required,
         many: p.many,
         column: p.column.map(|c| c.as_str().to_string()),
+        shared: p.shared,
     }
 }
 
 fn property_def(p: &PropertyRecord) -> std::result::Result<rssa_core::entity::PropertyDef, String> {
     Ok(rssa_core::entity::PropertyDef {
+        shared: p.shared,
         name: p.name.clone(),
         kind: p.kind,
         required: p.required,

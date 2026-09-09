@@ -12,8 +12,22 @@ distinction in the whole model:
 
 | Half | Tables | What it is |
 |---|---|---|
-| **Infrastructure** | `domain`, `uri`, `run`, `topic` | What rssa crawls, and how it went |
+| **Infrastructure** | `domain`, `uri`, `rule`, `run`, `topic` | What rssa crawls, how to read it, and how it went |
 | **The graph** | `entity_type`, `property`, `relation_type`, `object`, `link`, `tagged`, `located_in` | What it found |
+
+The first half is the crawl surface, and it reads as a chain:
+
+```text
+DOMAIN            URI                    RULES
+example.com  ──>  /feed.xml         ──>  <rule>…
+             ──>  /sports/
+             ──>  /politics/        ──>  <rule>… <rule>…
+```
+
+A domain has many URIs — feeds and pages alike, differing only in the downloader
+that reads them — and a URI has many rules. All three are tables, so all three
+are queryable; the rules were a JSON array on the URI until the third node was
+made real.
 
 Only the second half is typed by the catalog, and it is the only half that
 holds what a crawl found. There is no `item` table: an article is an `object` of
@@ -58,10 +72,27 @@ became a feed that failed on every run for ever. The interesting fields:
 - `etag` / `last_modified` — HTTP validators, so the next fetch is conditional.
 - `status`, `failure_count`, `backoff_until` — the health machinery the
   [scheduler](scheduler.md) reads.
-- `extract_rules[]` — where this URI's fields really are, when the feed puts
-  them inside HTML. Each rule is a field, a type (`css`, `xpath`, `regex`) and a
-  value, with nested `rules[]` asked of what the parent matched. Applied by the
-  [`fields` stage](pipeline.md); edited with `rssa feed rules`.
+**`rule`** — where a URI's fields really are, when the feed puts them inside
+HTML. A field, a kind (`css`, `xpath`, `regex`, `attr`, `jsonld`), a value and a
+priority. `parent` flattens the tree: a rule with children narrows the document
+and its children run against what it matched. `position` orders siblings, and it
+is load-bearing rather than cosmetic — equal priorities are tried in declaration
+order, which is what makes "a rule set that sets no priorities behaves as a
+plain ordered list" still true after a round trip. Applied by the
+[`fields` stage](pipeline.md); edited with `rssa feed rules`.
+
+> These were a JSON array on the URI (`extract_rules`, an `array<object>
+> FLEXIBLE`). That worked, and it hid the third node of the model. A rule had no
+> identity, so "change this rule's priority" was read-modify-write of the whole
+> array — two agents doing it at once lost one edit with no conflict and no
+> error. `array<object> FLEXIBLE` is unvalidated by construction, so a rule with
+> a misspelled field name stored fine and did nothing. And "which sources target
+> `author`?" was a full scan and a JSON walk rather than an index.
+>
+> `Uri.extract_rules` is still the assembled tree in Rust, so every reader is
+> unchanged; only where it comes from moved. One query attaches rules for a
+> whole result set, because `list()` is how the scheduler loads every source at
+> startup.
 
 **`topic`** — a tag: a name, a slug and a description. Nothing derives one;
 objects carry topics because someone put them there. The count of objects

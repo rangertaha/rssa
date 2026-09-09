@@ -79,6 +79,26 @@ pub static MIGRATIONS: &[Migration] = &[
         name: "promotion",
         sql: include_str!("../../../migrations/0012_promotion.surql"),
     },
+    Migration {
+        version: 13,
+        name: "rules_are_records",
+        sql: include_str!("../../../migrations/0013_rules_are_records.surql"),
+    },
+    Migration {
+        version: 14,
+        name: "observations",
+        sql: include_str!("../../../migrations/0014_observations.surql"),
+    },
+    Migration {
+        version: 15,
+        name: "learned_schedule",
+        sql: include_str!("../../../migrations/0015_learned_schedule.surql"),
+    },
+    Migration {
+        version: 16,
+        name: "shared_properties_and_cardinality",
+        sql: include_str!("../../../migrations/0016_shared_properties_and_cardinality.surql"),
+    },
 ];
 
 #[derive(Debug, SurrealValue)]

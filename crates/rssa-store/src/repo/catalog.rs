@@ -22,7 +22,8 @@ use crate::dto::table;
 use crate::repo::db_err;
 use crate::Store;
 use rssa_core::entity::{
-    default_catalog, Catalog, Column, PropertyDef, PropertyKind, RelationDef, TypeDef,
+    default_catalog, Cardinality, Catalog, Column, PropertyDef, PropertyKind, RelationDef,
+    SharedPropertyDef, TypeDef,
 };
 use rssa_core::Result;
 use surrealdb::types::{RecordId, SurrealValue};
@@ -44,6 +45,7 @@ struct RelationRow {
     from_types: Vec<RecordId>,
     to_types: Vec<RecordId>,
     from_property: Option<String>,
+    cardinality: String,
 }
 
 #[derive(Debug, Clone, SurrealValue)]
@@ -55,6 +57,15 @@ struct PropertyRow {
     many: bool,
     column: Option<String>,
     position: i64,
+    shared: bool,
+}
+
+#[derive(Debug, Clone, SurrealValue)]
+struct SharedPropertyRow {
+    name: String,
+    kind: String,
+    column: Option<String>,
+    description: Option<String>,
 }
 
 pub struct CatalogRepo<'a> {
@@ -93,6 +104,7 @@ impl CatalogRepo<'_> {
                 .filter(|p| &p.owner == owner)
                 .filter_map(|p| {
                     Some(PropertyDef {
+                        shared: p.shared,
                         name: p.name.clone(),
                         // A kind this build does not know is dropped rather than
                         // failing the load. A newer rssa may have added one, and
@@ -128,6 +140,7 @@ impl CatalogRepo<'_> {
         let relations: Vec<RelationDef> = relation_rows
             .iter()
             .map(|r| RelationDef {
+                cardinality: Cardinality::parse(&r.cardinality).unwrap_or_default(),
                 name: r.name.clone(),
                 label: r.label.clone(),
                 from_types: r.from_types.iter().filter_map(name_of).collect(),
@@ -137,7 +150,28 @@ impl CatalogRepo<'_> {
             })
             .collect();
 
-        Ok(Catalog::new(types, relations))
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM shared_property ORDER BY name")
+            .await
+            .map_err(|e| db_err("reading shared properties", e))?;
+        let shared_rows: Vec<SharedPropertyRow> = res
+            .take(0)
+            .map_err(|e| db_err("reading shared properties", e))?;
+        let shared: Vec<SharedPropertyDef> = shared_rows
+            .into_iter()
+            .map(|s| SharedPropertyDef {
+                name: s.name,
+                kind: PropertyKind::parse(&s.kind).unwrap_or(PropertyKind::String),
+                column: s.column.as_deref().and_then(Column::parse),
+                description: s.description,
+            })
+            .collect();
+
+        // `with_shared`, not `new`: a use takes its kind and column from the
+        // shared declaration, and doing that here means no reader can forget.
+        Ok(Catalog::with_shared(types, relations, shared))
     }
 
     /// Write the shipped catalog, but only into an empty one.
@@ -200,6 +234,24 @@ impl CatalogRepo<'_> {
                 .await?;
         }
 
+        for s in catalog.shared() {
+            self.store
+                .db()
+                .query(
+                    "UPSERT type::record($tb, $id) SET
+                       name = $name, kind = $kind,
+                       column = $column, description = $description",
+                )
+                .bind(("tb", table::SHARED_PROPERTY))
+                .bind(("id", s.name.clone()))
+                .bind(("name", s.name.clone()))
+                .bind(("kind", s.kind.as_str().to_string()))
+                .bind(("column", s.column.map(|c| c.as_str().to_string())))
+                .bind(("description", s.description.clone()))
+                .await
+                .map_err(|e| db_err("writing a shared property", e))?;
+        }
+
         for r in catalog.relations() {
             self.store
                 .db()
@@ -207,13 +259,15 @@ impl CatalogRepo<'_> {
                     "UPSERT type::record($tb, $id) SET
                        name = $name, label = $label,
                        from_types = $from, to_types = $to,
-                       from_property = $from_property",
+                       from_property = $from_property,
+                       cardinality = $cardinality",
                 )
                 .bind(("tb", table::RELATION_TYPE))
                 .bind(("id", r.name.clone()))
                 .bind(("name", r.name.clone()))
                 .bind(("label", r.label.clone()))
                 .bind(("from_property", r.from_property.clone()))
+                .bind(("cardinality", r.cardinality.as_str().to_string()))
                 .bind((
                     "from",
                     r.from_types
@@ -264,7 +318,7 @@ impl CatalogRepo<'_> {
                     "CREATE property SET
                        owner = type::record($tb, $oid), name = $name, kind = $kind,
                        required = $required, many = $many, column = $column,
-                       position = $position",
+                       position = $position, shared = $shared",
                 )
                 .bind(("tb", owner_table.to_string()))
                 .bind(("oid", owner.to_string()))
@@ -274,6 +328,7 @@ impl CatalogRepo<'_> {
                 .bind(("many", p.many))
                 .bind(("column", p.column.map(|c| c.as_str().to_string())))
                 .bind(("position", position as i64))
+                .bind(("shared", p.shared))
                 .await
                 .map_err(|e| db_err("writing a property", e))?;
         }

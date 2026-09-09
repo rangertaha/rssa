@@ -68,7 +68,67 @@ impl Links<'_> {
     /// *table* but not the existence of the row, so an edge to an object that
     /// retention removed a moment ago would otherwise be written and then
     /// traverse to nothing for ever.
+    /// Whether the relationship's cardinality already forbids another edge.
+    ///
+    /// `published_by` is `ManyToOne`: many articles have one publisher, so an
+    /// article may have at most one outgoing edge of that kind. Nothing
+    /// enforced that before — five publishers on one article was accepted, and
+    /// the only reason it never happened is that promotion writes one.
+    ///
+    /// Refused rather than replaced. A second, different publisher means the
+    /// sources disagree, and quietly overwriting the first hides that; the
+    /// caller is the only thing that knows whether the new one is better.
+    async fn cardinality_allows(
+        &self,
+        edge: &ValidEdge,
+        from: &ObjectId,
+        to: &ObjectId,
+    ) -> Result<Option<String>> {
+        let catalog = self.store.types();
+        let Some(def) = catalog.relation(edge.kind()) else {
+            return Ok(None);
+        };
+
+        if !def.cardinality.many_out() {
+            let existing = self.out_of(from).await?;
+            if let Some(other) = existing
+                .iter()
+                .find(|l| l.kind == edge.kind() && &l.to != to)
+            {
+                return Ok(Some(format!(
+                    "`{}` is {} — this object already has a `{}` edge, to {}",
+                    edge.kind(),
+                    def.cardinality.as_str(),
+                    edge.kind(),
+                    other.to.as_str()
+                )));
+            }
+        }
+
+        if !def.cardinality.many_in() {
+            let existing = self.into_object(to).await?;
+            if let Some(other) = existing
+                .iter()
+                .find(|l| l.kind == edge.kind() && &l.from != from)
+            {
+                return Ok(Some(format!(
+                    "`{}` is {} — the target already has a `{}` edge, from {}",
+                    edge.kind(),
+                    def.cardinality.as_str(),
+                    edge.kind(),
+                    other.from.as_str()
+                )));
+            }
+        }
+
+        Ok(None)
+    }
+
     pub async fn relate(&self, edge: &ValidEdge, from: &ObjectId, to: &ObjectId) -> Result<bool> {
+        if let Some(why) = self.cardinality_allows(edge, from, to).await? {
+            return Err(rssa_core::Error::Invalid(why));
+        }
+
         let properties =
             crate::dto::json_to_value(&serde_json::to_value(edge.properties()).unwrap_or_default());
 
@@ -152,6 +212,26 @@ impl Links<'_> {
     }
 
     /// The record id of an edge, so a scan can resume after it.
+    /// Edges pointing AT an object.
+    ///
+    /// The question `orphan-sweep` asks: a promoted `person` whose articles
+    /// have all been pruned has no incoming edges left, and is a name nothing
+    /// refers to any more.
+    pub async fn into_object(&self, id: &ObjectId) -> Result<Vec<Link>> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT * FROM link WHERE out = type::record($tb, $id)")
+            .bind(("tb", table::OBJECT))
+            .bind(("id", id.0.clone()))
+            .await
+            .map_err(|e| db_err("listing edges into an object", e))?;
+        let rows: Vec<LinkRow> = res
+            .take(0)
+            .map_err(|e| db_err("listing edges into an object", e))?;
+        Ok(rows.into_iter().map(to_link).collect())
+    }
+
     pub async fn cursor(&self, link: &Link) -> Result<Option<String>> {
         let mut res = self
             .store

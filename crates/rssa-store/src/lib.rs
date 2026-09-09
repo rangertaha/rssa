@@ -78,6 +78,13 @@ impl Store {
         };
         store.migrate().await?;
 
+        // Rules moved out of `uri.extract_rules` and into the `rule` table.
+        // Deliberately here rather than inside migration 13: a migration and
+        // its version record commit together, so a crash halfway through a
+        // backfill in one would leave the version recorded and the move
+        // half-done. This is idempotent and resumable instead.
+        store.rules().backfill().await?;
+
         // After the schema, before anyone reads it. Seeding is a first-run
         // action: it writes only into an empty catalog, so it never fights an
         // operator who has since edited a type.
@@ -171,6 +178,16 @@ impl Store {
     /// rather than from a pipeline stage.
     pub fn promotions(&self) -> repo::Promotions<'_> {
         repo::Promotions { store: self }
+    }
+
+    /// Extraction rules, as records: `DOMAIN -> URI -> RULES`.
+    pub fn rules(&self) -> repo::Rules<'_> {
+        repo::Rules { store: self }
+    }
+
+    /// What each URI has actually done — the training set for a revisit model.
+    pub fn observations(&self) -> repo::Observations<'_> {
+        repo::Observations { store: self }
     }
 
     pub fn links(&self) -> repo::Links<'_> {
