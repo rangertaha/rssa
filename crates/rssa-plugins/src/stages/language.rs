@@ -141,11 +141,23 @@ const ISO_639_1_TO_3: &[(&str, &str)] = &[
 /// config written either way compares equal to what `detect` returns.
 pub fn to_iso_639_3(code: &str) -> String {
     let code = code.trim().to_ascii_lowercase();
+    // The REGION is dropped first. `lang` is BCP-47 wherever it comes from: the
+    // shipped `html` rule reads it off `<html lang="en-GB">`, and a curated
+    // site stamps its own — `sites/bbc.co.uk/site.toml` says `en-GB`. Detection
+    // reports a bare three-letter code, so the two only compare equal after the
+    // subtag goes.
+    //
+    // Without this, `only = ["en"]` normalised to `["eng"]` and then compared
+    // against `"en-gb"`, which is nothing, so `retain` dropped EVERY article
+    // from every `en-GB`, `pt-BR` or `zh-CN` source. The filter looked like it
+    // was working — the objects were counted in `stats.filtered` — and the
+    // sites simply produced nothing, for ever.
+    let code = code.split('-').next().unwrap_or(&code);
     match ISO_639_1_TO_3.iter().find(|(two, _)| *two == code) {
         Some((_, three)) => (*three).to_string(),
         // Already three letters, or a code we do not know. Leaving it alone
         // means an unrecognised entry filters nothing rather than everything.
-        None => code,
+        None => code.to_string(),
     }
 }
 
@@ -326,6 +338,51 @@ mod tests {
             "the number of two-letter codes sharing a three-letter one changed"
         );
         assert_eq!(to_iso_639_1("nob"), "nb");
+    }
+
+    #[test]
+    fn the_allow_list_keeps_a_regional_variant_of_the_language_it_names() {
+        // `only` had NO test at all, and it silently emptied whole sites.
+        //
+        // `lang` is BCP-47 wherever it comes from: the shipped `html` rule
+        // reads it off `<html lang="en-GB">`, and `sites/bbc.co.uk/site.toml`
+        // stamps `en-GB` on every article before one is even fetched.
+        // Detection reports a bare three-letter code. So `only = ["en"]`
+        // became `["eng"]` and was compared against `"en-gb"` — never equal —
+        // and `retain` dropped every BBC article there has ever been. The
+        // objects were counted in `stats.filtered`, the run read as healthy,
+        // and the site simply produced nothing.
+        let stage = Language::new(LanguageOptions {
+            only: vec!["en".into()],
+            ..Default::default()
+        });
+
+        for kept in ["en", "eng", "en-GB", "en-US", "EN-gb"] {
+            assert!(
+                stage.keeps(Some(kept)),
+                "`only = [\"en\"]` must keep `{kept}` — a region is not a \
+                 different language"
+            );
+        }
+        for dropped in ["fr", "fra", "fr-CA", "de"] {
+            assert!(
+                !stage.keeps(Some(dropped)),
+                "`only = [\"en\"]` must still drop `{dropped}`"
+            );
+        }
+    }
+
+    #[test]
+    fn an_allow_list_written_with_a_region_still_matches() {
+        // The other direction: an operator who writes the config the way the
+        // sites do. `pt-BR` and `pt` are the same language to a filter.
+        let stage = Language::new(LanguageOptions {
+            only: vec!["pt-BR".into()],
+            ..Default::default()
+        });
+        assert!(stage.keeps(Some("pt")));
+        assert!(stage.keeps(Some("por")));
+        assert!(!stage.keeps(Some("es")));
     }
 
     #[test]

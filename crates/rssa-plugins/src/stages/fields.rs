@@ -89,7 +89,7 @@ impl Stage for Fields {
             // so without this a rule placed after it reads prose — no `<meta>`,
             // no `link[rel=canonical]`, no JSON-LD — and matches nothing.
             let document = markup
-                .get(&object.key)
+                .get(Batch::markup_key(object))
                 .map(String::as_str)
                 .or_else(|| object.text("content"))
                 .or_else(|| object.text("summary"))
@@ -519,10 +519,20 @@ fn has_type(node: &serde_json::Value, wanted: &str) -> bool {
 /// which is the specific way JSON-LD rules go wrong.
 fn type_matches(found: &str, wanted: &str) -> bool {
     match wanted.strip_prefix('*') {
-        Some(suffix) => {
-            found.len() >= suffix.len()
-                && found[found.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-        }
+        // `get`, not an index. `found` is an `@type` taken verbatim from
+        // somebody else's page, and `found.len() - suffix.len()` is a BYTE
+        // offset that need not fall on a character boundary: a Russian
+        // publisher emitting `"@type":"Статья"` (12 bytes, 6 characters)
+        // against the shipped `*Article` rule computes byte 5, which is a
+        // continuation byte, and indexing there panics — in the `fields`
+        // stage, taking the whole batch with it.
+        //
+        // `get` returns `None` for that offset instead, which is also the
+        // right ANSWER: a suffix that is not aligned to a character boundary
+        // cannot be equal to one, so a non-boundary index is a non-match.
+        Some(suffix) => found
+            .get(found.len().wrapping_sub(suffix.len())..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix)),
         None => found.eq_ignore_ascii_case(wanted),
     }
 }
@@ -989,6 +999,39 @@ mod tests {
     fn a_type_is_matched_without_regard_to_case() {
         // Publishers are not consistent about it.
         assert!(has_type(&json(r#"{"@type":"newsarticle"}"#), "NewsArticle"));
+    }
+
+    #[test]
+    fn a_non_ascii_type_does_not_panic_the_stage() {
+        // `@type` comes verbatim from somebody else's page, and the suffix
+        // match computed a BYTE offset into it. A Russian publisher's
+        // `"@type":"Статья"` is 12 bytes and 6 characters; against the shipped
+        // `*Article` rule that is byte 5, a continuation byte, and indexing
+        // there panics inside the `fields` stage and takes the batch with it.
+        //
+        // The shipped default ruleset applies `*NewsArticle`, `*Article` and
+        // `*Posting` JSON-LD rules to EVERY page rssa fetches, so this was one
+        // publisher away at all times.
+        for found in ["Статья", "記事", "Ș", "🙂🙂", ""] {
+            for wanted in ["*NewsArticle", "*Article", "*Posting"] {
+                assert!(
+                    !type_matches(found, wanted),
+                    "`{found}` is not a `{wanted}` — and asking must not panic"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_suffix_still_matches_what_it_should() {
+        // The boundary fix must not have turned the suffix match off: these are
+        // the real subtypes it exists for.
+        assert!(type_matches("ReportageNewsArticle", "*NewsArticle"));
+        assert!(type_matches("NewsArticle", "*NewsArticle"));
+        assert!(type_matches("BlogPosting", "*Posting"));
+        // And must not have widened: `*` only ever matches a suffix.
+        assert!(!type_matches("Organization", "*NewsArticle"));
+        assert!(!type_matches("NewsArticleExtra", "*NewsArticle"));
     }
 
     // ------------------------------------------------------- flatten_json_ld
