@@ -257,6 +257,10 @@ pub struct Site {
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub feeds: Vec<Feed>,
+    /// Pages crawled for articles, for a site that publishes no feed or one
+    /// that truncates.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pages: Vec<Page>,
     /// Rules for this site, which outrank the shipped defaults.
     ///
     /// Empty is a legitimate and useful state: a site with fixtures and
@@ -312,6 +316,197 @@ impl Site {
         }
         Ok(out)
     }
+
+    /// This site as portable records: one domain, and a URI per feed and page.
+    ///
+    /// # The shape this produces
+    ///
+    /// ```text
+    /// DOMAIN            URI                    RULES
+    /// example.com  ──>  /feed.xml         ──>  <rule>…
+    ///              ──>  /sports/
+    ///              ──>  /politics/        ──>  <rule>… <rule>…
+    /// ```
+    ///
+    /// A domain has many URIs; a URI has its own rules. Both halves of that
+    /// matter, and the second is the one with nowhere else to go: **there is no
+    /// domain-level rules table.** `uri.extract_rules` is where a rule lives,
+    /// so a site's own rules are COPIED onto each of its URIs here rather than
+    /// stored once and inherited. That is a real duplication and it is the
+    /// honest one — the alternative is a resolution step at fetch time that
+    /// reads a table which does not exist, and pretending otherwise would put
+    /// rules in the file that never run.
+    ///
+    /// A feed and a page differ only in the downloader that reads them and the
+    /// options it needs; they are the same kind of record under the same
+    /// domain, which is what "a domain has many URIs" means concretely.
+    ///
+    /// Everything arrives **disabled**, like the bulk list, for the same
+    /// reason: nothing should start fetching before somebody has chosen it.
+    pub fn records(&self) -> Result<Vec<rssa_core::portable::Record>, String> {
+        use rssa_core::portable::{DomainRecord, Record};
+
+        let rules = self.all_rules()?;
+        let mut out = vec![Record::Domain(DomainRecord {
+            host: self.host.clone(),
+            title: Some(self.name.clone()),
+            lang: self.lang.clone(),
+            tags: self
+                .country
+                .as_ref()
+                .map(|c| vec![format!("country:{}", c.to_lowercase())])
+                .unwrap_or_default(),
+            enabled: true,
+        })];
+
+        for feed in &self.feeds {
+            out.push(Record::Uri(self.uri(
+                &feed.url,
+                "feed",
+                &feed.schedules,
+                &feed.rules,
+                &rules,
+                Default::default(),
+            )?));
+        }
+
+        for page in &self.pages {
+            out.push(Record::Uri(
+                self.uri(
+                    &page.url,
+                    "html",
+                    &page.schedules,
+                    &page.rules,
+                    &rules,
+                    page.options()
+                        .map_err(|e| format!("{}: {url}: {e}", self.host, url = page.url))?,
+                )?,
+            ));
+        }
+
+        Ok(out)
+    }
+
+    fn uri(
+        &self,
+        url: &str,
+        downloader: &str,
+        schedules: &[String],
+        own: &[rssa_core::model::ExtractRule],
+        site: &[rssa_core::model::ExtractRule],
+        config: std::collections::BTreeMap<String, toml::Value>,
+    ) -> Result<rssa_core::portable::UriRecord, String> {
+        let host = host_of(url).ok_or_else(|| format!("{}: `{url}` has no host", self.host))?;
+
+        Ok(rssa_core::portable::UriRecord {
+            url: url.to_string(),
+            // The URI's OWN host, not the site's. A publication's feed often
+            // lives somewhere else — `feeds.<brand>.com`, a CDN split, an
+            // aggregator — and filing it under the site's host would put it on
+            // a domain it is not on, where per-host politeness would then
+            // meter the wrong thing.
+            domain: host,
+            title: Some(self.name.clone()),
+            parent: None,
+            downloaders: vec![downloader.to_string()],
+            schedules: schedules.to_vec(),
+            config,
+            // The URI's own rules first: at equal priority a rule written for
+            // one section beats the site-wide one it is refining.
+            rules: own.iter().chain(site).cloned().collect(),
+            enabled: false,
+        })
+    }
+}
+
+impl Page {
+    /// The `html` downloader's options for this page, as `uri.config` carries
+    /// them: a map of plugin name to that plugin's table.
+    ///
+    /// The [`Role`] is not written through as a field — the downloader has no
+    /// such option — it is written through as the OPTIONS THAT EXPRESS IT, so
+    /// a traverse page cannot end up quietly extracting because somebody set an
+    /// item selector on it.
+    fn options(&self) -> Result<std::collections::BTreeMap<String, toml::Value>, String> {
+        let mut table = toml::value::Table::new();
+        let mut set = |k: &str, v: Option<toml::Value>| {
+            if let Some(v) = v {
+                table.insert(k.to_string(), v);
+            }
+        };
+
+        match self.role {
+            Role::Extract => {
+                let selector = self.item_selector.as_ref().ok_or(
+                    "an `extract` page needs an `item_selector`. The downloader's \
+                     default is `article`, which matches nothing on most news \
+                     sites — and a page that matches nothing yields an empty \
+                     batch, which is not a failure, so it polls for ever and \
+                     reports success",
+                )?;
+                set("item_selector", Some(toml::Value::String(selector.clone())));
+                set(
+                    "title_selector",
+                    self.title_selector.clone().map(toml::Value::String),
+                );
+                set(
+                    "link_selector",
+                    self.link_selector.clone().map(toml::Value::String),
+                );
+                set(
+                    "summary_selector",
+                    self.summary_selector.clone().map(toml::Value::String),
+                );
+                set("discover_links", Some(toml::Value::Boolean(false)));
+            }
+            Role::Traverse => {
+                if self.item_selector.is_some() {
+                    return Err("a `traverse` page has an `item_selector`. It is \
+                                one or the other: traversal follows links and \
+                                produces no items, so the selector would never \
+                                run and reads as though it does"
+                        .into());
+                }
+                set("discover_links", Some(toml::Value::Boolean(true)));
+                set(
+                    "link_selector",
+                    self.link_selector.clone().map(toml::Value::String),
+                );
+                // Zero items, explicitly. The downloader's default is 200, and
+                // a traverse page left on it would extract link text as
+                // articles — titles with no bodies, which look like stories.
+                set("max_items", Some(toml::Value::Integer(0)));
+                set(
+                    "max_discovered",
+                    self.max_discovered.map(toml::Value::Integer),
+                );
+            }
+        }
+
+        Ok(std::collections::BTreeMap::from([(
+            "html".to_string(),
+            toml::Value::Table(table),
+        )]))
+    }
+}
+
+/// The host of a URL, for filing a URI under its domain.
+fn host_of(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let host = rest.split(['/', '?', '#']).next()?;
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// Every curated site as portable records, ready to import.
+///
+/// Applied after the bulk list, so a site curated here overwrites what the bulk
+/// list said about the same host — which is the point of curating it.
+pub fn site_records() -> Result<Vec<rssa_core::portable::Record>, String> {
+    let mut out = Vec::new();
+    for site in sites() {
+        out.extend(site.records()?);
+    }
+    Ok(out)
 }
 
 /// A feed this site publishes.
@@ -320,6 +515,93 @@ pub struct Feed {
     pub url: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub schedules: Vec<String>,
+    /// Rules only this feed gets, on top of the site's.
+    ///
+    /// A site's sections are not all the same shape — an opinion feed carries
+    /// a byline the news feed does not — and rules attach to a URI, so this is
+    /// where a difference between two of one site's feeds is expressed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<rssa_core::model::ExtractRule>,
+}
+
+/// What a page is FOR.
+///
+/// A URI that is not a feed is one of two things, and the difference is not a
+/// detail of configuration — it is what the URI is:
+///
+/// - **Extract** — the page holds articles. Pull them out.
+/// - **Traverse** — the page is a path to other pages. Follow its links and
+///   produce no items of its own.
+///
+/// A section index is often both in principle and only one in practice: BBC's
+/// `/news/politics` carries thirty-six article promos with headline and link,
+/// which is enough to extract; a paginated archive is a list of hrefs and
+/// nothing else, and extracting from it yields thirty-six titles with no
+/// bodies. Saying which, per page, is the difference between a crawl that
+/// collects articles and one that collects link text.
+///
+/// The `html` downloader has done both jobs since it was written. What was
+/// missing is anywhere to say which one a given page is for, so every page got
+/// the default — items on, discovery of links off — whatever it actually was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Pull articles out of this page.
+    Extract,
+    /// Follow this page's links to find more URIs; produce no items.
+    Traverse,
+}
+
+impl Default for Role {
+    /// Extraction, because a page nobody has classified is far more often an
+    /// index worth reading than a path worth walking — and because traversal
+    /// is the one that grows the URI table without bound, so it should be
+    /// asked for rather than fallen into.
+    fn default() -> Self {
+        Self::Extract
+    }
+}
+
+/// A page of this site that is crawled rather than subscribed to.
+///
+/// The other half of what a domain contains. `example.com` has `/feed.xml`,
+/// and it also has `/sports/` and `/politics/` — section pages that publish no
+/// feed. Both are URIs under the same domain; what differs is the downloader
+/// that reads them and, therefore, the options it needs.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Page {
+    pub url: String,
+    /// Whether this page holds articles or leads to them. See [`Role`].
+    #[serde(default)]
+    pub role: Role,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedules: Vec<String>,
+    /// Selector matching one article block on the page.
+    ///
+    /// Required for an `extract` page and refused on a `traverse` one, checked
+    /// by [`Site::records`]. The `html` downloader has a default (`article`)
+    /// that is right often enough to be dangerous: a page it does not match
+    /// yields nothing, on every poll, silently — and a curated page exists
+    /// precisely because somebody looked at its markup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_selector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary_selector: Option<String>,
+    /// Cap on how many links one fetch of a `traverse` page may report.
+    ///
+    /// Traversal is the switch that turns a crawl into a spider: a news index
+    /// links to hundreds of pages and each one becomes a scheduled URI, so the
+    /// cap is not a tuning knob but the thing that bounds the URI table. The
+    /// `html` downloader's own default is 100.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_discovered: Option<i64>,
+    /// Rules only this page gets, on top of the site's.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<rssa_core::model::ExtractRule>,
 }
 
 /// A page recorded from this site, and what the rules should get out of it.

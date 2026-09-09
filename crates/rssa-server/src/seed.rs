@@ -20,6 +20,24 @@
 //! for a mistake of ours. Of the 2,422 in the source directories, 761 were dead
 //! and are not here.
 //!
+//! # Two lists, and the second is the curated one
+//!
+//! The bulk list is addresses. Beside it, [`rssa_data::site_records()`] carries
+//! the sites somebody has actually looked at — `crates/rssa-data/sites/<host>/`
+//! — and those carry what an address cannot:
+//!
+//! ```text
+//! DOMAIN            URI                    RULES
+//! example.com  ──>  /feed.xml         ──>  <rule>…
+//!              ──>  /sports/
+//!              ──>  /politics/        ──>  <rule>… <rule>…
+//! ```
+//!
+//! A domain has many URIs — feeds AND pages, which differ only in the
+//! downloader that reads them — and a URI has its own extraction rules. They
+//! are applied after the bulk list, so a curated site overwrites what the bulk
+//! list said about the same host.
+//!
 //! # Two kinds of thing
 //!
 //! **1,661 feeds** across the sites that publish one, and **16,486 sites** in
@@ -91,6 +109,22 @@ pub async fn apply(store: &Store, config: &SeedConfig) {
 
     tracing::info!(records = records.len(), "seeding the shipped news sites");
     apply_records(store, records).await;
+
+    // The curated sites, AFTER the bulk list, so a site somebody has actually
+    // looked at overwrites what the bulk list said about the same host — which
+    // is the point of curating it. They carry what the bulk list cannot: a real
+    // publication name, pages as well as feeds, and per-URI extraction rules.
+    match rssa_data::site_records() {
+        Ok(records) if records.is_empty() => {}
+        Ok(records) => {
+            tracing::info!(records = records.len(), "seeding the curated sites");
+            apply_records(store, records).await;
+        }
+        // Never fatal, for the same reason nothing else here is: a daemon that
+        // refuses to start because a convenience could not be applied is worse
+        // than one that starts without it.
+        Err(e) => tracing::warn!("the curated sites are not readable: {e}"),
+    }
 }
 
 /// Apply records to the store and report what happened.

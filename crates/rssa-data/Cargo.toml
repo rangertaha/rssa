@@ -19,3 +19,6 @@ rssa-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
+
+[dev-dependencies]
+url.workspace = true

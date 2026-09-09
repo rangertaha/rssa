@@ -23,6 +23,24 @@ url = "https://feeds.bbci.co.uk/news/world/rss.xml"
 [[feeds]]
 url = "https://feeds.bbci.co.uk/news/technology/rss.xml"
 
+# The politics section index, which publishes no feed of its own.
+#
+# `role = "extract"` (the default): thirty-six article promos on the page, each
+# with a headline and a link, which is enough to collect from. A `traverse` page
+# would be one that is only a list of hrefs — a paginated archive — where
+# extracting yields titles with no bodies.
+#
+# `data-testid` again rather than the class beside it, for the reason the byline
+# rule gives: BBC's classes are generated per build
+# (`ssrcss-1ny4qi9-Promo`) and a rule written against one is broken by the next
+# deploy, silently. Verified against the recorded page: 36 promos, each yielding
+# a headline and an article URL.
+[[pages]]
+url = "https://www.bbc.co.uk/news/politics"
+item_selector = 'div[data-testid="promo"]'
+title_selector = "p"
+link_selector = "a[href]"
+
 # The contributor names, under the byline block.
 #
 # `data-testid` rather than the class beside it: the classes here are generated

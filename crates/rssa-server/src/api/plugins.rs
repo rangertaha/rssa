@@ -51,6 +51,11 @@ pub async fn list(State(state): State<AppState>) -> ApiResult<Json<Vec<PluginVie
             PluginKind::Downloader => config.downloaders.get(meta.name).is_some_and(|s| s.enabled),
             PluginKind::Exporter => config.exporters.get(meta.name).is_some_and(|s| s.enabled),
             PluginKind::Stage => config.pipeline.stages.iter().any(|s| s == meta.name),
+            // A job is not switched on or off — it is invoked. There is no
+            // config list to be absent from, and reporting one as "disabled"
+            // because it is not currently running would say the opposite of
+            // what is true: it is available, and nothing has asked for it.
+            PluginKind::Job => true,
         };
 
         let health = match live.get(meta.name) {
