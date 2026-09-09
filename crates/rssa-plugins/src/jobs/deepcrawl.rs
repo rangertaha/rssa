@@ -97,10 +97,24 @@ static PARAMS: &[JobParam] = &[
 /// a publisher who did not ask to be crawled.
 const HARD_CEILING: usize = 50_000;
 
-pub struct DeepCrawl {
-    http: HttpClientRef,
+/// `[jobs.deep-crawl]` options.
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DeepCrawlOptions {
     /// Where cached pages go when the caller names no directory.
-    default_out: std::path::PathBuf,
+    pub out: std::path::PathBuf,
+}
+
+impl Default for DeepCrawlOptions {
+    fn default() -> Self {
+        Self {
+            out: std::path::PathBuf::from("crawls"),
+        }
+    }
+}
+
+pub struct DeepCrawl {
+    options: DeepCrawlOptions,
 }
 
 #[async_trait]
@@ -138,7 +152,7 @@ impl Job for DeepCrawl {
 
         let out = match ctx.args.get("out") {
             Some(dir) => std::path::PathBuf::from(dir),
-            None => self.default_out.join(&host),
+            None => self.options.out.join(&host),
         };
         tokio::fs::create_dir_all(&out)
             .await
@@ -165,7 +179,9 @@ impl Job for DeepCrawl {
             // Through the ordinary HTTP stack: robots, per-host politeness,
             // redirect policy, body caps. A job may take an hour; it may not be
             // rude.
-            let response = match self.http.get(&url, HttpRequest::default()).await {
+            // Through the shared stack: robots, per-host politeness, redirect
+            // policy, body caps. A job may take an hour; it may not be rude.
+            let response = match ctx.http.get(&url, HttpRequest::default()).await {
                 Ok(response) => response,
                 Err(e) => {
                     tracing::debug!(%url, "deep crawl could not fetch: {e}");
@@ -266,16 +282,7 @@ fn links(html: &str, base: &url::Url) -> Vec<url::Url> {
         .collect()
 }
 
-pub struct DeepCrawlFactory {
-    http: HttpClientRef,
-    default_out: std::path::PathBuf,
-}
-
-impl DeepCrawlFactory {
-    pub fn new(http: HttpClientRef, default_out: std::path::PathBuf) -> Self {
-        Self { http, default_out }
-    }
-}
+pub struct DeepCrawlFactory;
 
 impl JobFactory for DeepCrawlFactory {
     fn meta(&self) -> &'static PluginMeta {
@@ -286,10 +293,9 @@ impl JobFactory for DeepCrawlFactory {
         PARAMS
     }
 
-    fn build(&self, _cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Job>> {
+    fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Job>> {
         Ok(std::sync::Arc::new(DeepCrawl {
-            http: self.http.clone(),
-            default_out: self.default_out.clone(),
+            options: cfg.get()?,
         }))
     }
 }

@@ -18,11 +18,18 @@ pub struct Migration {
 }
 
 /// Every migration, in application order.
-pub static MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "init",
-    sql: include_str!("../../../migrations/0001_init.surql"),
-}];
+pub static MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "init",
+        sql: include_str!("../../../migrations/0001_init.surql"),
+    },
+    Migration {
+        version: 2,
+        name: "job_runs",
+        sql: include_str!("../../../migrations/0002_job_runs.surql"),
+    },
+];
 
 #[derive(Debug, SurrealValue)]
 struct AppliedRow {

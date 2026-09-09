@@ -22,6 +22,7 @@ pub mod table {
     pub const ENTITY_TYPE: &str = "entity_type";
     pub const RELATION_TYPE: &str = "relation_type";
     pub const SHARED_PROPERTY: &str = "shared_property";
+    pub const JOB_RUN: &str = "job_run";
 }
 
 /// The bare key of a record id, as the model stores it.
@@ -383,6 +384,31 @@ pub(crate) fn decode_array<T: serde::de::DeserializeOwned>(v: Value, column: &st
 }
 
 /// Per-URI plugin config, stored as an object of TOML values.
+/// A stored object as a map of strings, for a job's arguments.
+///
+/// Through `value_to_json`, not `serde_json::to_value` — serialising a
+/// SurrealDB `Value` directly produces its TAGGED form (`{"String": "true"}`),
+/// which deserialises into nothing and returns an empty map without erroring.
+/// Caught by a test asserting an argument came back; it would otherwise have
+/// looked like jobs simply take no arguments.
+pub(crate) fn value_to_string_map(v: Value) -> std::collections::BTreeMap<String, String> {
+    match value_to_json(v) {
+        Some(serde_json::Value::Object(m)) => m
+            .into_iter()
+            .filter_map(|(k, v)| Some((k, v.as_str()?.to_string())))
+            .collect(),
+        _ => Default::default(),
+    }
+}
+
+/// A stored object as JSON, for a job's own account of what it did.
+pub(crate) fn value_to_json_map(v: Value) -> std::collections::BTreeMap<String, serde_json::Value> {
+    match value_to_json(v) {
+        Some(serde_json::Value::Object(m)) => m.into_iter().collect(),
+        _ => Default::default(),
+    }
+}
+
 fn value_to_config_map(v: Value) -> std::collections::BTreeMap<String, toml::Value> {
     let Some(serde_json::Value::Object(map)) = value_to_json(v) else {
         return Default::default();

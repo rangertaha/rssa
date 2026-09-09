@@ -650,6 +650,14 @@ pub struct JobCtx {
     /// Arguments the caller supplied, already validated against the job's
     /// declared parameters. Never interpolated into anything executable.
     pub args: std::collections::BTreeMap<String, String>,
+    /// The shared HTTP stack, for a job that fetches.
+    ///
+    /// The same client every downloader uses, so a job inherits robots.txt,
+    /// per-host politeness, the redirect policy, body caps and the response
+    /// cache rather than reimplementing any of them. A job may take an hour; it
+    /// may not be rude, and the way that guarantee is kept is by there being
+    /// one client rather than a promise each job remembers.
+    pub http: HttpClientRef,
     /// Fires when the daemon is shutting down or a client cancelled the job.
     ///
     /// Unlike a stage's, this is not a drain budget with seconds left on it —

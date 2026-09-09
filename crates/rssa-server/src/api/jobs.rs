@@ -31,6 +31,7 @@ use super::{ApiError, ApiResult, AppState};
 use axum::extract::{Path, State};
 use axum::Json;
 use rssa_core::plugin::{JobCtx, PluginConfig, PluginKind, ProgressSink};
+use rssa_store::repo::JobStatus;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -96,6 +97,8 @@ pub struct RunRequest {
 #[derive(Debug, Serialize)]
 pub struct RunResponse {
     pub job: String,
+    /// The `job_run` record, so a caller can come back and ask how it went.
+    pub run: String,
     pub started: bool,
     /// Present only when `wait` was set and the job finished.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -122,42 +125,84 @@ pub async fn run(
         .job(&name, &PluginConfig::default())
         .map_err(|e| ApiError::bad_request(e.to_string()))?;
 
+    // Recorded before it starts, so a job that never returns still leaves a
+    // row saying it was asked for. `abandon_open` closes those at the next
+    // start, which is the only moment nothing can be running.
+    let record = state
+        .engine
+        .store
+        .job_runs()
+        .start(&name, &request.args)
+        .await?;
+
     let ctx = JobCtx {
         args: request.args,
+        http: state.engine.http.clone(),
         // The daemon's shutdown token, so a job stops when the process is
         // asked to. A job that ignored it would hold shutdown open for as long
         // as it felt like running.
-        cancel: state.engine.cancel.clone(),
+        cancel: state.engine.cancel_token(),
         reporter: ProgressSink::none(),
     };
 
     if request.wait {
-        return match job.run(&ctx).await {
-            Ok(outcome) => Ok(Json(RunResponse {
-                job: name,
-                started: true,
-                outcome: Some(outcome),
-                error: None,
-            })),
-            Err(e) => Ok(Json(RunResponse {
-                job: name,
-                started: true,
-                outcome: None,
-                error: Some(e.to_string()),
-            })),
+        let result = job.run(&ctx).await;
+        let store = state.engine.store.clone();
+        return match result {
+            Ok(outcome) => {
+                let _ = store
+                    .job_runs()
+                    .finish(&record, JobStatus::Ok, Some(&outcome), None)
+                    .await;
+                Ok(Json(RunResponse {
+                    job: name,
+                    run: record,
+                    started: true,
+                    outcome: Some(outcome),
+                    error: None,
+                }))
+            }
+            Err(e) => {
+                let _ = store
+                    .job_runs()
+                    .finish(&record, JobStatus::Failed, None, Some(e.to_string()))
+                    .await;
+                Ok(Json(RunResponse {
+                    job: name,
+                    run: record,
+                    started: true,
+                    outcome: None,
+                    error: Some(e.to_string()),
+                }))
+            }
         };
     }
 
     let spawned = name.clone();
+    let store = state.engine.store.clone();
+    let id = record.clone();
     tokio::spawn(async move {
         match job.run(&ctx).await {
-            Ok(outcome) => tracing::info!(job = %spawned, "{}", outcome.summary),
-            Err(e) => tracing::warn!(job = %spawned, "job failed: {e}"),
+            Ok(outcome) => {
+                tracing::info!(job = %spawned, "{}", outcome.summary);
+                let _ = store
+                    .job_runs()
+                    .finish(&id, JobStatus::Ok, Some(&outcome), None)
+                    .await;
+            }
+            Err(e) => {
+                tracing::warn!(job = %spawned, "job failed: {e}");
+                let _ = store
+                    .job_runs()
+                    .finish(&id, JobStatus::Failed, None, Some(e.to_string()))
+                    .await;
+            }
         }
     });
 
     Ok(Json(RunResponse {
         job: name,
+        run: record,
         started: true,
         outcome: None,
         error: None,
@@ -197,14 +242,56 @@ fn validate(
                     let re = regex::Regex::new(&anchored)
                         .map_err(|e| format!("`{}` has an unusable pattern: {e}", param.name))?;
                     if !re.is_match(value) {
-                        return Err(format!(
-                            "`{}` does not match {pattern}",
-                            param.name
-                        ));
+                        return Err(format!("`{}` does not match {pattern}", param.name));
                     }
                 }
             }
         }
     }
     Ok(())
+}
+
+/// Recent invocations, newest first.
+pub async fn runs(
+    State(state): State<AppState>,
+    Path(name): Path<String>,
+) -> ApiResult<Json<Vec<RunView>>> {
+    let runs = state
+        .engine
+        .store
+        .job_runs()
+        .recent(Some(&name), 50)
+        .await?;
+    Ok(Json(runs.into_iter().map(RunView::from).collect()))
+}
+
+#[derive(Debug, Serialize)]
+pub struct RunView {
+    pub id: String,
+    pub job: String,
+    pub status: String,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub detail: BTreeMap<String, serde_json::Value>,
+}
+
+impl From<rssa_store::repo::JobRun> for RunView {
+    fn from(r: rssa_store::repo::JobRun) -> Self {
+        Self {
+            id: r.id,
+            job: r.job,
+            status: r.status.as_str().to_string(),
+            started_at: r.started_at,
+            finished_at: r.finished_at,
+            summary: r.summary,
+            error: r.error,
+            detail: r.detail,
+        }
+    }
 }

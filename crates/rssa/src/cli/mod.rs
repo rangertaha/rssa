@@ -8,6 +8,7 @@
 pub mod domain;
 pub mod feed;
 pub mod format;
+pub mod job;
 pub mod object;
 pub mod seed;
 pub mod topic;
@@ -80,6 +81,21 @@ pub enum Command {
     /// Manage topics.
     #[command(subcommand)]
     Topic(topic::TopicCommand),
+
+    /// Run a maintenance job now.
+    ///
+    /// Jobs are the work that is not fetching: folding observations into
+    /// objects, re-timing the schedule, crawling deeply, sweeping orphans.
+    /// They run IN THE DAEMON — the store is embedded and single-writer, so a
+    /// job run from here could not open the database at all — which is why this
+    /// returns as soon as the work has started unless `--wait` says otherwise.
+    ///
+    /// `rssa job list` names them and their arguments.
+    Run(job::RunArgs),
+
+    /// Ask about jobs: what there is, and what has been run.
+    #[command(subcommand)]
+    Job(job::JobCommand),
 
     /// Write what rssa crawls to a portable file.
     ///

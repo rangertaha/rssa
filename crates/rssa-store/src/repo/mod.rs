@@ -2,6 +2,7 @@
 
 mod catalog;
 mod domains;
+mod job_runs;
 mod links;
 mod objects;
 mod observations;
@@ -14,6 +15,7 @@ mod uris;
 
 pub use catalog::CatalogRepo;
 pub use domains::{DomainFilter, DomainKey, Domains};
+pub use job_runs::{JobRun, JobRuns, JobStatus};
 pub use links::{Link, Links};
 pub use objects::{ObjectFilter, Objects, SearchHit, Stored, Upserted};
 pub use observations::{hour_of_week, Delta, Folded, Observation, Observations, HOURS_PER_WEEK};

@@ -190,6 +190,11 @@ impl Store {
         repo::Observations { store: self }
     }
 
+    /// What jobs have been asked for and what they did.
+    pub fn job_runs(&self) -> repo::JobRuns<'_> {
+        repo::JobRuns { store: self }
+    }
+
     pub fn links(&self) -> repo::Links<'_> {
         repo::Links { store: self }
     }

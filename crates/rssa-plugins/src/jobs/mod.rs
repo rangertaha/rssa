@@ -40,10 +40,11 @@ use rssa_core::plugin::JobFactory;
 use std::sync::Arc;
 
 /// Every job that ships.
-pub fn jobs(store: rssa_store::Store) -> Vec<Arc<dyn JobFactory>> {
+pub fn builtin(store: rssa_store::Store) -> Vec<Arc<dyn JobFactory>> {
     vec![
         Arc::new(FoldObservationsFactory::new(store.clone())),
         Arc::new(AnalyseCorpusFactory),
+        Arc::new(DeepCrawlFactory),
         Arc::new(IncompleteObjectsFactory::new(store.clone())),
         Arc::new(OptimiseScheduleFactory::new(store.clone())),
         Arc::new(OrphanSweepFactory::new(store)),

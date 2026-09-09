@@ -58,6 +58,20 @@ const STREAM_READ_TIMEOUT: Duration = Duration::from_secs(60);
 /// ever.
 const IMPORT_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
+/// How long a job run asked to `wait` may take.
+///
+/// The other endpoint whose duration is not the client's to predict: a fold
+/// over every observation, or a deep crawl, runs for as long as there is work.
+/// The 30-second default would end the request while the daemon carried on, and
+/// the outcome the caller waited for would be lost to a timeout that had
+/// nothing to do with whether the job succeeded.
+///
+/// Bounded, not absent, for the reason [`IMPORT_TIMEOUT`] is: a wedged server
+/// should eventually say so rather than hang a terminal for ever. Anything
+/// likely to outlast this should be started WITHOUT `wait` and read back from
+/// `job_runs` — which is what the flag's absence is for.
+const JOB_WAIT_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     /// The daemon is not running, or is not reachable at this address.
@@ -194,6 +208,81 @@ pub struct PluginInfo {
 
 fn health_ok() -> Health {
     Health::Ok
+}
+
+/// A runnable job, as `GET /api/v1/jobs` reports it.
+///
+/// An owned mirror of the server's `JobView` for the same reason
+/// [`PluginInfo`] mirrors `PluginMeta`: the registry describes itself in
+/// `&'static str`, which nothing can deserialize into, and this crate must not
+/// depend on `rssa-server` — the client is what lets a CLI talk to a *remote*
+/// daemon, so compiling the daemon in to read its types would defeat the point.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Job {
+    pub name: String,
+    pub description: String,
+    /// What the job accepts. Empty for a job that takes no arguments.
+    #[serde(default)]
+    pub params: Vec<JobParamInfo>,
+}
+
+/// One argument a job accepts.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobParamInfo {
+    pub name: String,
+    pub description: String,
+    pub required: bool,
+    /// The regex the value must match in full, when the job declares one. The
+    /// server checks it before the job starts, so this is here to be *shown* —
+    /// a caller told "`depth` does not match ^\d+$" after the fact learns the
+    /// rule one failed run later than it could have.
+    #[serde(default)]
+    pub pattern: Option<String>,
+}
+
+/// What `POST /api/v1/jobs/{name}/run` answers.
+///
+/// `outcome` and `error` are both optional and both meaningful by their
+/// absence: without `wait` the server returns as soon as the job is spawned, so
+/// neither is known yet and `run` is the only thing worth printing. With `wait`
+/// exactly one of them is set. Modelling this as `Result` here would throw away
+/// the run id on the failure path, which is the one case where a caller most
+/// wants it — the record is written before the job starts, so a failed run is
+/// still inspectable through [`Client::job_runs`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRunResult {
+    pub job: String,
+    /// The `job_run` record's id, always present — see the type's doc comment.
+    pub run: String,
+    pub started: bool,
+    #[serde(default)]
+    pub outcome: Option<rssa_core::plugin::JobOutcome>,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+/// One past invocation, as `GET /api/v1/jobs/{name}/runs` reports it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JobRunSummary {
+    pub id: String,
+    pub job: String,
+    /// `running`, `ok` or `failed`. A string rather than an enum because the
+    /// server owns the vocabulary: a status added there must not turn every
+    /// older client's listing into a decode error for rows it could otherwise
+    /// have printed verbatim.
+    pub status: String,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    /// Absent while the run is still going.
+    #[serde(default)]
+    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
+    #[serde(default)]
+    pub summary: Option<String>,
+    #[serde(default)]
+    pub error: Option<String>,
+    /// The job's structured report. Omitted by the server when empty, so this
+    /// is defaulted rather than required.
+    #[serde(default)]
+    pub detail: BTreeMap<String, serde_json::Value>,
 }
 
 /// Filters for listing domains.
@@ -542,6 +631,58 @@ impl Client {
 
     pub async fn remove_topic(&self, name: &str) -> Result<()> {
         self.delete(&format!("/api/v1/topics/{}", encode(name)))
+            .await
+    }
+
+    // -------------------------------------------------------------- jobs
+
+    /// Every job this server can run, with the arguments each accepts.
+    pub async fn jobs(&self) -> Result<Vec<Job>> {
+        self.get("/api/v1/jobs", &[]).await
+    }
+
+    /// Ask the daemon to run a job.
+    ///
+    /// `wait` decides what comes back. Without it the server spawns the work
+    /// and answers immediately, so the result carries only the run id; with it
+    /// the request is held open until the job finishes and the outcome — or the
+    /// failure — is in the response. Only the second can print a summary, and
+    /// only the first is safe for a job that might take minutes.
+    ///
+    /// Unknown or malformed arguments are refused by the server *before* the
+    /// job starts, and surface here as [`ClientError::Api`] carrying the
+    /// message it wrote. They are deliberately not pre-validated here: this
+    /// client cannot see the running registry, so a copy of the rules would
+    /// drift and start rejecting arguments the server would have accepted.
+    pub async fn run_job(
+        &self,
+        name: &str,
+        args: &BTreeMap<String, String>,
+        wait: bool,
+    ) -> Result<JobRunResult> {
+        let request = self
+            .http
+            .post(format!("{}/api/v1/jobs/{}/run", self.base, encode(name)))
+            .json(&serde_json::json!({ "args": args, "wait": wait }));
+
+        // A waiting run holds the request open for as long as the job takes,
+        // which is exactly the shape of the problem `IMPORT_TIMEOUT` documents:
+        // at 30 seconds the client gives up while the daemon carries on, so the
+        // work still happens and the SUMMARY IS LOST — the one thing `--wait`
+        // was asked for. The run id survives in `job_runs` either way, but a
+        // caller who waited deserves the answer rather than a lookup.
+        let applied = if wait {
+            JOB_WAIT_TIMEOUT
+        } else {
+            DEFAULT_TIMEOUT
+        };
+        self.send_with_timeout(request.timeout(applied), applied)
+            .await
+    }
+
+    /// Recent invocations of a job, newest first.
+    pub async fn job_runs(&self, name: &str) -> Result<Vec<JobRunSummary>> {
+        self.get(&format!("/api/v1/jobs/{}/runs", encode(name)), &[])
             .await
     }
 

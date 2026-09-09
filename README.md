@@ -97,6 +97,12 @@ rssa object unstar <id>
 rssa seed --from feeds.json --verify -o seed.jsonl
 rssa import seed.jsonl
 
+rssa job list                            # what this build can run
+rssa run fold-observations               # returns as soon as it starts
+rssa run incomplete-objects --wait       # ...or wait and print the outcome
+rssa run deep-crawl -a url=https://example.com -a depth=2
+rssa job runs deep-crawl                 # what each invocation did
+
 rssa topic list
 rssa topic create 'sports'
 rssa topic create 'sports' -d 'matches, results, transfers'
@@ -137,6 +143,30 @@ fetches.
 `-s` is repeatable: a feed can carry as many schedules as you like, and each
 gets its own timer. Cron expressions, `@hourly`-style macros and `@every 15m`
 intervals all work.
+
+### Jobs
+
+Work that runs **outside** the crawl, on its own budget. The engine is built for
+time to first item — a 30-second job timeout, bounded channels, per-host
+politeness — and a job is the opposite of that in every respect: it may take an
+hour, sweep the whole graph, or call a model. The boundary that makes both safe
+is that **the engine never waits on a job**.
+
+| | |
+|---|---|
+| `fold-observations` | Folds run history into per-URI observations before retention deletes it |
+| `optimise-schedule` | Learns the best time to crawl each URI and writes it back |
+| `deep-crawl` | Walks a site and caches the pages, with no pipeline — the corpus you write rules against |
+| `analyse-corpus` | Reads that corpus and proposes URI patterns and rules |
+| `incomplete-objects` | Which properties are absent, per type — what rule to write next |
+| `orphan-sweep` | Promoted objects nothing points at any more |
+
+A job is asked for **by name**, never by command line, and its arguments are
+checked against what it declares — an unknown key is refused rather than
+ignored. `rssa run` returns as soon as the daemon has started the work and hands
+back a run id; `rssa job runs <name>` is where the outcome lives, because a
+request held open for an hour is a timeout waiting to happen. `--wait` is for
+the short ones, and exits non-zero if the job failed, so a cron entry notices.
 
 ## What it does
 

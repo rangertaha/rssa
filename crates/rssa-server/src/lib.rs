@@ -66,6 +66,17 @@ impl Server {
             .map_err(|e| Error::Config(format!("resolving the listen address: {e}")))?;
         tracing::info!(%addr, "API listening");
 
+        // A job running when the process stopped left a `job_run` row saying
+        // `running`, and nothing would ever close it — so `rssa job runs` shows
+        // a job still in flight, for ever. Startup is the one moment when
+        // nothing can be running, which is what makes this safe to do
+        // unconditionally rather than needing to know which rows are stale.
+        match store.job_runs().abandon_open().await {
+            Ok(0) => {}
+            Ok(n) => tracing::info!("closed {n} job run(s) the last shutdown interrupted"),
+            Err(e) => tracing::warn!("could not close interrupted job runs: {e}"),
+        }
+
         // Seeding runs AFTER the port is bound, in the background.
         //
         // It is a convenience, not a prerequisite: it writes several hundred

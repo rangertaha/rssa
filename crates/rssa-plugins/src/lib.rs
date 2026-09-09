@@ -40,5 +40,6 @@ pub fn builder(store: Store) -> RegistryBuilder {
     Registry::builder()
         .downloaders(downloaders::builtin())
         .stages(stages::builtin(store.clone()))
-        .exporters(exporters::builtin(store))
+        .exporters(exporters::builtin(store.clone()))
+        .jobs(jobs::builtin(store))
 }

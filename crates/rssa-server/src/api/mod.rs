@@ -30,6 +30,7 @@ where
 mod domains;
 mod events;
 mod feeds;
+mod jobs;
 pub mod metrics;
 mod objects;
 mod plugins;
@@ -69,6 +70,9 @@ pub fn router(engine: Engine) -> Router {
 
     let api = Router::new()
         .route("/plugins", get(plugins::list))
+        .route("/jobs", get(jobs::list))
+        .route("/jobs/{name}/run", post(jobs::run))
+        .route("/jobs/{name}/runs", get(jobs::runs))
         .route("/export", get(portable::export))
         .route("/import", post(portable::import))
         .route("/stats", get(stats))

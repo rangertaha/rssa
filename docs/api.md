@@ -15,6 +15,11 @@ GET    /api/v1/plugins                     what this build has installed
 GET    /api/v1/stats                       live counters
 GET    /api/v1/events                      SSE event stream
 
+GET    /api/v1/jobs                        what jobs this build can run, and
+                                           the arguments each accepts
+POST   /api/v1/jobs/{name}/run             {args, wait} — returns a run id
+GET    /api/v1/jobs/{name}/runs            what each invocation did
+
 GET    /api/v1/domains?tag=&q=&enabled=&limit=&offset=   POST /api/v1/domains
 GET|PATCH|DELETE /api/v1/domains/{id}      PATCH {enabled} switches the whole
                                            site; DELETE takes the feeds too
@@ -63,6 +68,37 @@ nobody has. What that exposes is eleven integers about rssa's own workload —
 fetches in flight, feeds failing, objects stored — and no article content, feed
 URLs or tokens. It is off unless asked for, because it is still a judgement an
 operator may disagree with.
+
+## Jobs are invoked by NAME
+
+`POST /api/v1/jobs/{name}/run` takes a job's name and a map of arguments. It
+never takes a command line, and that is not a matter of validation: the set of
+runnable things is the set of registered `Job` implementations, fixed when the
+binary was built. An endpoint accepting a command would be remote code
+execution with extra steps, however well authenticated.
+
+Arguments are checked against the job's declared parameters before it starts.
+An unknown key is **refused**, not ignored — a caller who writes `dpeth` has
+made a mistake, and silently running with the default is the version of that
+mistake nobody notices until the results are wrong. Patterns are anchored, so a
+job declaring `^\d+$` cannot be passed `12; rm -rf /`.
+
+```
+POST /api/v1/jobs/deep-crawl/run
+{"args": {"url": "https://example.com", "depth": "2"}, "wait": false}
+
+{"job": "deep-crawl", "run": "01hq…", "started": true}
+```
+
+**The request returns before the job does.** A job may take an hour, and
+holding an HTTP request open for that is a timeout waiting to happen at every
+proxy between here and the caller. `wait: true` is for the short ones.
+
+So the outcome is read back from `GET /api/v1/jobs/{name}/runs` rather than from
+the response — the `run` id is the handle. Every invocation is recorded
+**before** the job starts, so one that wedges still leaves a row saying it was
+asked for; a job running when the daemon stops is closed as `cancelled` at the
+next start, because nothing can be running at that moment.
 
 ## Identifiers are forgiving
 

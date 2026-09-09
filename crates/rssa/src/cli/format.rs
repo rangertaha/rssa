@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use chrono::{DateTime, Utc};
-use rssa_client::{Feed, PluginInfo, SearchHit};
+use rssa_client::{Feed, Job, JobRunSummary, PluginInfo, SearchHit};
 use rssa_core::model::{display_status, Domain, ExtractRule, Object, Run, Topic, UriStatus};
 use std::io::Write;
 
@@ -499,6 +499,109 @@ pub fn print_runs(runs: &[Run]) {
         &["WHEN", "STATUS", "TRIGGER", "FOUND", "NEW", "ERROR"],
         &rows,
     );
+}
+
+/// The runnable jobs, then what they accept.
+///
+/// The arguments go in a second table rather than a column of the first,
+/// because a job takes zero to several of them and folding that into one cell
+/// makes the row as tall as the longest parameter list — the layout `table`
+/// exists to avoid. Keeping them in a table of their own, keyed by job, means
+/// the descriptions still line up across every job rather than being indented
+/// into a ragged block.
+pub fn print_jobs(jobs: &[Job]) {
+    if jobs.is_empty() {
+        // Jobs are registered at build time, not configured, so this is not an
+        // empty database — it is a build with no job plugins compiled in.
+        println!("No jobs are registered in this build.");
+        return;
+    }
+
+    let rows: Vec<[String; _]> = jobs
+        .iter()
+        .map(|j| [j.name.clone(), j.description.clone()])
+        .collect();
+    table(&["JOB", "DESCRIPTION"], &rows);
+
+    let params: Vec<[String; 5]> = jobs
+        .iter()
+        .flat_map(|j| {
+            j.params.iter().map(|p| {
+                [
+                    j.name.clone(),
+                    p.name.clone(),
+                    if p.required { "yes" } else { "no" }.to_string(),
+                    // Shown in full rather than truncated: a pattern with its
+                    // tail cut off is not a pattern, and the server rejects a
+                    // value against the whole of it.
+                    p.pattern.clone().unwrap_or_else(|| "-".to_string()),
+                    p.description.clone(),
+                ]
+            })
+        })
+        .collect();
+
+    if !params.is_empty() {
+        println!();
+        table(
+            &["JOB", "ARGUMENT", "REQUIRED", "PATTERN", "DESCRIPTION"],
+            &params,
+        );
+    }
+}
+
+/// A job's history. `job` names it, for the line printed when there is none.
+///
+/// A run is recorded before the job starts, so a row with no `TOOK` and a
+/// `running` status is a job still in flight rather than a lost one — and one
+/// left `running` across a restart is closed at the next start, which is the
+/// only moment nothing can be executing.
+pub fn print_job_runs(job: &str, runs: &[JobRunSummary]) {
+    if runs.is_empty() {
+        println!("No runs of `{job}` recorded yet. Start one with `rssa run {job}`.");
+        return;
+    }
+
+    let rows: Vec<[String; _]> = runs
+        .iter()
+        .map(|r| {
+            [
+                ago(Some(r.started_at)),
+                r.status.clone(),
+                took(r.started_at, r.finished_at),
+                // The summary is the job's own sentence about what it did, so
+                // it gets the width; the detail map is left to `--json`.
+                truncate(r.summary.as_deref().unwrap_or_default(), 60),
+                r.error.clone().unwrap_or_default(),
+            ]
+        })
+        .collect();
+
+    table(&["WHEN", "STATUS", "TOOK", "SUMMARY", "ERROR"], &rows);
+}
+
+/// How long a finished run took. `-` while it is still going.
+///
+/// Clamped at zero: the two timestamps are written by separate statements, and
+/// a clock stepping backwards between them would otherwise print a negative
+/// duration as a run that finished before it started.
+fn took(started: DateTime<Utc>, finished: Option<DateTime<Utc>>) -> String {
+    match finished {
+        Some(at) => short_duration(at.signed_duration_since(started).num_seconds().max(0)),
+        None => "-".to_string(),
+    }
+}
+
+/// One JSON value on one line.
+///
+/// A string is printed bare. `Value::to_string` would quote it, so a detail map
+/// of `{"feeds": "all"}` read as `feeds: "all"` — punctuation the caller did not
+/// type, beside numbers that have none.
+pub fn compact_json(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 pub fn print_plugins(plugins: &[PluginInfo]) {
