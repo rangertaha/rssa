@@ -37,7 +37,7 @@
 --
 -- The bindable columns on `object` — title, summary, content, author, url,
 -- lang, published_at, categories — are a CLOSED SET mirrored by the `Column`
--- enum in `rssa-core`. A property binds to one and is then indexed and
+-- enum in `rssa-core`. A prop binds to one and is then indexed and
 -- searchable; anything else lives unindexed in `properties`. The set is fixed
 -- here so that adding an entity type is never a schema change, which is what
 -- lets the catalog be data.
@@ -50,46 +50,46 @@ DEFINE ANALYZER rssa_en TOKENIZERS CLASS FILTERS LOWERCASE, ASCII, SNOWBALL(ENGL
 -- What a thing IS. Editable at runtime, which is why it is rows and not a
 -- schema: an agent declares a type the same way it writes a rule.
 --
--- shared_property comes first because a property may say it uses one.
+-- sprop comes first because a prop may say it uses one.
 -- ==========================================================================
 
-DEFINE TABLE shared_property SCHEMAFULL;
-DEFINE FIELD column ON shared_property TYPE none | string;
-DEFINE FIELD created_at ON shared_property TYPE datetime DEFAULT time::now();
-DEFINE FIELD description ON shared_property TYPE none | string;
-DEFINE FIELD kind ON shared_property TYPE string;
-DEFINE FIELD name ON shared_property TYPE string ASSERT $value != '';
-DEFINE INDEX shared_property_name ON shared_property FIELDS name UNIQUE;
+DEFINE TABLE sprop SCHEMAFULL;
+DEFINE FIELD column ON sprop TYPE none | string;
+DEFINE FIELD created_at ON sprop TYPE datetime DEFAULT time::now();
+DEFINE FIELD description ON sprop TYPE none | string;
+DEFINE FIELD kind ON sprop TYPE string;
+DEFINE FIELD name ON sprop TYPE string ASSERT $value != '';
+DEFINE INDEX sprop_name ON sprop FIELDS name UNIQUE;
 
-DEFINE TABLE entity_type SCHEMAFULL;
-DEFINE FIELD created_at ON entity_type TYPE datetime DEFAULT time::now();
-DEFINE FIELD description ON entity_type TYPE none | string;
-DEFINE FIELD identity ON entity_type TYPE array<string> DEFAULT [];
-DEFINE FIELD label ON entity_type TYPE none | string;
-DEFINE FIELD name ON entity_type TYPE string ASSERT $value != '';
-DEFINE INDEX entity_type_name ON entity_type FIELDS name UNIQUE;
+DEFINE TABLE objtype SCHEMAFULL;
+DEFINE FIELD created_at ON objtype TYPE datetime DEFAULT time::now();
+DEFINE FIELD description ON objtype TYPE none | string;
+DEFINE FIELD identity ON objtype TYPE array<string> DEFAULT [];
+DEFINE FIELD label ON objtype TYPE none | string;
+DEFINE FIELD name ON objtype TYPE string ASSERT $value != '';
+DEFINE INDEX objtype_name ON objtype FIELDS name UNIQUE;
 
-DEFINE TABLE property SCHEMAFULL;
-DEFINE FIELD column ON property TYPE none | string;
-DEFINE FIELD kind ON property TYPE string ASSERT $value != '';
-DEFINE FIELD many ON property TYPE bool DEFAULT false;
-DEFINE FIELD name ON property TYPE string ASSERT $value != '';
-DEFINE FIELD owner ON property TYPE record<entity_type | relation_type>;
-DEFINE FIELD position ON property TYPE int DEFAULT 0;
-DEFINE FIELD required ON property TYPE bool DEFAULT false;
-DEFINE FIELD shared ON property TYPE bool DEFAULT false;
-DEFINE INDEX property_order ON property FIELDS owner, position;
-DEFINE INDEX property_unique ON property FIELDS owner, name UNIQUE;
+DEFINE TABLE prop SCHEMAFULL;
+DEFINE FIELD column ON prop TYPE none | string;
+DEFINE FIELD kind ON prop TYPE string ASSERT $value != '';
+DEFINE FIELD many ON prop TYPE bool DEFAULT false;
+DEFINE FIELD name ON prop TYPE string ASSERT $value != '';
+DEFINE FIELD owner ON prop TYPE record<objtype | reltype>;
+DEFINE FIELD position ON prop TYPE int DEFAULT 0;
+DEFINE FIELD required ON prop TYPE bool DEFAULT false;
+DEFINE FIELD shared ON prop TYPE bool DEFAULT false;
+DEFINE INDEX prop_order ON prop FIELDS owner, position;
+DEFINE INDEX prop_unique ON prop FIELDS owner, name UNIQUE;
 
-DEFINE TABLE relation_type SCHEMAFULL;
-DEFINE FIELD cardinality ON relation_type TYPE string DEFAULT 'many_to_many';
-DEFINE FIELD created_at ON relation_type TYPE datetime DEFAULT time::now();
-DEFINE FIELD from_property ON relation_type TYPE none | string;
-DEFINE FIELD from_types ON relation_type TYPE array<record<entity_type>> DEFAULT [];
-DEFINE FIELD label ON relation_type TYPE none | string;
-DEFINE FIELD name ON relation_type TYPE string ASSERT $value != '';
-DEFINE FIELD to_types ON relation_type TYPE array<record<entity_type>> DEFAULT [];
-DEFINE INDEX relation_type_name ON relation_type FIELDS name UNIQUE;
+DEFINE TABLE reltype SCHEMAFULL;
+DEFINE FIELD cardinality ON reltype TYPE string DEFAULT 'many_to_many';
+DEFINE FIELD created_at ON reltype TYPE datetime DEFAULT time::now();
+DEFINE FIELD from_property ON reltype TYPE none | string;
+DEFINE FIELD from_types ON reltype TYPE array<record<objtype>> DEFAULT [];
+DEFINE FIELD label ON reltype TYPE none | string;
+DEFINE FIELD name ON reltype TYPE string ASSERT $value != '';
+DEFINE FIELD to_types ON reltype TYPE array<record<objtype>> DEFAULT [];
+DEFINE INDEX reltype_name ON reltype FIELDS name UNIQUE;
 
 -- ==========================================================================
 -- THE GRAPH

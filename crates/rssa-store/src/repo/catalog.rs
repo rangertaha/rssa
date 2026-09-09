@@ -83,9 +83,9 @@ impl CatalogRepo<'_> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM entity_type ORDER BY name")
-            .query("SELECT * FROM relation_type ORDER BY name")
-            .query("SELECT * FROM property ORDER BY position")
+            .query("SELECT * FROM objtype ORDER BY name")
+            .query("SELECT * FROM reltype ORDER BY name")
+            .query("SELECT * FROM prop ORDER BY position")
             .await
             .map_err(|e| db_err("loading the catalog", e))?;
 
@@ -153,7 +153,7 @@ impl CatalogRepo<'_> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM shared_property ORDER BY name")
+            .query("SELECT * FROM sprop ORDER BY name")
             .await
             .map_err(|e| db_err("reading shared properties", e))?;
         let shared_rows: Vec<SharedPropertyRow> = res
@@ -185,7 +185,7 @@ impl CatalogRepo<'_> {
         let mut res = self
             .store
             .db()
-            .query("SELECT VALUE name FROM entity_type LIMIT 1")
+            .query("SELECT VALUE name FROM objtype LIMIT 1")
             .await
             .map_err(|e| db_err("checking for an existing catalog", e))?;
         let existing: Vec<String> = res
@@ -313,7 +313,7 @@ impl CatalogRepo<'_> {
         // EVERY statement here is `check()`ed, and that is not decoration.
         // `.await` on a `query()` yields `Ok` for a response carrying
         // statement-level errors — the errors are inside it, waiting to be
-        // asked for. Without the check, a `CREATE property` refused by an
+        // asked for. Without the check, a `CREATE prop` refused by an
         // `ASSERT` (an imported type with an empty property name is enough)
         // was discarded, and since the DELETE above had already run, the
         // property was gone: the import reported success, `Catalog::object`
@@ -322,7 +322,7 @@ impl CatalogRepo<'_> {
         // unchecked response; `writes_are_checked.rs` is the last.
         self.store
             .db()
-            .query("DELETE property WHERE owner = type::record($tb, $id)")
+            .query("DELETE prop WHERE owner = type::record($tb, $id)")
             .bind(("tb", owner_table.to_string()))
             .bind(("id", owner.to_string()))
             .await
@@ -334,7 +334,7 @@ impl CatalogRepo<'_> {
             self.store
                 .db()
                 .query(
-                    "CREATE property SET
+                    "CREATE prop SET
                        owner = type::record($tb, $oid), name = $name, kind = $kind,
                        required = $required, many = $many, column = $column,
                        position = $position, shared = $shared",

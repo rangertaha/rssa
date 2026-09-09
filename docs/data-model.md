@@ -13,7 +13,7 @@ distinction in the whole model:
 | Half | Tables | What it is |
 |---|---|---|
 | **Infrastructure** | `domain`, `uri`, `rule`, `run`, `topic` | What rssa crawls, how to read it, and how it went |
-| **The graph** | `entity_type`, `property`, `relation_type`, `object`, `link`, `tagged`, `located_in` | What it found |
+| **The graph** | `objtype`, `prop`, `reltype`, `object`, `link`, `tagged`, `located_in` | What it found |
 
 The first half is the crawl surface, and it reads as a chain:
 
@@ -105,7 +105,7 @@ sweep scanned the whole table, and the sweep is on by default.
 
 ## The entity graph
 
-**`entity_type`, `property`, `relation_type`** — the catalog: what an `article`
+**`objtype`, `prop`, `reltype`** — the catalog: what an `article`
 or a `person` *is*, and which of them may be connected. Definitions live in the
 database rather than a config file so an agent can declare a type over the API
 with the same idiom it uses to write the rules that fill it. Properties are
@@ -136,7 +136,7 @@ The column is `kind`, not `type`, because `type::` is SurrealQL's function
 namespace and every query here already writes `type::thing(...)`.
 
 **`link`** — one native `RELATION` table for object-to-object edges. A
-relationship's name and permitted endpoints come from `relation_type`, which is
+relationship's name and permitted endpoints come from `reltype`, which is
 data, so a table per relationship would be DDL generated from data.
 
 **`tagged`** — `object -> topic`. Its own relation because `topic` is curated
@@ -162,7 +162,7 @@ match. **Promotion** turns it into a `person` object and an `authored_by` edge,
 and reaches the *same* person object both times, because the key comes from the
 name.
 
-It is declared on the relationship, by `relation_type.from_property`:
+It is declared on the relationship, by `reltype.from_property`:
 
 | Relationship | From | Into | Key from |
 |---|---|---|---|

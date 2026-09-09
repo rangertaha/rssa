@@ -19,10 +19,11 @@ pub mod table {
     pub const SUBSCRIPTION: &str = "subscription";
     pub const OBJECT: &str = "object";
     pub const OBSERVATION: &str = "observation";
-    pub const ENTITY_TYPE: &str = "entity_type";
-    pub const RELATION_TYPE: &str = "relation_type";
-    pub const SHARED_PROPERTY: &str = "shared_property";
-    pub const JOB_RUN: &str = "job_run";
+    pub const ENTITY_TYPE: &str = "objtype";
+    pub const RELATION_TYPE: &str = "reltype";
+    pub const SHARED_PROPERTY: &str = "sprop";
+    pub const PROPERTY: &str = "prop";
+    pub const JOB_RUN: &str = "jrun";
 }
 
 /// The bare key of a record id, as the model stores it.

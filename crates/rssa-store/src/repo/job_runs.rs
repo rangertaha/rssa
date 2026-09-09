@@ -84,7 +84,7 @@ impl JobRuns<'_> {
         let mut res = self
             .store
             .db()
-            .query("CREATE job_run SET job = $job, args = $args, status = 'running' RETURN id")
+            .query("CREATE jrun SET job = $job, args = $args, status = 'running' RETURN id")
             .bind(("job", job.to_string()))
             .bind((
                 "args",
@@ -143,8 +143,10 @@ impl JobRuns<'_> {
     /// Recent invocations, newest first. Optionally for one job.
     pub async fn recent(&self, job: Option<&str>, limit: usize) -> Result<Vec<JobRun>> {
         let sql = match job {
-            Some(_) => "SELECT * FROM job_run WHERE job = $job ORDER BY started_at DESC, id DESC LIMIT $limit",
-            None => "SELECT * FROM job_run ORDER BY started_at DESC, id DESC LIMIT $limit",
+            Some(_) => {
+                "SELECT * FROM jrun WHERE job = $job ORDER BY started_at DESC, id DESC LIMIT $limit"
+            }
+            None => "SELECT * FROM jrun ORDER BY started_at DESC, id DESC LIMIT $limit",
         };
         let mut res = self
             .store
@@ -168,7 +170,7 @@ impl JobRuns<'_> {
             .store
             .db()
             .query(
-                "UPDATE job_run SET status = 'cancelled', finished_at = time::now(),
+                "UPDATE jrun SET status = 'cancelled', finished_at = time::now(),
                    error = 'the daemon stopped while this was running'
                  WHERE status = 'running' RETURN id",
             )
