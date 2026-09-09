@@ -27,6 +27,48 @@ where
     Option::<T>::deserialize(deserializer).map(Some)
 }
 
+#[cfg(test)]
+mod some_option_tests {
+    //! The three states, pinned.
+    //!
+    //! `nullable_patch_fields.rs` checks every nullable field APPLIES this;
+    //! nothing checked it does the right thing when applied, which would make
+    //! that guard a check that a name appears in an attribute.
+
+    use serde::Deserialize;
+
+    #[derive(Debug, Deserialize, Default)]
+    struct Patch {
+        #[serde(default, deserialize_with = "super::some_option")]
+        title: Option<Option<String>>,
+    }
+
+    fn parse(json: &str) -> Option<Option<String>> {
+        serde_json::from_str::<Patch>(json)
+            .expect("valid json")
+            .title
+    }
+
+    #[test]
+    fn absent_is_not_the_same_as_null() {
+        assert_eq!(parse("{}"), None, "absent: change nothing");
+        assert_eq!(parse(r#"{"title":null}"#), Some(None), "null: clear it");
+        assert_eq!(
+            parse(r#"{"title":"A name"}"#),
+            Some(Some("A name".into())),
+            "a value: set it"
+        );
+    }
+
+    #[test]
+    fn an_empty_string_is_a_value_and_not_a_clear() {
+        // Worth pinning because the two get conflated, and they must not be:
+        // `""` stored an empty title that `adopt_title` then refused to
+        // replace, leaving a feed permanently unnamed. Clearing is `null`.
+        assert_eq!(parse(r#"{"title":""}"#), Some(Some(String::new())));
+    }
+}
+
 mod domains;
 mod events;
 mod feeds;

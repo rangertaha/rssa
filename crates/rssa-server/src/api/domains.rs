@@ -68,7 +68,7 @@ pub struct UpdateRequest {
     /// The language this site publishes in, as a BCP-47 tag: `en`, `fr`,
     /// `pt-BR`. `null` clears it back to unknown, which is deliberately not the
     /// same as English.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "super::some_option")]
     pub lang: Option<Option<String>>,
 }
 
@@ -263,16 +263,29 @@ pub async fn scan(
     // a host, and the record is still authoritative for the key: `example.com:443`
     // rebuilt to a URL and re-derived would come back as `example.com` and
     // `ensure` would create a second record for one origin.
-    let target = match &request.url {
+    // Resolved FIRST, because the fallback below needs it.
+    let existing = find(&state, &id).await?;
+
+    let url = match &request.url {
         // Through `scan_url`, like the bare-host branch: parsing it directly
         // skipped the http(s) check, so `{"url": "ftp://…"}` was answered 200
         // and created a source the transport can never fetch.
         Some(explicit) => scan_url(explicit)?,
-        None => scan_url(&id)?,
+        // No URL given, so the page to scan is the site's front page — built
+        // from the RESOLVED domain's host, not from the path segment.
+        //
+        // `{id}` accepts an id, a host, or a URL on the site; `find` honours
+        // all three and this did not. Domain ids are database-generated, so
+        // scanning by an id taken straight out of `GET /api/v1/domains` built
+        // `https://<random token>/`, failed DNS, and answered 400 "cannot be
+        // fetched, so tracking it would create a source that fails on every
+        // poll" — about a site that is up and already tracked. Only the
+        // shipped client escaped it, by always passing a host.
+        None => match &existing {
+            Some(domain) => scan_url(&domain.host)?,
+            None => scan_url(&id)?,
+        },
     };
-
-    let existing = find(&state, &id).await?;
-    let url = target;
 
     let schedules = if request.schedules.is_empty() {
         state.engine.config.scheduler.default_schedules.clone()

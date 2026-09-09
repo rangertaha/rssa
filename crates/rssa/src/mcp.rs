@@ -232,7 +232,9 @@ pub struct SetDomainEnabledArgs {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ListObjects {
     /// Only objects of this entity type, e.g. `article` or `person`. Omit for
-    /// every kind. `list_types` reports what is declared.
+    /// every kind — each object carries its own `kind`, which is how to see
+    /// which types are actually in use. A kind no type declares is refused
+    /// rather than answered with an empty list, so a typo says so.
     pub kind: Option<String>,
     /// Only objects from this feed (URL or id).
     pub feed: Option<String>,

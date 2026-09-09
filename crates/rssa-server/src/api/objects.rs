@@ -34,13 +34,7 @@ pub async fn list(
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> ApiResult<Json<Vec<Object>>> {
-    // A kind that no type declares is a 404 rather than an empty list: the two
-    // look identical to a caller, and one of them is a typo.
-    if let Some(kind) = &query.kind {
-        if state.engine.store.types().get_type(kind).is_none() {
-            return Err(ApiError::not_found(format!("entity type `{kind}`")));
-        }
-    }
+    check_kind(&state, &query.kind)?;
 
     // Resolve a feed URL or id, and a topic name or id, so the client can pass
     // whichever it has.
@@ -125,27 +119,24 @@ pub async fn search(
         return Err(ApiError::bad_request("a search needs a query"));
     }
 
-    let names: Vec<String> = query
-        .topic
-        .as_deref()
-        .map(|t| t.split_whitespace().map(str::to_owned).collect())
-        .unwrap_or_default();
+    check_kind(&state, &query.kind)?;
 
+    // Resolved through `resolve_topic`, the same door `list` uses, so a topic
+    // ID works here too — `docs/api.md` promises "a topic by id, name, or
+    // slug" for every place one is named, and this one accepted only a name.
+    //
     // An unknown topic is an error, not an empty filter: silently searching
     // everything would look like the filter worked and matched nothing.
-    let topics = if names.is_empty() {
-        Vec::new()
-    } else {
-        state
-            .engine
-            .store
-            .topics()
-            .resolve_all(&names)
-            .await?
-            .into_iter()
-            .map(|t| t.id)
-            .collect()
-    };
+    let mut topics = Vec::new();
+    for name in query
+        .topic
+        .as_deref()
+        .map(str::split_whitespace)
+        .into_iter()
+        .flatten()
+    {
+        topics.push(resolve_topic(&state, name).await?);
+    }
 
     let hits = state
         .engine
@@ -208,6 +199,29 @@ pub async fn untag(
         .remove_topic(&object, &topic)
         .await?;
     Ok(Json(serde_json::json!({ "untagged": true })))
+}
+
+/// Refuse a `kind` no entity type declares.
+///
+/// # Why this is a function and not four lines in each handler
+///
+/// It WAS four lines in each handler, and only one handler had them. `list`
+/// refused an undeclared kind with a 404 and a comment explaining why — "the
+/// two look identical to a caller, and one of them is a typo" — while `search`,
+/// forty lines below in the same file, passed the same parameter straight to
+/// the store. `?kind=persson` therefore answered `200 []`, and an agent
+/// narrowing a search by entity type read that as "nothing matched" and stopped.
+///
+/// The two handlers filter the same resource by the same parameters and must
+/// answer the same way about them. Sharing the check is what makes that true by
+/// construction rather than by both authors remembering.
+fn check_kind(state: &AppState, kind: &Option<String>) -> ApiResult<()> {
+    if let Some(kind) = kind {
+        if state.engine.store.types().get_type(kind).is_none() {
+            return Err(ApiError::not_found(format!("entity type `{kind}`")));
+        }
+    }
+    Ok(())
 }
 
 async fn resolve_topic(state: &AppState, name: &str) -> ApiResult<rssa_core::model::TopicId> {
