@@ -263,28 +263,24 @@ pub async fn scan(
     // a host, and the record is still authoritative for the key: `example.com:443`
     // rebuilt to a URL and re-derived would come back as `example.com` and
     // `ensure` would create a second record for one origin.
-    // Resolved FIRST, because the fallback below needs it.
-    let existing = find(&state, &id).await?;
+    // Resolved FIRST, because the fallback below needs to know HOW it resolved.
+    let found = find_how(&state, &id).await?;
+    let resolved_by_id = found.as_ref().is_some_and(|(_, by_id)| *by_id);
+    let existing = found.map(|(domain, _)| domain);
 
     let url = match &request.url {
         // Through `scan_url`, like the bare-host branch: parsing it directly
         // skipped the http(s) check, so `{"url": "ftp://…"}` was answered 200
         // and created a source the transport can never fetch.
         Some(explicit) => scan_url(explicit)?,
-        // No URL given, so the page to scan is the site's front page — built
-        // from the RESOLVED domain's host, not from the path segment.
-        //
-        // `{id}` accepts an id, a host, or a URL on the site; `find` honours
-        // all three and this did not. Domain ids are database-generated, so
-        // scanning by an id taken straight out of `GET /api/v1/domains` built
-        // `https://<random token>/`, failed DNS, and answered 400 "cannot be
-        // fetched, so tracking it would create a source that fails on every
-        // poll" — about a site that is up and already tracked. Only the
-        // shipped client escaped it, by always passing a host.
-        None => match &existing {
-            Some(domain) => scan_url(&domain.host)?,
-            None => scan_url(&id)?,
-        },
+
+        // No URL in the body, so the page comes from `{id}` — see
+        // `page_to_scan`, which owns that rule and is tested on all three
+        // things that segment can be.
+        None => scan_url(page_to_scan(
+            &id,
+            resolved_by_id.then(|| existing.as_ref().expect("resolved by id").host.as_str()),
+        ))?,
     };
 
     let schedules = if request.schedules.is_empty() {
@@ -393,6 +389,31 @@ pub async fn scan(
     })))
 }
 
+/// Which string names the page to scan.
+///
+/// `{id}` accepts THREE things — a record id, a host, or any URL on the site —
+/// and the right answer differs for one of them. This function exists because
+/// getting it wrong has now happened twice, in opposite directions:
+///
+/// - **A host or a URL IS the page**, and must be used verbatim. Rebuilding it
+///   from the stored record loses the path, so
+///   `rssa feed scan https://example.com/blog/` scans the front page and
+///   reports it as already tracked with `/blog/` never looked at; and it loses
+///   the scheme and port, so a re-scan of `http://127.0.0.1:8080/` comes back
+///   as `https://…` and cannot be fetched at all. Worse, both only happen on
+///   the SECOND run, because the first has no record to rebuild from.
+/// - **A record id is not a page.** Ids are database-generated, so building a
+///   URL from one gives `https://<random token>/`, DNS fails, and the caller is
+///   told their site "cannot be fetched, so tracking it would create a source
+///   that fails on every poll" — about a site that is up and tracked. Only the
+///   shipped client escaped that, by always passing a host.
+///
+/// So the record's host is used only when the segment WAS a record id, which
+/// the caller establishes by looking it up as one.
+fn page_to_scan<'a>(segment: &'a str, host_if_resolved_by_id: Option<&'a str>) -> &'a str {
+    host_if_resolved_by_id.unwrap_or(segment)
+}
+
 /// The page to scan, from either a full URL or a bare host.
 ///
 /// A bare host gets `https://` and a root path; a full URL is used as given, so
@@ -445,19 +466,95 @@ fn normalize_host(input: &str) -> ApiResult<DomainKey> {
 /// SECOND record was created for one origin — the exact split `DomainKey`
 /// exists to prevent.
 pub(super) async fn find(state: &AppState, id: &str) -> ApiResult<Option<Domain>> {
+    Ok(find_how(state, id).await?.map(|(domain, _)| domain))
+}
+
+/// How `{id}` matched, alongside what it matched.
+///
+/// `true` means the segment was a RECORD ID rather than a host or a URL. Only
+/// `scan` needs to know, and it needs to badly — see [`page_to_scan`] — but it
+/// must not ask by repeating the id lookup itself: two resolvers over one
+/// segment is the shape that drifts, and this one already tries the id first.
+pub(super) async fn find_how(state: &AppState, id: &str) -> ApiResult<Option<(Domain, bool)>> {
     if let Some(domain) = state.engine.store.domains().get(&DomainId::new(id)).await? {
-        return Ok(Some(domain));
+        return Ok(Some((domain, true)));
     }
     // A malformed host is a bad request, not a missing site. Swallowing the
     // error here turned `GET /api/v1/domains/ftp://example.com/pub` from a 400
     // saying what is wrong with the string into a 404 saying there is no such
     // site — which there could not be, because that is not a site name.
     let key = normalize_host(id)?;
-    Ok(state.engine.store.domains().by_host(&key).await?)
+    Ok(state
+        .engine
+        .store
+        .domains()
+        .by_host(&key)
+        .await?
+        .map(|domain| (domain, false)))
 }
 
 pub(super) async fn resolve(state: &AppState, id: &str) -> ApiResult<Domain> {
     find(state, id)
         .await?
         .ok_or_else(|| ApiError::not_found(format!("domain `{id}`")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{page_to_scan, scan_url};
+
+    #[test]
+    fn a_url_or_host_in_the_path_segment_is_scanned_as_given() {
+        // `find_how` reports `false` for these — they matched by HOST, not by
+        // id — so the second argument is `None` and the segment stands.
+        //
+        // This is the regression this has had twice, in the direction that
+        // loses the caller's page. It only bites on the SECOND run, because the
+        // first has no record to rebuild from, so it presents as "scanning
+        // worked once and then started scanning the wrong page".
+        assert_eq!(
+            page_to_scan("https://example.com/blog/", None),
+            "https://example.com/blog/",
+            "the path the caller named must survive the site being tracked"
+        );
+        assert_eq!(
+            page_to_scan("http://127.0.0.1:8080/", None),
+            "http://127.0.0.1:8080/",
+            "so must the scheme and the port — rebuilt from a bare host this \
+             becomes https:// and cannot be fetched at all"
+        );
+        assert_eq!(page_to_scan("example.com", None), "example.com");
+    }
+
+    #[test]
+    fn a_record_id_is_replaced_by_the_host_it_names() {
+        // The other direction, and the one that made this a function. A domain
+        // id taken straight out of `GET /api/v1/domains` is a generated token,
+        // so scanning it built `https://<token>/` and 400'd about a site that
+        // was up and tracked.
+        assert_eq!(
+            page_to_scan("k3jf9xq2m1", Some("example.com")),
+            "example.com"
+        );
+    }
+
+    #[test]
+    fn the_three_cases_produce_the_urls_the_docs_promise() {
+        // End to end through `scan_url`, since that is what the handler does
+        // with the answer.
+        let url = |s: &str, host: Option<&str>| {
+            scan_url(page_to_scan(s, host))
+                .expect("a scannable page")
+                .to_string()
+        };
+        assert_eq!(
+            url("https://example.com/blog/", None),
+            "https://example.com/blog/"
+        );
+        assert_eq!(url("example.com", None), "https://example.com/");
+        assert_eq!(
+            url("k3jf9xq2m1", Some("example.com")),
+            "https://example.com/"
+        );
+    }
 }

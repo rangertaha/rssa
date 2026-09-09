@@ -86,17 +86,32 @@ fn query_chains(source: &str) -> Vec<(usize, String)> {
     out
 }
 
-/// Whether this `.query(` is the tail of a `let mut res = self.store.db()`.
+/// Whether this `.query(` is the tail of a `let … = self.store.db()` chain.
 ///
 /// The chain starts at `.query(`, several lines below the binding, so the
-/// binding has to be looked for rather than read off the front.
+/// binding has to be looked for rather than read off the front. Every line
+/// between must be a method-chain continuation — that is what makes it THIS
+/// chain's binding.
+///
+/// The first version accepted any `let` within five lines, which is a blind
+/// spot big enough to hide the exact defect this file exists to catch:
+/// `Runs::prune` has `let found = doomed.len();` two lines above an unbound
+/// `DELETE run`, and `Objects::prune_before` has `let ids = …` one line above
+/// its cascade. Delete the `.check()` from either and the guard stayed green.
 fn bound_above(source: &str, line: usize) -> bool {
-    let start = line.saturating_sub(6);
-    source
-        .lines()
-        .skip(start)
-        .take(line - start)
-        .any(|l| l.trim_start().starts_with("let "))
+    let lines: Vec<&str> = source.lines().collect();
+    // `line` is 1-indexed and names the `.query(` line itself.
+    let mut i = line - 1;
+    while i > 0 {
+        i -= 1;
+        let trimmed = lines[i].trim();
+        if trimmed.starts_with('.') {
+            continue;
+        }
+        // The head of the chain. A binding here owns this response.
+        return trimmed.starts_with("let ") && trimmed.contains('=');
+    }
+    false
 }
 
 #[test]

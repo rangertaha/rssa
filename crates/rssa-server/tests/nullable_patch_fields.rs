@@ -31,7 +31,26 @@ fn api_dir() -> PathBuf {
 }
 
 /// Every `Option<Option<…>>` field, as `file:line: name`, with whether the
-/// declaration immediately above it names `some_option`.
+/// attributes attached to it name `some_option`.
+///
+/// Attributes are accumulated FORWARD rather than walked backward from the
+/// field. Backward looks simpler and is wrong: it has to decide what counts as
+/// "still an attribute", and a rustfmt-wrapped one —
+///
+/// ```ignore
+/// #[serde(
+///     default,
+///     deserialize_with = "super::some_option"
+/// )]
+/// pub display_name: Option<Option<String>>,
+/// ```
+///
+/// — leaves `)]` on the line above the field, which matches nothing and ends
+/// the walk. The guard then failed the build for a field that was correct,
+/// which is the same defect as passing for one that is not: either way it is
+/// not reporting on the code.
+///
+/// Forward, tracking bracket depth, there is nothing to decide.
 fn nullable_fields() -> Vec<(String, bool)> {
     let mut out = Vec::new();
 
@@ -47,30 +66,32 @@ fn nullable_fields() -> Vec<(String, bool)> {
             .unwrap_or("?")
             .to_string();
 
-        let lines: Vec<&str> = source.lines().collect();
-        for (i, line) in lines.iter().enumerate() {
+        // The attributes seen since the last field, and how deep into an
+        // unclosed `#[…]` we currently are.
+        let mut pending = String::new();
+        let mut depth = 0usize;
+
+        for (i, line) in source.lines().enumerate() {
             let trimmed = line.trim();
-            // A struct FIELD, not a doc comment describing one and not
-            // `some_option`'s own signature — both of which name the type and
-            // neither of which is a field anybody can PATCH.
-            if !(trimmed.starts_with("pub ") && trimmed.contains(": Option<Option<")) {
+
+            if depth > 0 || trimmed.starts_with("#[") {
+                pending.push_str(trimmed);
+                depth += trimmed.matches('[').count() + trimmed.matches('(').count();
+                depth -= (trimmed.matches(']').count() + trimmed.matches(')').count()).min(depth);
                 continue;
             }
-            // The attributes attached to this field: everything directly above
-            // it that is an attribute or a doc comment.
-            let mut guarded = false;
-            for above in lines[..i].iter().rev() {
-                let above = above.trim();
-                if above.starts_with("#[") {
-                    guarded |= above.contains("some_option");
-                    continue;
-                }
-                if above.starts_with("///") || above.starts_with("//") {
-                    continue;
-                }
-                break;
+            if trimmed.starts_with("///") || trimmed.starts_with("//") || trimmed.is_empty() {
+                continue;
             }
-            out.push((format!("{name}:{}: {trimmed}", i + 1), guarded));
+
+            if trimmed.starts_with("pub ") && trimmed.contains(": Option<Option<") {
+                out.push((
+                    format!("{name}:{}: {trimmed}", i + 1),
+                    pending.contains("some_option"),
+                ));
+            }
+            // Any other real line ends the run of attributes.
+            pending.clear();
         }
     }
     out
