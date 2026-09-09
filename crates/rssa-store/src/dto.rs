@@ -22,7 +22,6 @@ pub mod table {
     pub const ENTITY_TYPE: &str = "objtype";
     pub const RELATION_TYPE: &str = "reltype";
     pub const SHARED_PROPERTY: &str = "sprop";
-    pub const PROPERTY: &str = "prop";
     pub const JOB_RUN: &str = "jrun";
 }
 

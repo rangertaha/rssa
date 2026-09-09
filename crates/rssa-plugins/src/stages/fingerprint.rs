@@ -159,14 +159,20 @@ impl Stage for Fingerprint {
             object.key = self.compute(object);
         }
 
-        // Two entries in one document can be the same story; collapse them here
-        // so the batch does not fight the unique index with itself.
-        let before = batch.objects.len();
-        let mut seen = std::collections::HashSet::new();
-        batch
-            .objects
-            .retain(|object| seen.insert(object.key.clone()));
-        batch.stats.merged += (before - batch.objects.len()) as u64;
+        // Two entries in one batch CAN share a key — the same story in one
+        // feed twice, or one article read by two downloaders on the same URI —
+        // and they are left alone.
+        //
+        // This used to collapse them, keeping the first and dropping the rest,
+        // which was safe only while the merge lane folded contributions before
+        // the pipeline saw them. It does not any more: both reach the store,
+        // and `Objects::upsert` combines them by key — the same code path a
+        // contribution arriving a week later takes.
+        //
+        // Dropping the second here would throw away exactly what the second
+        // downloader was run for: the feed carries the date and the guid, the
+        // page carries the full body, and "keep the first" keeps whichever
+        // happened to be listed first in the config.
 
         Ok(batch)
     }

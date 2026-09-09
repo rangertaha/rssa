@@ -542,194 +542,16 @@ pub fn merge(
     domain: &DomainId,
 ) -> Vec<Object> {
     let now = Utc::now();
-    // Insertion-ordered, so the output does not shuffle between runs.
-    let mut order: Vec<String> = Vec::new();
-    let mut groups: HashMap<String, Object> = HashMap::new();
-
-    for (downloader, raws) in contributions {
-        for raw in raws {
-            let key = identity(&raw);
-            match groups.get_mut(&key) {
-                Some(existing) => {
-                    fold(existing, raw);
-                    if !existing.provenance.contains(&downloader) {
-                        existing.provenance.push(downloader.clone());
-                    }
-                }
-                None => {
-                    order.push(key.clone());
-                    let mut item = to_object(raw, source, domain, now);
-                    item.provenance.push(downloader.clone());
-                    groups.insert(key, item);
-                }
-            }
-        }
-    }
-
-    order
+    contributions
         .into_iter()
-        .filter_map(|k| groups.remove(&k))
+        .flat_map(|(downloader, raws)| {
+            raws.into_iter().map(move |raw| {
+                let mut object = to_object(raw, source, domain, now);
+                object.provenance.push(downloader.clone());
+                object
+            })
+        })
         .collect()
-}
-
-/// The key two downloaders must agree on for their items to merge.
-fn identity(raw: &RawItem) -> String {
-    if let Some(url) = raw.url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
-        // Compare without a fragment or trailing slash, so the feed's link and
-        // the scraper's href match even before the `normalize` stage runs.
-        let trimmed = url.split('#').next().unwrap_or(url);
-        return format!("u\x1f{}", trimmed.trim_end_matches('/'));
-    }
-    if let Some(guid) = raw.guid.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
-        return format!("g\x1f{guid}");
-    }
-    format!(
-        "t\x1f{}",
-        raw.title.as_deref().unwrap_or("").trim().to_lowercase()
-    )
-}
-
-/// Merge one raw item into an item already in the group.
-///
-/// The rule is "prefer the richer value": a longer body beats a truncated one,
-/// a present field beats an absent one, the earliest publication date wins
-/// because that is when the story actually appeared.
-fn fold(object: &mut Object, raw: RawItem) {
-    /// Take the new value when it is longer AND what is there looks cut off.
-    ///
-    /// This is the whole point of running a scraper alongside a feed: the feed
-    /// truncates the body and the scraper does not.
-    ///
-    /// The truncation check is not optional, and leaving it out here was a real
-    /// divergence. `Objects::upsert` folds through
-    /// `rssa_core::merge::merge_properties`, whose `Policy::Longer` replaces
-    /// only when the incumbent shows the marks of truncation — and both that
-    /// function and this file's callers describe the two as ONE policy, "so two
-    /// contributions combine the same way whether they meet in one run or a
-    /// week apart". They did not: within a batch, plain "longest wins" let an
-    /// HTML scrape carrying the nav and the related-stories rail overwrite a
-    /// complete `<content:encoded>` body, while the identical pair meeting at
-    /// the store one run later kept the feed's text.
-    ///
-    /// It calls the shared predicate rather than restating it, because a second
-    /// copy of "does this look truncated" is a second copy that will drift.
-    fn prefer_longer(object: &mut Object, name: &str, candidate: Option<String>) {
-        let Some(candidate) = candidate.filter(|c| !c.trim().is_empty()) else {
-            return;
-        };
-        match object.text(name) {
-            None => object.set_text(name, candidate),
-            Some(existing) if existing.trim().is_empty() => object.set_text(name, candidate),
-            Some(existing) => {
-                if candidate.len() > existing.len() && rssa_core::merge::looks_truncated(existing) {
-                    object.set_text(name, candidate);
-                }
-            }
-        }
-    }
-
-    /// Take the new value only when there is nothing there.
-    fn fill_if_absent(object: &mut Object, name: &str, candidate: Option<String>) {
-        let Some(candidate) = candidate.filter(|c| !c.trim().is_empty()) else {
-            return;
-        };
-        if object.text(name).is_none_or(|e| e.trim().is_empty()) {
-            object.set_text(name, candidate);
-        }
-    }
-
-    fill_if_absent(object, "title", raw.title);
-    prefer_longer(object, "summary", raw.summary);
-    prefer_longer(object, "content", raw.content);
-    let image = lead_image(&raw.media);
-    let modified = modified_at(raw.published, raw.updated);
-
-    fill_if_absent(object, "author", raw.author);
-    fill_if_absent(object, "guid", raw.guid);
-    fill_if_absent(object, "image", image);
-
-    // The LATEST modification wins, which is the opposite of the rule for
-    // publication below and for the same reason: publication is when the story
-    // appeared and cannot move, while a modification is the most recent time
-    // anybody changed it.
-    if let Some(modified) = modified.and_then(|m| chrono::DateTime::parse_from_rfc3339(&m).ok()) {
-        let modified = modified.with_timezone(&Utc);
-        let winner = match object
-            .text("modified_at")
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.with_timezone(&Utc))
-        {
-            Some(existing) => existing.max(modified),
-            None => modified,
-        };
-        object.set_text("modified_at", winner.to_rfc3339());
-    }
-
-    // The EARLIEST publication date wins, because that is when the story
-    // actually appeared — a second downloader seeing it later has not moved it.
-    if let Some(published) = raw.published {
-        let existing = object
-            .text("published_at")
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.with_timezone(&Utc));
-        let winner = match existing {
-            Some(existing) => existing.min(published),
-            None => published,
-        };
-        object.set_text("published_at", winner.to_rfc3339());
-    }
-
-    if !raw.categories.is_empty() {
-        let mut categories: Vec<String> = match object.properties.get("categories") {
-            Some(PropertyValue::List(values)) => values
-                .iter()
-                .filter_map(|v| match v {
-                    PropertyValue::Text(t) => Some(t.clone()),
-                    _ => None,
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        for category in raw.categories {
-            if !category.trim().is_empty() && !categories.contains(&category) {
-                categories.push(category);
-            }
-        }
-        object.properties.insert(
-            "categories".to_string(),
-            PropertyValue::List(categories.into_iter().map(PropertyValue::Text).collect()),
-        );
-    }
-
-    // Media rides in `extra`: it is structured, undeclared, and nothing
-    // searches it. Union by url, so two downloaders reporting the same
-    // enclosure do not double it.
-    if !raw.media.is_empty() {
-        let mut media: Vec<serde_json::Value> = object
-            .extra
-            .get("media")
-            .and_then(|m| m.as_array().cloned())
-            .unwrap_or_default();
-        for candidate in raw.media {
-            let Ok(candidate) = serde_json::to_value(&candidate) else {
-                continue;
-            };
-            let url = candidate.get("url").and_then(|u| u.as_str());
-            let already = media
-                .iter()
-                .any(|m| url.is_some() && m.get("url").and_then(|u| u.as_str()) == url);
-            if !already {
-                media.push(candidate);
-            }
-        }
-        object
-            .extra
-            .insert("media".to_string(), serde_json::Value::Array(media));
-    }
-
-    for (k, v) in raw.extra {
-        object.extra.entry(k).or_insert(v);
-    }
 }
 
 /// The item's own picture, if the feed named one.
@@ -858,76 +680,99 @@ fn to_object(raw: RawItem, uri: &UriId, domain: &DomainId, now: chrono::DateTime
 }
 
 #[cfg(test)]
-mod fold_tests {
-    //! The merge lane and the store must fold the same way.
+mod contributions_are_not_folded_here {
+    //! Two downloaders' items both leave this lane.
     //!
-    //! Two contributions for one story can meet in two places: in the lane,
-    //! when a URI names several downloaders and they finish in the same run;
-    //! or at the store, when a later run's contribution is folded into the
-    //! stored object by `Objects::upsert`. `upsert`'s doc says they are the
-    //! same policy, "so two contributions combine the same way whether they
-    //! meet in one run or a week apart".
+    //! # Why the fold went
     //!
-    //! They were not. The store went through `rssa_core::merge`, whose
-    //! `Policy::Longer` replaces only when the incumbent looks truncated; the
-    //! lane had a private `prefer_longer` that was plain "longest wins". So a
-    //! feed and an HTML scrape of the same article produced one object when
-    //! they arrived together and a different one when they did not.
+    //! This lane used to group a run's items by identity and combine them in
+    //! memory before the pipeline saw them. `Objects::upsert` combines them
+    //! again at the store, by `key`, when a later contribution arrives — so
+    //! the same question was answered by two functions, and both files
+    //! described them as one policy.
+    //!
+    //! They had already drifted: the lane was plain "longest wins" while the
+    //! store refused to replace a body that did not look truncated. Two
+    //! contributions for one article therefore produced a different object
+    //! depending on whether they arrived together or a week apart.
+    //!
+    //! The store's is the one that has to exist — a contribution arriving next
+    //! week cannot be folded in memory — so this one is the one that goes.
+    //! Both items now flow through and meet at the store, which is the single
+    //! implementation, exercised by every path rather than by one of them.
 
-    use super::fold;
-    use rssa_core::model::{Object, RawItem};
+    use super::merge;
+    use rssa_core::model::{DomainId, RawItem, UriId};
 
-    /// The clean body a feed's `<content:encoded>` carries.
-    const CLEAN: &str = "The council met on Tuesday to discuss the proposal, which \
-                         would rezone the eastern quarter for housing.";
-
-    /// The same article scraped from the page, with the furniture attached.
-    const WITH_FURNITURE: &str = "Skip to content. Menu. Search. The council met on \
-                                  Tuesday to discuss the proposal, which would rezone \
-                                  the eastern quarter for housing. Related stories. \
-                                  Sign up for our newsletter. Cookie notice.";
-
-    fn article(content: &str) -> Object {
-        let mut object = Object::empty("article");
-        object.set_text("content", content.to_string());
-        object
-    }
-
-    fn contribution(content: &str) -> RawItem {
+    fn item(url: &str, content: Option<&str>) -> RawItem {
         RawItem {
-            content: Some(content.to_string()),
+            url: Some(url.to_string()),
+            title: Some("Fed holds rates steady".into()),
+            content: content.map(str::to_string),
             ..Default::default()
         }
     }
 
     #[test]
-    fn a_longer_scrape_does_not_replace_a_complete_body() {
-        // "Longest wins" traded the good text for the furniture on every feed
-        // that ships full content — which is most of the ones worth crawling.
-        let mut object = article(CLEAN);
-        fold(&mut object, contribution(WITH_FURNITURE));
-        assert_eq!(
-            object.text("content"),
-            Some(CLEAN),
-            "the feed's complete body must survive an HTML scrape of the same \
-             article that is longer only because it carries the nav"
+    fn one_article_seen_by_two_downloaders_yields_two_objects() {
+        let out = merge(
+            vec![
+                (
+                    "feed".to_string(),
+                    vec![item("https://example.com/a", Some("A teaser"))],
+                ),
+                (
+                    "html".to_string(),
+                    vec![item("https://example.com/a", Some("The whole body."))],
+                ),
+            ],
+            &UriId::new("u"),
+            &DomainId::new("d"),
         );
+
+        assert_eq!(
+            out.len(),
+            2,
+            "both contributions reach the store, which is where they combine"
+        );
+        // `fingerprint` gives them the same key, and `upsert` folds the second
+        // into the first — the same code path a contribution arriving a week
+        // later takes.
+        assert_eq!(out[0].provenance, vec!["feed".to_string()]);
+        assert_eq!(out[1].provenance, vec!["html".to_string()]);
     }
 
     #[test]
-    fn a_longer_body_still_replaces_a_truncated_one() {
-        // The reason `prefer_longer` exists at all, and it must still work:
-        // a feed teaser stopping mid-sentence is what the page's text is for.
-        let teaser = "The council met on Tuesday to discuss the proposal, which would";
-        let mut object = article(teaser);
-        fold(&mut object, contribution(CLEAN));
-        assert_eq!(object.text("content"), Some(CLEAN));
-    }
+    fn the_order_items_arrived_in_is_the_order_they_leave_in() {
+        // Not incidental: it decides which contribution `upsert` sees first,
+        // and therefore which one is the incumbent the merge policy compares
+        // against.
+        let out = merge(
+            vec![
+                (
+                    "feed".to_string(),
+                    vec![
+                        item("https://example.com/a", None),
+                        item("https://example.com/b", None),
+                    ],
+                ),
+                (
+                    "html".to_string(),
+                    vec![item("https://example.com/c", None)],
+                ),
+            ],
+            &UriId::new("u"),
+            &DomainId::new("d"),
+        );
 
-    #[test]
-    fn a_body_arrives_when_there_was_none() {
-        let mut object = Object::empty("article");
-        fold(&mut object, contribution(CLEAN));
-        assert_eq!(object.text("content"), Some(CLEAN));
+        let urls: Vec<&str> = out.iter().filter_map(|o| o.text("url")).collect();
+        assert_eq!(
+            urls,
+            vec![
+                "https://example.com/a",
+                "https://example.com/b",
+                "https://example.com/c"
+            ]
+        );
     }
 }
