@@ -78,7 +78,6 @@ fn a_use_naming_no_shared_declaration_is_refused() {
                 required: false,
                 many: false,
                 column: None,
-                merge: None,
                 shared: true,
             }],
         }],

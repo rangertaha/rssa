@@ -907,21 +907,14 @@ impl Objects<'_> {
         })?;
 
         let mut properties = current.properties.clone();
-        // BY THE TYPE, not by the property's name. The catalog is read once at
-        // startup and the type is whatever this object says it is, so a `person`
-        // an agent declared merges by the same rules `article` does.
-        let catalog = self.store.types();
-        let declared = catalog
-            .get_type(typed.kind())
-            .map(|t| t.properties.as_slice())
-            .unwrap_or_default();
-        rssa_core::merge::merge_properties(&mut properties, typed.properties().clone(), declared);
+        rssa_core::merge::merge_properties(&mut properties, typed.properties().clone());
         if properties == current.properties {
             // Nothing new. The common case on a re-poll, and worth not writing:
             // an UPDATE here would touch every row of every feed on every hour.
             return Ok((existing, Upserted::Unchanged));
         }
 
+        let catalog = self.store.types();
         let merged = catalog
             .object(typed.kind(), properties)
             .map_err(|e| Error::Invalid(e.to_string()))?;

@@ -73,7 +73,6 @@ DEFINE TABLE property SCHEMAFULL;
 DEFINE FIELD column ON property TYPE none | string;
 DEFINE FIELD kind ON property TYPE string ASSERT $value != '';
 DEFINE FIELD many ON property TYPE bool DEFAULT false;
-DEFINE FIELD merge ON property TYPE none | string;
 DEFINE FIELD name ON property TYPE string ASSERT $value != '';
 DEFINE FIELD owner ON property TYPE record<entity_type | relation_type>;
 DEFINE FIELD position ON property TYPE int DEFAULT 0;
