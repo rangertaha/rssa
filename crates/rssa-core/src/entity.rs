@@ -1026,6 +1026,13 @@ fn scalar_matches(kind: PropertyKind, value: &PropertyValue) -> bool {
 /// Four types, because they are what a news crawler actually finds. `article`
 /// is what rules build from a page; the other three are what a later stage will
 /// pull out of an article's text.
+/// The type a crawl of a news site produces, and what a downloader's fixed
+/// vocabulary maps onto.
+///
+/// Named rather than written out at each use: it is the one place a "kind" is
+/// assumed rather than read from a record, so it should be findable.
+pub const ARTICLE: &str = "article";
+
 pub fn default_catalog() -> Catalog {
     fn prop(name: &str, kind: PropertyKind, column: Option<Column>) -> PropertyDef {
         PropertyDef {

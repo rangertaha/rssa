@@ -94,6 +94,10 @@ fn an_updated_date_before_publication_is_still_reported() {
     // orders on this.
     let published = at("2026-09-08T17:00:00Z");
     let updated = at("2026-09-08T09:00:00Z");
+    // `+00:00` here and `Z` on a stored object: this helper is an intermediate
+    // that hands a string to the datetime normalizer, which is what settles the
+    // spelling. Asserting the normalizer's output here would be testing the
+    // normalizer twice and this function not at all.
     assert_eq!(
         modified_at(Some(published), Some(updated)).as_deref(),
         Some("2026-09-08T09:00:00+00:00")
@@ -123,12 +127,85 @@ fn the_object_a_feed_item_becomes_carries_both() {
         object.text("image"),
         Some("https://cdn.example.com/lead.jpg")
     );
+    // `Z`, not `+00:00`. A downloader's dates go through the same kind
+    // normalizer an extraction rule's do, so one instant has one spelling
+    // whichever path produced it — which is the whole point of normalizing a
+    // date. This used to be `+00:00` here and `Z` from a rule.
+    assert_eq!(object.text("modified_at"), Some("2026-09-08T17:30:00Z"));
+    assert_eq!(object.text("published_at"), Some("2026-09-08T09:00:00Z"));
+}
+
+#[test]
+fn a_downloader_item_goes_through_the_same_door_a_rule_does() {
+    // `to_object` used to build the properties map by hand: nine `set` calls
+    // naming nine properties, with no way for a downloader to name a
+    // relationship and no report when a key matched nothing.
+    //
+    // It now maps `RawItem` onto an ITEM — whose keys are the type's own
+    // property names — and hands that to `item::transform`, the door the
+    // extraction-rule path already used. What this asserts is that the mapping
+    // survived the change, and that dates arrive normalized rather than in
+    // whatever shape the parser happened to produce.
+    let raw = RawItem {
+        url: Some("https://example.com/a".into()),
+        guid: Some("tag:example.com,2026:1".into()),
+        title: Some("A story".into()),
+        summary: Some("A teaser.".into()),
+        content: Some("The whole body.".into()),
+        author: Some("Jane Smith".into()),
+        published: Some(at("2026-09-08T09:00:00Z")),
+        updated: Some(at("2026-09-08T17:30:00Z")),
+        categories: vec!["Politics".into(), "UK".into()],
+        media: vec![media(MediaKind::Image, "https://cdn.example.com/lead.jpg")],
+        extra: Default::default(),
+    };
+
+    let object = rssa_server::engine::merge::object_for_test(raw);
+
+    assert_eq!(object.kind, "article");
+    assert_eq!(object.text("title"), Some("A story"));
+    assert_eq!(object.text("guid"), Some("tag:example.com,2026:1"));
+    assert_eq!(object.text("author"), Some("Jane Smith"));
+    assert_eq!(object.text("summary"), Some("A teaser."));
+    assert_eq!(object.text("content"), Some("The whole body."));
     assert_eq!(
-        object.text("modified_at"),
-        Some("2026-09-08T17:30:00+00:00")
+        object.text("image"),
+        Some("https://cdn.example.com/lead.jpg")
     );
+
+    // Normalized on the way in, so one instant has one spelling whichever path
+    // produced it.
+    assert_eq!(object.text("published_at"), Some("2026-09-08T09:00:00Z"));
+    assert_eq!(object.text("modified_at"), Some("2026-09-08T17:30:00Z"));
+
+    // `categories` declares `many`, so the item's list stays a list rather
+    // than collapsing to its first entry.
+    match object.properties.get("categories") {
+        Some(rssa_core::entity::PropertyValue::List(values)) => assert_eq!(values.len(), 2),
+        other => panic!("categories must be a list, got {other:?}"),
+    }
+
+    // `media` is not a declared property and stays in the untyped scratch
+    // space, which is the one thing that did NOT move into the item.
+    assert!(object.extra.contains_key("media"));
+}
+
+#[test]
+fn a_relative_image_is_resolved_against_the_item_it_came_from() {
+    // A feed can carry a relative enclosure, and the entry's own link is the
+    // only thing it is relative to. Resolving it later means resolving it
+    // against nothing — the crawl that knew has finished.
+    let raw = RawItem {
+        url: Some("https://example.com/news/a".into()),
+        title: Some("A story".into()),
+        media: vec![media(MediaKind::Image, "/img/lead.jpg")],
+        ..Default::default()
+    };
+
+    let object = rssa_server::engine::merge::object_for_test(raw);
     assert_eq!(
-        object.text("published_at"),
-        Some("2026-09-08T09:00:00+00:00")
+        object.text("image"),
+        Some("https://example.com/img/lead.jpg"),
+        "a `url` property is resolved against the item's own address"
     );
 }

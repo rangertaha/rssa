@@ -17,11 +17,11 @@
 
 use chrono::Utc;
 use rssa_core::bus::{DownloadResult, Event, EventBus, SchedulerCmd};
-use rssa_core::entity::PropertyValue;
+use rssa_core::entity::{Catalog, PropertyValue};
 use rssa_core::model::Object;
 use rssa_core::model::{DomainId, RawItem, RunStatus, UriId};
 use rssa_core::plugin::{Batch, BatchStats};
-use std::collections::BTreeMap;
+use rssa_plugins::item::Item;
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -230,7 +230,10 @@ pub async fn run(
             .iter()
             .map(|(_, items)| items.len() as u64)
             .sum();
-        let mut items = merge(contributions, &source, &domain);
+        // Read per batch from the store, like everything else derived, so a
+        // type written at runtime takes effect without a restart.
+        let catalog = store.types();
+        let mut items = merge(contributions, &source, &domain, &catalog);
 
         // The site's own language, when it has one, before the pipeline runs.
         //
@@ -540,13 +543,14 @@ pub fn merge(
     contributions: Vec<(String, Vec<RawItem>)>,
     source: &UriId,
     domain: &DomainId,
+    catalog: &Catalog,
 ) -> Vec<Object> {
     let now = Utc::now();
     contributions
         .into_iter()
         .flat_map(|(downloader, raws)| {
             raws.into_iter().map(move |raw| {
-                let mut object = to_object(raw, source, domain, now);
+                let mut object = to_object(raw, source, domain, now, catalog);
                 object.provenance.push(downloader.clone());
                 object
             })
@@ -615,68 +619,132 @@ pub fn object_for_test(raw: RawItem) -> Object {
         &UriId::new("u"),
         &DomainId::new("d"),
         chrono::Utc::now(),
+        &rssa_core::entity::default_catalog(),
     )
 }
 
-fn to_object(raw: RawItem, uri: &UriId, domain: &DomainId, now: chrono::DateTime<Utc>) -> Object {
+/// A downloader's fixed vocabulary, as an item.
+///
+/// # Why this is an item and not an object
+///
+/// A `RawItem` is what every downloader produces — a feed entry, a scraped
+/// page, a JSON record all arrive shaped the same way, because a parser has to
+/// target something fixed. Its fields are named for what they MEAN, and an
+/// item's keys are the property names of a type, so the mapping is one place
+/// and one place only: here.
+///
+/// Everything after it goes through [`rssa_plugins::item::transform`], the same
+/// door the extraction-rule path uses. That is what makes relationship keys and
+/// unknown keys work for downloaders too, rather than only for rules.
+///
+/// # Values are normalized on the way in
+///
+/// A feed's `<content:encoded>` is raw HTML and its `<pubDate>` is RFC 2822.
+/// The rules path normalizes in `fields`, with the rule and the document both
+/// in hand; this path has no rule and no document, so it normalizes here,
+/// against each target property's declared kind. Either way an item is clean
+/// before anything else sees it.
+fn to_item(raw: RawItem, catalog: &Catalog, now: chrono::DateTime<Utc>) -> Item {
     let image = lead_image(&raw.media);
     let modified = modified_at(raw.published, raw.updated);
-    let mut properties: BTreeMap<String, PropertyValue> = BTreeMap::new();
-    let mut set = |name: &str, value: Option<String>| {
-        if let Some(value) = value {
-            if !value.is_empty() {
-                properties.insert(name.to_string(), PropertyValue::Text(value));
-            }
+    let published = raw.published.or(raw.updated).map(|d| d.to_rfc3339());
+
+    // Resolving relative URLs needs the page they came from, and a downloader's
+    // item carries its own address. Anything relative in a feed is relative to
+    // the entry's link.
+    let base = raw.url.as_deref().and_then(|u| url::Url::parse(u).ok());
+    let ctx = rssa_plugins::normalizers::Context { base, now };
+
+    let kind = rssa_core::entity::ARTICLE;
+    let mut item = Item::new(kind);
+
+    let set = |item: &mut Item, name: &str, value: Option<String>| {
+        let Some(value) = value.filter(|v| !v.trim().is_empty()) else {
+            return;
+        };
+        // By the target property's KIND, which is what the type declares it to
+        // be. A property the type does not have normalizes as nothing and is
+        // carried through unchanged, so `transform` can report the key rather
+        // than this silently dropping it.
+        let normalized = catalog
+            .get_type(kind)
+            .and_then(|t| t.properties.iter().find(|p| p.name == name))
+            .and_then(|p| rssa_plugins::normalizers::normalize(p.kind, &value, &ctx))
+            .map(|v| match v {
+                PropertyValue::Text(s) => serde_json::Value::String(s),
+                PropertyValue::Int(i) => serde_json::Value::from(i),
+                PropertyValue::Float(f) => serde_json::Value::from(f),
+                PropertyValue::Bool(b) => serde_json::Value::Bool(b),
+                PropertyValue::List(_) => serde_json::Value::Null,
+            })
+            .unwrap_or(serde_json::Value::String(value));
+        if !normalized.is_null() {
+            item.fields.insert(name.to_string(), normalized);
         }
     };
 
-    set("title", raw.title);
-    set("url", raw.url);
-    set("summary", raw.summary);
-    set("content", raw.content);
-    set("author", raw.author);
-    set("guid", raw.guid);
-    set("image", image);
-    set("modified_at", modified);
-    set(
-        "published_at",
-        raw.published.or(raw.updated).map(|d| d.to_rfc3339()),
-    );
+    set(&mut item, "title", raw.title);
+    set(&mut item, "url", raw.url);
+    set(&mut item, "summary", raw.summary);
+    set(&mut item, "content", raw.content);
+    set(&mut item, "author", raw.author);
+    set(&mut item, "guid", raw.guid);
+    set(&mut item, "image", image);
+    set(&mut item, "modified_at", modified);
+    set(&mut item, "published_at", published);
+
     if !raw.categories.is_empty() {
-        properties.insert(
+        item.fields.insert(
             "categories".to_string(),
-            PropertyValue::List(
+            serde_json::Value::Array(
                 raw.categories
                     .into_iter()
-                    .map(PropertyValue::Text)
+                    .map(serde_json::Value::String)
                     .collect(),
             ),
         );
     }
 
-    let mut extra = raw.extra;
+    item
+}
+
+/// Turn one downloader's item into an object.
+fn to_object(
+    raw: RawItem,
+    uri: &UriId,
+    domain: &DomainId,
+    now: chrono::DateTime<Utc>,
+    catalog: &Catalog,
+) -> Object {
+    // `media` and anything a plugin added stay in `extra`: they are not
+    // declared properties, and `extra` is the untyped scratch space for values
+    // the catalog does not describe.
+    let mut extra = raw.extra.clone();
     if !raw.media.is_empty() {
         if let Ok(media) = serde_json::to_value(&raw.media) {
             extra.insert("media".to_string(), media);
         }
     }
 
-    Object {
-        id: None,
-        kind: "article".to_string(),
-        // Filled in by the `fingerprint` stage, and unique in the database.
-        key: String::new(),
-        uri: uri.clone(),
-        domain: domain.clone(),
-        properties,
-        property_source: BTreeMap::new(),
-        fetched_at: now,
-        topics: Vec::new(),
-        provenance: Vec::new(),
-        read: false,
-        starred: false,
-        extra,
+    let item = to_item(raw, catalog, now);
+    let built =
+        rssa_plugins::item::transform(&item, catalog, rssa_plugins::item::Origin { uri, domain });
+
+    if !built.unknown.is_empty() {
+        // A downloader producing a key the type has no place for. Not fatal —
+        // the rest of the item is fine — but it is a mapping that has fallen
+        // out of step with the catalog, and silence is how that persists.
+        tracing::debug!(
+            keys = ?built.unknown,
+            "downloader item carried keys `{}` does not declare",
+            item.kind
+        );
     }
+
+    let mut object = built.object;
+    object.extra = extra;
+    object.fetched_at = now;
+    object
 }
 
 #[cfg(test)]
@@ -728,6 +796,7 @@ mod contributions_are_not_folded_here {
             ],
             &UriId::new("u"),
             &DomainId::new("d"),
+            &rssa_core::entity::default_catalog(),
         );
 
         assert_eq!(
@@ -763,6 +832,7 @@ mod contributions_are_not_folded_here {
             ],
             &UriId::new("u"),
             &DomainId::new("d"),
+            &rssa_core::entity::default_catalog(),
         );
 
         let urls: Vec<&str> = out.iter().filter_map(|o| o.text("url")).collect();
