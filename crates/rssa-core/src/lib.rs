@@ -12,6 +12,7 @@
 //! ```
 
 pub mod bus;
+pub mod classify;
 pub mod config;
 pub mod entity;
 pub mod error;
@@ -21,5 +22,6 @@ pub mod plugin;
 pub mod portable;
 pub mod registry;
 pub mod schedule;
+pub mod vector;
 
 pub use error::{Error, Result};

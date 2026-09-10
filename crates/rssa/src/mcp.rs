@@ -299,6 +299,41 @@ pub struct RenameTopicArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListMappings {
+    /// `unreviewed` (the queue), `valid` or `invalid`. Omit for every row.
+    pub status: Option<String>,
+    /// `proposed`, `mapped`, `created` or `none`.
+    pub decision: Option<String>,
+    /// Only values of this property, e.g. `author`.
+    pub property: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct MappingRef {
+    /// The mapping's id, as `list_mappings` reports it.
+    pub mapping: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ReviewMapping {
+    /// The mapping's id.
+    pub mapping: String,
+    /// Whether the value names an object. `false` says it names nothing, or
+    /// that what the classifier did with it was wrong.
+    pub valid: bool,
+    /// The object the value names, from the mapping's `candidates` or from
+    /// `search`. Give this OR `kind`.
+    pub target: Option<String>,
+    /// The kind to create an object of, when no object exists for it yet.
+    pub kind: Option<String>,
+    /// The relationship from the item's kind to the target. Needed only when
+    /// the catalog has more than one to the target's kind.
+    pub relation: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct TagArgs {
     /// The object's id.
     pub object: String,
@@ -420,6 +455,56 @@ impl Rssa {
     #[tool(annotations(read_only_hint = true, title = "Server stats"))]
     async fn stats(&self) -> Result<CallToolResult, ErrorData> {
         ok(self.client.stats().await.map_err(failed)?)
+    }
+
+    /// The review queue: values items carried (a byline, a publisher, a
+    /// place) and what the classifier made of each — linked to an object,
+    /// made into one, or proposed with the nearest candidates for you to
+    /// decide. Reviewing with `review_mapping` is how the classifier learns.
+    #[tool(annotations(read_only_hint = true, title = "List mappings"))]
+    async fn list_mappings(
+        &self,
+        Parameters(args): Parameters<ListMappings>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let decision = match args.decision.as_deref() {
+            Some(d) => Some(rssa_core::model::MappingDecision::parse(d).ok_or_else(|| {
+                ErrorData::invalid_params(
+                    "decision must be proposed, mapped, created or none".to_string(),
+                    None,
+                )
+            })?),
+            None => None,
+        };
+        let rows = self
+            .client
+            .mappings(&rssa_core::model::MappingFilter {
+                status: args.status,
+                decision,
+                property: args.property,
+                limit: args.limit.unwrap_or(50),
+                offset: args.offset.unwrap_or(0),
+            })
+            .await
+            .map_err(failed)?;
+        ok(rows)
+    }
+
+    /// One mapping in full: the value, where it was seen, the topics it was
+    /// seen with, the nearest objects with their similarity, and what the
+    /// classifier predicted.
+    #[tool(annotations(read_only_hint = true, title = "Get a mapping"))]
+    async fn get_mapping(
+        &self,
+        Parameters(args): Parameters<MappingRef>,
+    ) -> Result<CallToolResult, ErrorData> {
+        ok(self.client.mapping(&args.mapping).await.map_err(failed)?)
+    }
+
+    /// The classifier's models — trained or not, on how many reviews, how
+    /// accurate held-out — and the size of the review queue.
+    #[tool(annotations(read_only_hint = true, title = "Classifier status"))]
+    async fn classifier(&self) -> Result<CallToolResult, ErrorData> {
+        ok(self.client.classifier().await.map_err(failed)?)
     }
 
     // ---- writing -------------------------------------------------------
@@ -621,6 +706,46 @@ impl Rssa {
             .await
             .map_err(failed)?;
         ok(object)
+    }
+
+    /// Say what a value means. `valid` with a `target` links every object
+    /// that carried the value to it; `valid` with a `kind` (and a `relation`
+    /// if the catalog has several) creates the object first; `valid: false`
+    /// says the value names nothing, and takes back an edge the classifier
+    /// made. Refused, with the reason, when the catalog cannot apply it.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        title = "Review a mapping"
+    ))]
+    async fn review_mapping(
+        &self,
+        Parameters(args): Parameters<ReviewMapping>,
+    ) -> Result<CallToolResult, ErrorData> {
+        let review = rssa_core::model::Review {
+            valid: args.valid,
+            target: args.target.map(rssa_core::model::ObjectId::new),
+            kind: args.kind,
+            relation: args.relation,
+        };
+        ok(self
+            .client
+            .review_mapping(&args.mapping, &review)
+            .await
+            .map_err(failed)?)
+    }
+
+    /// Refit the classifier on every reviewed mapping. Each model is scored
+    /// held-out and replaces the live one only if it is not worse; the
+    /// result says what happened to each.
+    #[tool(annotations(
+        read_only_hint = false,
+        destructive_hint = false,
+        idempotent_hint = true,
+        title = "Train the classifier"
+    ))]
+    async fn train_classifier(&self) -> Result<CallToolResult, ErrorData> {
+        ok(self.client.train_classifier().await.map_err(failed)?)
     }
 
     /// Put a topic on an object.

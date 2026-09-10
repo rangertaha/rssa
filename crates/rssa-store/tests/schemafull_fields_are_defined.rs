@@ -125,6 +125,8 @@ const OWNERS: &[(&str, &str)] = &[
     ("run", "runs.rs"),
     ("topic", "topics.rs"),
     ("subscription", "subscriptions.rs"),
+    ("mapping", "mappings.rs"),
+    ("classifier", "classifiers.rs"),
 ];
 
 fn repo_dir() -> PathBuf {

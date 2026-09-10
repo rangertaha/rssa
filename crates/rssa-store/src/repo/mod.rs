@@ -1,9 +1,11 @@
 //! Repositories — the only place SurrealQL is written.
 
 mod catalog;
+mod classifiers;
 mod domains;
 mod job_runs;
 mod links;
+mod mappings;
 mod objects;
 mod observations;
 mod promote;
@@ -14,9 +16,11 @@ mod topics;
 mod uris;
 
 pub use catalog::CatalogRepo;
+pub use classifiers::Classifiers;
 pub use domains::{DomainFilter, DomainKey, Domains};
 pub use job_runs::{JobRun, JobRuns, JobStatus};
 pub use links::{Link, Links};
+pub use mappings::{Classified, Mappings, Scope};
 pub use objects::{ObjectFilter, Objects, SearchHit, Stored, Upserted};
 pub use observations::{hour_of_week, Delta, Folded, Observation, Observations, HOURS_PER_WEEK};
 pub use promote::{Promoted, Promotions};
@@ -77,7 +81,7 @@ pub(crate) const URI_DEPENDENTS: &[&str] = &["rule", "run", "observation", "subs
 /// nothing, and testing both is what lets one list serve every table without
 /// each caller knowing which way round it is.
 pub(crate) fn edges_touching_one(record: &str) -> String {
-    OBJECT_EDGES
+    let mut out: String = OBJECT_EDGES
         .iter()
         .map(|table| {
             format!(
@@ -85,7 +89,23 @@ pub(crate) fn edges_touching_one(record: &str) -> String {
 "
             )
         })
-        .collect()
+        .collect();
+    out.push_str(&mapping_rows_of(record));
+    out
+}
+
+/// What an object's deletion does to the `mapping` rows that refer to it.
+///
+/// Not an edge, so the edge list cannot carry it; emitted from the same two
+/// helpers so a cascade cannot forget it. A row whose TARGET goes loses the
+/// thing its label was about, and goes with it; a row that merely saw the
+/// value on the object keeps its lesson and forgets the object.
+fn mapping_rows_of(record: &str) -> String {
+    format!(
+        "DELETE mapping WHERE target = {record};
+         UPDATE mapping SET sources -= {record} WHERE sources CONTAINS {record};
+"
+    )
 }
 
 /// `DELETE` for every edge table touching any object in the array `var`
@@ -100,14 +120,38 @@ pub(crate) fn edges_touching_one(record: &str) -> String {
 /// thing doing the work. A helper that renders the working form means the
 /// inert spelling has no producer left.
 pub(crate) fn edges_touching_each(var: &str) -> String {
-    let deletes: String = OBJECT_EDGES
+    let mut deletes: String = OBJECT_EDGES
         .iter()
         .map(|table| format!("DELETE {table} WHERE in = $each OR out = $each; "))
         .collect();
+    deletes.push_str(&mapping_rows_of("$each"));
     format!(
         "FOR $each IN {var} {{ {deletes}}};
 "
     )
+}
+
+/// Every table carrying an OPTIONAL `record<uri>` that a URI's deletion
+/// clears rather than deletes.
+///
+/// A `mapping` row is a reviewed lesson — "on this site, this byline meant
+/// that person" — and deleting the site should not un-teach it: the vote and
+/// exact-match features work across sites. So the reference is cleared and
+/// the row stays. The guard beside `URI_DEPENDENTS` checks this list against
+/// the schema the same way.
+pub(crate) const URI_DETACHED: &[&str] = &["mapping"];
+
+/// `UPDATE … SET uri = NONE` for every table in [`URI_DETACHED`].
+pub(crate) fn uri_detach(predicate: &str) -> String {
+    URI_DETACHED
+        .iter()
+        .map(|table| {
+            format!(
+                "UPDATE {table} SET uri = NONE WHERE uri {predicate};
+"
+            )
+        })
+        .collect()
 }
 
 /// `DELETE` for every table that hangs off the URIs `predicate` selects.
@@ -338,7 +382,7 @@ mod cascade_lists {
     //! removed, which aborts the whole transaction, so deleting a feed silently
     //! did nothing at all.
 
-    use super::{OBJECT_EDGES, URI_DEPENDENTS};
+    use super::{OBJECT_EDGES, URI_DEPENDENTS, URI_DETACHED};
 
     const SCHEMA: &str = include_str!("../../../../migrations/0001_init.surql");
 
@@ -367,6 +411,45 @@ mod cascade_lists {
                     .then(|| name.to_string())
             })
             .collect()
+    }
+
+    /// Tables whose `uri` is `none | record<uri>`: a reference the row can
+    /// live without.
+    fn uri_optional_tables() -> Vec<String> {
+        SCHEMA
+            .lines()
+            .filter_map(|line| {
+                let rest = line.trim().strip_prefix("DEFINE FIELD uri ON ")?;
+                let (name, rest) = rest.split_once(' ')?;
+                rest.starts_with("TYPE none | record<uri>")
+                    .then(|| name.to_string())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_uri_delete_clears_every_optional_reference_to_it() {
+        let found = uri_optional_tables();
+        assert!(
+            !found.is_empty(),
+            "the schema scan found no `none | record<uri>` field, so it would \
+             pass vacuously"
+        );
+        for table in &found {
+            assert!(
+                URI_DETACHED.contains(&table.as_str()),
+                "`{table}.uri` is an optional link to a URI and `{table}` is in \
+                 neither URI_DETACHED nor URI_DEPENDENTS, so deleting a URI leaves \
+                 rows pointing at a record that is gone"
+            );
+        }
+        for listed in URI_DETACHED {
+            assert!(
+                found.contains(&listed.to_string()),
+                "URI_DETACHED names `{listed}`, which has no optional `record<uri>` \
+                 field in the schema"
+            );
+        }
     }
 
     #[test]

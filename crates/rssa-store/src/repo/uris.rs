@@ -641,10 +641,12 @@ impl<'a> Uris<'a> {
                  DELETE found WHERE in = type::record($tb, $id);
                  {sweep}
                  {dependents}
+                 {detach}
                  UPDATE uri SET parent = NONE WHERE parent = type::record($tb, $id);
                  DELETE type::record($tb, $id);",
                 sweep = crate::repo::sweep_unheld("$mine"),
                 dependents = crate::repo::uri_dependents("= type::record($tb, $id)"),
+                detach = crate::repo::uri_detach("= type::record($tb, $id)"),
             )))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))

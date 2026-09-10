@@ -244,6 +244,12 @@ expression (`css`, `xpath`, `regex`), and the **value** — the selector, the
 XPath expression or the pattern. A regex takes its first capturing group, or
 the whole match when the pattern has none.
 
+A rule may also carry a **`target`** — `{ kind = "person", relation =
+"authored_by" }` — saying what the values it extracts *name*. That is a
+declaration by the site's author, checked against the catalog when the rules
+are written, and the [classifier](classifier.md) that maps values to objects
+uses it as a prior. Nothing in the code assumes it.
+
 Rules **nest**. A rule with children assigns nothing itself: it narrows the
 document, and its children are asked of what it matched. That is what the `·`
 in the field column above means — a rule that both named a field and had

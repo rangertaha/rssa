@@ -73,6 +73,9 @@ Reading, all available under `--read-only`:
 | `list_topics` | The topic vocabulary: names, slugs, descriptions |
 | `list_plugins` | The downloader, stage and exporter plugins this build has |
 | `stats` | Counters, queue depths and health for the running daemon |
+| `list_mappings` | The review queue: values items carried and what the [classifier](classifier.md) made of each, with the nearest candidates |
+| `get_mapping` | One mapping in full: where it was seen, its topics, its candidates, the prediction |
+| `classifier` | The models — trained or not, on how many reviews, how accurate — and the queue's size |
 
 Writing:
 
@@ -86,6 +89,8 @@ Writing:
 | `set_domain_enabled` | Switch a whole site, and every feed beneath it |
 | `set_object_flags` | Mark an object read/unread and starred/unstarred; the two are independent |
 | `tag_object`, `untag_object` | Put a topic on an object, or take it off |
+| `review_mapping` | Say what a value means: `valid` with a `target` or a `kind` (+`relation`), or `valid: false`. Applied at once; refused if the catalog cannot apply it |
+| `train_classifier` | Refit the classifier on every reviewed mapping; a fit replaces the live model only if it is not worse held-out |
 | `create_topic`, `describe_topic`, `rename_topic` | Manage the vocabulary. A rename keeps every object's tag |
 
 Destructive — these delete data, and are annotated `destructiveHint` so a client

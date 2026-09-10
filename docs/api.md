@@ -47,6 +47,19 @@ GET|POST /api/v1/topics
 GET|PATCH|DELETE /api/v1/topics/{id}
 POST   /api/v1/topics/{id}/rename
 
+GET    /api/v1/mappings?status=&decision=&property=&limit=&offset=
+                                           the review queue — see
+                                           docs/classifier.md. `status` is
+                                           unreviewed | valid | invalid
+GET    /api/v1/mappings/{id}               one value, its candidates, what
+                                           the classifier predicted
+POST   /api/v1/mappings/{id}/review        {valid, target?, kind?, relation?};
+                                           applied at once, 400 if the catalog
+                                           cannot apply it
+GET    /api/v1/classifier                  the models and the queue's size
+POST   /api/v1/classifier/train            refit on every reviewed row
+POST   /api/v1/classifier/reindex          re-embed after changing the embedder
+
 GET    /api/v1/export?objects=&links=      JSON Lines, streamed, in dependency
                                            order — see docs/portable.md
 POST   /api/v1/import                      the same, upserted by natural key

@@ -6,7 +6,9 @@
 
 use futures::Stream;
 use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{Domain, Object, Run, Topic};
+use rssa_core::model::{
+    ClassifierStatus, Domain, Mapping, MappingFilter, Object, Review, Run, Topic, TrainReport,
+};
 use rssa_core::plugin::{Health, PluginKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -645,6 +647,56 @@ impl Client {
 
     pub async fn remove_topic(&self, name: &str) -> Result<()> {
         self.delete(&format!("/api/v1/topics/{}", encode(name)))
+            .await
+    }
+
+    // ---------------------------------------------------- classification
+
+    /// The review queue: values items carried and what the classifier made
+    /// of them, filtered by `status`, `decision` and `property`.
+    pub async fn mappings(&self, filter: &MappingFilter) -> Result<Vec<Mapping>> {
+        let mut params = Vec::new();
+        if let Some(s) = &filter.status {
+            params.push(("status", s.clone()));
+        }
+        if let Some(d) = filter.decision {
+            params.push(("decision", d.as_str().to_string()));
+        }
+        if let Some(p) = &filter.property {
+            params.push(("property", p.clone()));
+        }
+        if filter.limit > 0 {
+            params.push(("limit", filter.limit.to_string()));
+        }
+        if filter.offset > 0 {
+            params.push(("offset", filter.offset.to_string()));
+        }
+        self.get("/api/v1/mappings", &params).await
+    }
+
+    pub async fn mapping(&self, id: &str) -> Result<Mapping> {
+        self.get(&format!("/api/v1/mappings/{}", encode(id)), &[])
+            .await
+    }
+
+    /// Record a verdict on a mapping and apply it.
+    pub async fn review_mapping(&self, id: &str, review: &Review) -> Result<Mapping> {
+        self.post(&format!("/api/v1/mappings/{}/review", encode(id)), review)
+            .await
+    }
+
+    pub async fn classifier(&self) -> Result<ClassifierStatus> {
+        self.get("/api/v1/classifier", &[]).await
+    }
+
+    pub async fn train_classifier(&self) -> Result<TrainReport> {
+        self.post("/api/v1/classifier/train", &serde_json::json!({}))
+            .await
+    }
+
+    /// Re-embed everything not in the current embedder's space. Waits.
+    pub async fn reindex_classifier(&self) -> Result<serde_json::Value> {
+        self.post("/api/v1/classifier/reindex", &serde_json::json!({}))
             .await
     }
 

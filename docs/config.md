@@ -96,6 +96,15 @@ objects  = "0s"          # 0 disables; starred objects are never deleted
 runs     = "30d"
 interval = "6h"
 
+[classifier]             # values items carry -> objects, by learning — see docs/classifier.md
+enabled     = true
+candidates  = 5          # nearest objects considered per value
+neighbours  = 10         # nearest reviewed rows learned from
+min_samples = 20         # reviews before a model decides on its own
+[classifier.embedder]
+kind = "hash"            # hash | http (an OpenAI-compatible /v1/embeddings endpoint)
+# url, model, api_key_env (the variable's NAME), timeout = "5s"
+
 [downloaders.feed]
 enabled = true
 [downloaders.html]

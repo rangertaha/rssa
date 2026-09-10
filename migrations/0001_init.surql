@@ -127,13 +127,24 @@ DEFINE FIELD property_source ON object TYPE object FLEXIBLE DEFAULT {  };
 DEFINE FIELD provenance ON object TYPE array<string> DEFAULT [];
 DEFINE FIELD published_at ON object TYPE none | datetime;
 DEFINE FIELD read ON object TYPE bool DEFAULT false;
+-- Which embedder produced `vector`. Vectors of two embedders are not
+-- comparable, and the nearest-neighbour query filters on this so they are
+-- never compared; an object whose space is stale is invisible to it until a
+-- reindex re-embeds it.
+DEFINE FIELD space ON object TYPE none | string;
 DEFINE FIELD starred ON object TYPE bool DEFAULT false;
 DEFINE FIELD summary ON object TYPE none | string;
 DEFINE FIELD title ON object TYPE string DEFAULT '';
 DEFINE FIELD url ON object TYPE string DEFAULT '';
+-- The object's text as a point, for "which stored objects is this value
+-- nearest to". Optional: an object the embedder could not reach is stored
+-- without one and simply does not come up as a candidate.
+DEFINE FIELD vector ON object TYPE none | array<float>;
 DEFINE INDEX object_fetched ON object FIELDS fetched_at;
 DEFINE INDEX object_key ON object FIELDS key UNIQUE;
 DEFINE INDEX object_kind ON object FIELDS kind;
+-- The width here is `rssa_core::vector::DIMENSION`; a guard checks they agree.
+DEFINE INDEX object_vector ON object FIELDS vector HNSW DIMENSION 256 DIST COSINE TYPE F32 EFC 150 M 12;
 DEFINE INDEX object_search_summary ON object FIELDS summary FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
 DEFINE INDEX object_search_title ON object FIELDS title FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
 
@@ -243,6 +254,11 @@ DEFINE FIELD normalizer ON rule TYPE none | string;
 DEFINE FIELD parent ON rule TYPE none | record<rule>;
 DEFINE FIELD position ON rule TYPE int;
 DEFINE FIELD priority ON rule TYPE int DEFAULT 0;
+-- What the rule's values NAME, declared by the site's author: a kind and the
+-- relationship linking an object to it. A prior for the classifier, and
+-- nothing more — see `mapping` below.
+DEFINE FIELD target_kind ON rule TYPE none | string;
+DEFINE FIELD target_relation ON rule TYPE none | string;
 DEFINE FIELD uri ON rule TYPE record<uri>;
 DEFINE FIELD validation ON rule TYPE none | string;
 DEFINE FIELD `value` ON rule TYPE string ASSERT $value != '';
@@ -300,3 +316,67 @@ DEFINE FIELD name ON topic TYPE string ASSERT $value != '';
 DEFINE FIELD slug ON topic TYPE string ASSERT $value != '';
 DEFINE INDEX topic_name ON topic FIELDS name UNIQUE;
 DEFINE INDEX topic_slug ON topic FIELDS slug UNIQUE;
+-- ==========================================================================
+-- CLASSIFICATION
+--
+-- How a value an item carries comes to mean an object. Nothing in the code
+-- says which values map to which kinds; a `mapping` row records what the
+-- classifier did with one value, a reviewer marks it valid or not, and the
+-- reviewed rows are the training set the `classifier` rows are fitted on.
+-- See `rssa_core::classify`.
+-- ==========================================================================
+
+DEFINE TABLE mapping SCHEMAFULL;
+-- The nearest stored objects when the row was written, for the reviewer:
+-- `[{object, kind, score}]`, best first.
+DEFINE FIELD candidates ON mapping TYPE array<object> FLEXIBLE DEFAULT [];
+DEFINE FIELD count ON mapping TYPE int DEFAULT 1;
+DEFINE FIELD create_features ON mapping TYPE array<float> DEFAULT [];
+DEFINE FIELD created_at ON mapping TYPE datetime DEFAULT time::now();
+DEFINE FIELD decision ON mapping TYPE string ASSERT $value INSIDE ['proposed', 'mapped', 'created', 'none'];
+-- Where the value was seen. Optional because a site's or a URI's deletion
+-- CLEARS these rather than deleting the row: a reviewed row is a lesson the
+-- classifier keeps, whichever site taught it.
+DEFINE FIELD domain ON mapping TYPE none | record<domain>;
+DEFINE FIELD features ON mapping TYPE array<float> DEFAULT [];
+DEFINE FIELD input ON mapping TYPE string ASSERT $value != '';
+-- `input` normalised for an exact match: lowercased, punctuation dropped.
+DEFINE FIELD key ON mapping TYPE string ASSERT $value != '';
+DEFINE FIELD kind ON mapping TYPE none | string;
+-- What the classifier predicted, kept apart from what the reviewer chose so
+-- the prediction can be scored after the review overwrites `kind`.
+DEFINE FIELD predicted_kind ON mapping TYPE none | string;
+DEFINE FIELD predicted_relation ON mapping TYPE none | string;
+DEFINE FIELD property ON mapping TYPE string ASSERT $value != '';
+DEFINE FIELD relation ON mapping TYPE none | string;
+DEFINE FIELD reviewed_at ON mapping TYPE none | datetime;
+DEFINE FIELD score ON mapping TYPE float DEFAULT 0f;
+DEFINE FIELD source_kind ON mapping TYPE string ASSERT $value != '';
+-- The objects the value was seen on. A record link and not an edge: the
+-- value is a fact about the row, and an object's deletion removes it here.
+DEFINE FIELD sources ON mapping TYPE array<record<object>> DEFAULT [];
+DEFINE FIELD space ON mapping TYPE string;
+DEFINE FIELD target ON mapping TYPE none | record<object>;
+-- `[{name, freq}]`: the topics the value was seen with, counted.
+DEFINE FIELD topics ON mapping TYPE array<object> FLEXIBLE DEFAULT [];
+DEFINE FIELD updated_at ON mapping TYPE datetime DEFAULT time::now();
+DEFINE FIELD uri ON mapping TYPE none | record<uri>;
+-- The reviewer's verdict. NONE is unreviewed, which is what the queue lists.
+DEFINE FIELD valid ON mapping TYPE none | bool;
+DEFINE FIELD vector ON mapping TYPE array<float>;
+-- One row per value per URI: the lookup a second sighting makes.
+DEFINE INDEX mapping_scope ON mapping FIELDS uri, property, key;
+DEFINE INDEX mapping_review ON mapping FIELDS valid, updated_at;
+DEFINE INDEX mapping_target ON mapping FIELDS target;
+DEFINE INDEX mapping_vector ON mapping FIELDS vector HNSW DIMENSION 256 DIST COSINE TYPE F32 EFC 150 M 12;
+
+-- One row per decision the classifier makes (`map`, `create`): the fitted
+-- weights, the threshold, and how good it was held-out.
+DEFINE TABLE classifier SCHEMAFULL;
+DEFINE FIELD accuracy ON classifier TYPE float DEFAULT 0f;
+DEFINE FIELD decision ON classifier TYPE string ASSERT $value INSIDE ['map', 'create'];
+DEFINE FIELD samples ON classifier TYPE int DEFAULT 0;
+DEFINE FIELD threshold ON classifier TYPE float;
+DEFINE FIELD trained_at ON classifier TYPE none | datetime;
+DEFINE FIELD weights ON classifier TYPE array<float>;
+DEFINE INDEX classifier_decision ON classifier FIELDS decision UNIQUE;

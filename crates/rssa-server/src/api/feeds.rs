@@ -386,6 +386,20 @@ fn check_properties(
                 )));
             }
         }
+        // A declared target is checked the way a mapping would be applied:
+        // the relation must hang off this type and point at the kind. A
+        // target that cannot be applied would only mislead the classifier.
+        if let Some(target) = &rule.target {
+            catalog
+                .edge(&target.relation, kind, &target.kind, Default::default())
+                .map_err(|e| {
+                    ApiError::bad_request(format!(
+                        "the rule's target `{}` -> `{}` is not something the catalog \
+                         allows: {e}",
+                        target.relation, target.kind
+                    ))
+                })?;
+        }
         check_properties(catalog, &rule.rules, kind)?;
     }
     Ok(())

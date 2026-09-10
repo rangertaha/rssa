@@ -69,6 +69,7 @@ mod some_option_tests {
     }
 }
 
+mod classifier;
 mod domains;
 mod events;
 mod feeds;
@@ -146,6 +147,12 @@ pub fn router(engine: Engine) -> Router {
         .route("/topics/{id}", get(topics::get).patch(topics::update))
         .route("/topics/{id}", delete(topics::delete))
         .route("/topics/{id}/rename", post(topics::rename))
+        .route("/mappings", get(classifier::list))
+        .route("/mappings/{id}", get(classifier::get))
+        .route("/mappings/{id}/review", post(classifier::review))
+        .route("/classifier", get(classifier::status))
+        .route("/classifier/train", post(classifier::train))
+        .route("/classifier/reindex", post(classifier::reindex))
         .with_state(state.clone());
 
     let api = match token {

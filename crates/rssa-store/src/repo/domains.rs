@@ -441,12 +441,15 @@ impl<'a> Domains<'a> {
                      FOR $u IN $doomed {{ DELETE found WHERE in = $u; }};
                      {sweep}
                      {dependents}
+                     {detach}
+                     UPDATE mapping SET domain = NONE WHERE domain = type::record($tb, $id);
                      UPDATE uri SET parent = NONE WHERE parent IN $doomed;
                      DELETE uri WHERE domain = type::record($tb, $id);
                      DELETE type::record($tb, $id);
                      RETURN $doomed;",
                     sweep = crate::repo::sweep_unheld("$mine"),
                     dependents = crate::repo::uri_dependents("IN $doomed"),
+                    detach = crate::repo::uri_detach("IN $doomed"),
                 ),
             ))
             .bind(("tb", table::DOMAIN))

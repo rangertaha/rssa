@@ -20,6 +20,7 @@ fn regex_rule(field: &str, pattern: &str) -> ExtractRule {
         priority: 10,
         validation: None,
         normalizer: None,
+        target: None,
         rules: Vec::new(),
     }
 }
@@ -128,6 +129,7 @@ async fn a_rule_on_the_fetched_page_cannot_change_the_url_the_key_was_made_from(
                 priority: 10,
                 validation: None,
                 normalizer: None,
+                target: None,
                 rules: Vec::new(),
             }],
         )
@@ -212,6 +214,7 @@ async fn a_rule_on_a_runtime_property_is_normalized_by_the_stores_catalog_on_a_f
                 priority: 10,
                 validation: None,
                 normalizer: None,
+                target: None,
                 rules: Vec::new(),
             }],
         )
@@ -268,6 +271,7 @@ async fn restoring_the_url_restores_the_rule_that_wrote_it() {
                 priority: 10,
                 validation: None,
                 normalizer: None,
+                target: None,
                 rules: Vec::new(),
             }],
         )

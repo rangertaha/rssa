@@ -25,7 +25,7 @@ use crate::dto::{from_dt, key_of, table};
 use crate::repo::db_err;
 use crate::Store;
 use rssa_core::entity::{Catalog, Column, PropertyValue, TypedObject};
-use rssa_core::model::{Object, ObjectId, TopicId, UriId};
+use rssa_core::model::{Candidate, Object, ObjectId, TopicId, UriId};
 use rssa_core::{Error, Result};
 use std::collections::BTreeMap;
 use surrealdb::types::{Datetime, RecordId, SurrealValue, Value};
@@ -77,6 +77,10 @@ struct CountRow {
 /// `ObjectRow` fails to decode. Kept as one constant so a new read cannot
 /// quietly omit either.
 const SELECT_OBJECT: &str = "SELECT *, ->tagged->topic AS topics, <-found<-uri AS sources";
+
+/// The columns every read leaves out. The vector is 256 floats nobody but
+/// the index reads, and it would otherwise ride along on every listing.
+const OMIT_OBJECT: &str = "OMIT vector";
 
 /// Filters for `GET /api/v1/objects` and the TUI's object view.
 #[derive(Debug, Default, Clone)]
@@ -373,6 +377,7 @@ impl Objects<'_> {
     ) -> Result<Option<ObjectId>> {
         let catalog = self.store.types();
         let (spine, bag) = split(&catalog, typed.kind(), typed.properties());
+        let (vector, space) = self.vector_of(&catalog, typed).await;
 
         let mut res = self
             .store
@@ -386,9 +391,11 @@ impl Objects<'_> {
                      author = $author, url = $url, lang = $lang,
                      published_at = $published, categories = $categories,
                      properties = $properties, property_source = $property_source,
-                     extra = $extra
+                     extra = $extra, vector = $vector, space = $space
                  RETURN id",
             )
+            .bind(("vector", vector))
+            .bind(("space", space))
             .bind(("kind", typed.kind().to_string()))
             .bind(("key", about.key.to_string()))
             .bind(("fetched", Datetime::from(chrono::Utc::now())))
@@ -496,7 +503,9 @@ impl Objects<'_> {
         let mut res = self
             .store
             .db()
-            .query(format!("{SELECT_OBJECT} FROM type::record($tb, $id)"))
+            .query(format!(
+                "{SELECT_OBJECT} {OMIT_OBJECT} FROM type::record($tb, $id)"
+            ))
             .bind(("tb", table::OBJECT))
             .bind(("id", id.0.clone()))
             .await
@@ -566,7 +575,7 @@ impl Objects<'_> {
         }
 
         let sql = format!(
-            "{SELECT_OBJECT} FROM object{}
+            "{SELECT_OBJECT} {OMIT_OBJECT} FROM object{}
              ORDER BY published_at DESC, fetched_at DESC, id DESC
              LIMIT $limit START $offset",
             if wheres.is_empty() {
@@ -683,7 +692,7 @@ impl Objects<'_> {
         let mut res = self
             .store
             .db()
-            .query(format!("{SELECT_OBJECT} FROM $ids"))
+            .query(format!("{SELECT_OBJECT} {OMIT_OBJECT} FROM $ids"))
             .bind(("ids", ids.clone()))
             .await
             .map_err(|e| db_err("listing what a uri found", e))?;
@@ -732,11 +741,13 @@ impl Objects<'_> {
             // table in the database from the beginning.
             .query(match after {
                 Some(_) => format!(
-                    "{SELECT_OBJECT} FROM object
+                    "{SELECT_OBJECT} {OMIT_OBJECT} FROM object
                      WHERE id > type::record('object', $after)
                      ORDER BY id LIMIT $limit"
                 ),
-                None => format!("{SELECT_OBJECT} FROM object ORDER BY id LIMIT $limit"),
+                None => {
+                    format!("{SELECT_OBJECT} {OMIT_OBJECT} FROM object ORDER BY id LIMIT $limit")
+                }
             })
             .bind(("after", after.map(|id| id.0.clone())))
             .bind(("limit", limit.clamp(1, 1000) as i64))
@@ -853,7 +864,7 @@ impl Objects<'_> {
         }
 
         let sql = format!(
-            "{SELECT_OBJECT}, search::score(1) + search::score(2) AS score FROM object
+            "{SELECT_OBJECT}, search::score(1) + search::score(2) AS score {OMIT_OBJECT} FROM object
              WHERE {}
              ORDER BY score DESC, id DESC
              LIMIT $limit",
@@ -1182,6 +1193,8 @@ impl Objects<'_> {
             .object(typed.kind(), properties)
             .map_err(|e| Error::Invalid(e.to_string()))?;
         let (spine, bag) = split(&catalog, merged.kind(), merged.properties());
+        // The text changed, so the point it sits at did too.
+        let (vector, space) = self.vector_of(&catalog, &merged).await;
 
         self.store
             .db()
@@ -1190,10 +1203,13 @@ impl Objects<'_> {
                      title = $title, summary = $summary, content = $content,
                      author = $author, url = $url, lang = $lang,
                      published_at = $published, categories = $categories,
-                     properties = $properties, property_source = $property_source",
+                     properties = $properties, property_source = $property_source,
+                     vector = $vector, space = $space",
             )
             .bind(("tb", table::OBJECT))
             .bind(("id", existing.0.clone()))
+            .bind(("vector", vector))
+            .bind(("space", space))
             .bind((
                 "property_source",
                 crate::dto::json_to_value(
@@ -1218,6 +1234,129 @@ impl Objects<'_> {
             .map_err(|e| db_err("merging into an object", e))?;
 
         Ok((existing, Upserted::Merged, newly_found))
+    }
+
+    /// The vector an object's text sits at, and the space it is in. `None`
+    /// for both when the object has no text or the embedder failed.
+    async fn vector_of(
+        &self,
+        catalog: &Catalog,
+        typed: &TypedObject,
+    ) -> (Option<Vec<f32>>, Option<String>) {
+        let text = rssa_core::classify::text_of(catalog, typed.kind(), typed.properties());
+        match self.store.embed_one(&text).await {
+            Some(v) => (Some(v), Some(self.store.embedder().space().to_string())),
+            None => (None, None),
+        }
+    }
+
+    /// The `k` stored objects nearest to a vector, best first, with cosine
+    /// similarity — the candidate generation step of classification.
+    ///
+    /// An indexed KNN scan over `object_vector`, filtered to the current
+    /// embedder's space so a hash vector is never measured against a
+    /// model's, and skipping `exclude` — the object the value came from,
+    /// which is trivially near its own text.
+    pub async fn nearest(
+        &self,
+        vector: &[f32],
+        k: usize,
+        exclude: Option<&ObjectId>,
+    ) -> Result<Vec<Candidate>> {
+        #[derive(Debug, SurrealValue)]
+        struct NearRow {
+            id: RecordId,
+            kind: String,
+            dist: f64,
+        }
+        if k == 0 {
+            return Ok(Vec::new());
+        }
+        // One more than asked, so excluding the source still yields `k`.
+        let want = k + usize::from(exclude.is_some());
+        let ef = (want * 8).max(40);
+        let excluded = exclude
+            .map(|id| RecordId::new(table::OBJECT, id.0.clone()))
+            .unwrap_or_else(|| RecordId::new(table::OBJECT, "-"));
+        let mut res = self
+            .store
+            .db()
+            .query(format!(
+                "SELECT id, kind, vector::distance::knn() AS dist FROM object
+                 WHERE vector <|{want},{ef}|> $v AND space = $space AND id != $excluded"
+            ))
+            .bind(("v", vector.to_vec()))
+            .bind(("space", self.store.embedder().space().to_string()))
+            .bind(("excluded", excluded))
+            .await
+            .map_err(|e| db_err("finding the nearest objects", e))?;
+        let rows: Vec<NearRow> = res
+            .take(0)
+            .map_err(|e| db_err("finding the nearest objects", e))?;
+        Ok(rows
+            .into_iter()
+            .take(k)
+            .map(|r| Candidate {
+                object: ObjectId::new(key_of(&r.id)),
+                kind: r.kind,
+                score: (1.0 - r.dist as f32).clamp(0.0, 1.0),
+            })
+            .collect())
+    }
+
+    /// Re-embed one object in the current space. `None` records that the
+    /// object has no text to embed, so a reindex does not ask again.
+    pub async fn set_vector(&self, id: &ObjectId, vector: Option<&[f32]>) -> Result<()> {
+        self.store
+            .db()
+            .query("UPDATE type::record($tb, $id) SET vector = $vector, space = $space")
+            .bind(("tb", table::OBJECT))
+            .bind(("id", id.0.clone()))
+            .bind(("vector", vector.map(|v| v.to_vec())))
+            .bind(("space", self.store.embedder().space().to_string()))
+            .await
+            .map_err(|e| db_err("setting an object's vector", e))?
+            .check()
+            .map_err(|e| db_err("setting an object's vector", e))?;
+        Ok(())
+    }
+
+    /// Objects with no vector in the current space: never embedded, or
+    /// embedded by another embedder. What a reindex works through.
+    pub async fn unembedded(&self, limit: usize) -> Result<Vec<Object>> {
+        let catalog = self.store.types();
+        let mut res = self
+            .store
+            .db()
+            .query(format!(
+                "{SELECT_OBJECT} {OMIT_OBJECT} FROM object WHERE space != $space
+                 ORDER BY id LIMIT $limit"
+            ))
+            .bind(("space", self.store.embedder().space().to_string()))
+            .bind(("limit", limit as i64))
+            .await
+            .map_err(|e| db_err("listing unembedded objects", e))?;
+        let rows: Vec<ObjectRow> = res
+            .take(0)
+            .map_err(|e| db_err("listing unembedded objects", e))?;
+        Ok(rows
+            .into_iter()
+            .map(|r| self.to_object(&catalog, r))
+            .collect())
+    }
+
+    pub async fn count_unembedded(&self) -> Result<u64> {
+        let mut res = self
+            .store
+            .db()
+            .query("SELECT count() AS n FROM object WHERE space != $space GROUP ALL")
+            .bind(("space", self.store.embedder().space().to_string()))
+            .await
+            .map_err(|e| db_err("counting unembedded objects", e))?;
+        let row: Option<CountRow> = res
+            .take(0)
+            .map_err(|e| db_err("counting unembedded objects", e))?;
+        Ok(row.map(|r| r.n.max(0) as u64).unwrap_or(0))
     }
 
     /// Delete one object and every edge touching it.

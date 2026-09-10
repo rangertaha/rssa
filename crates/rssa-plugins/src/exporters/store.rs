@@ -45,6 +45,28 @@ impl Exporter for StoreExporter {
 
         let catalog = self.store.types();
 
+        // Where this batch came from, read once: the classifier scopes what
+        // it learns by site and URI, and reads the rules the site's author
+        // put on the URI for the targets they declared.
+        let scope = if self.store.classifier_config().enabled {
+            match self.store.uris().get(&batch.uri).await {
+                Ok(Some(uri)) => {
+                    let tags = match self.store.domains().get(&uri.domain).await {
+                        Ok(Some(domain)) => domain.tags,
+                        _ => Vec::new(),
+                    };
+                    Some((uri, tags))
+                }
+                Ok(None) => None,
+                Err(e) => {
+                    tracing::warn!("could not read the batch's URI, not classifying: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         for object in &batch.objects {
             // THE CATALOG GATE. `Catalog::object` is the only constructor of a
             // `TypedObject`, and `Objects::insert` takes nothing else — so a
@@ -158,6 +180,43 @@ impl Exporter for StoreExporter {
                             edges = promoted.edges_created,
                             "promoted"
                         );
+                    }
+
+                    // Learned mapping, after promotion: every short-string
+                    // value a declared promotion did not resolve is matched
+                    // against stored objects and reviewed rows, and either
+                    // linked, made into an object, or queued for review.
+                    // See `rssa_store::repo::Mappings`. Like promotion,
+                    // never a failure of the object.
+                    if let Some((uri, tags)) = &scope {
+                        let classified = self
+                            .store
+                            .mappings()
+                            .classify(
+                                &id,
+                                &object.kind,
+                                &object.properties,
+                                &rssa_store::repo::Scope {
+                                    uri: &batch.uri,
+                                    domain: &uri.domain,
+                                    tags,
+                                    rules: &uri.extract_rules,
+                                },
+                            )
+                            .await;
+                        for why in &classified.refused {
+                            tracing::warn!(key = %object.key, "a mapping was refused: {why}");
+                        }
+                        if classified.proposed + classified.mapped + classified.created > 0 {
+                            tracing::debug!(
+                                key = %object.key,
+                                proposed = classified.proposed,
+                                mapped = classified.mapped,
+                                created = classified.created,
+                                remembered = classified.remembered,
+                                "classified"
+                            );
+                        }
                     }
                 }
                 Err(e) => {

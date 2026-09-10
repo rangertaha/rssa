@@ -31,6 +31,7 @@ fn rule(field: &str, kind: RuleKind, value: &str) -> ExtractRule {
         priority: 10,
         validation: None,
         normalizer: None,
+        target: None,
         rules: Vec::new(),
     }
 }

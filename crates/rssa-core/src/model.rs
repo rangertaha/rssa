@@ -47,6 +47,8 @@ id_type!(/// Identifier of a [`Subscription`] record.
     SubscriptionId);
 id_type!(/// Identifier of an [`Object`] record.
     ObjectId);
+id_type!(/// Identifier of a [`Mapping`] record.
+    MappingId);
 
 /// A site items are collected from — the root of a `DOMAIN -> URI` tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -330,6 +332,18 @@ pub struct ExtractRule {
     /// tried in turn.
     #[serde(default, alias = "weight")]
     pub priority: i32,
+    /// What the values this rule extracts NAME, if the site's author knows.
+    ///
+    /// A declaration on the rule, not a fact in the code: `.byline` on this
+    /// site yields people, linked by `authored_by`. The classifier that maps
+    /// values to objects (see `rssa_core::classify`) treats it as a strong
+    /// prior — a candidate of the declared kind scores higher, and a value
+    /// that matches nothing may be created as that kind once the classifier
+    /// has learned to trust the declaration — and a reviewer can still say it
+    /// is wrong. Checked when rules are written: the relation must exist on
+    /// the URI's type and point at `kind`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<RuleTarget>,
     /// A regex the extracted value must match to count as meaningful.
     ///
     /// This is what makes a priority chain more than a list of guesses. A
@@ -933,4 +947,198 @@ pub enum RunStatus {
     Failed,
     /// Dropped because the fetch queue was full.
     Skipped,
+}
+
+/// What an extraction rule says its values name. See [`ExtractRule::target`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct RuleTarget {
+    /// The entity type the values are of.
+    pub kind: String,
+    /// The relationship, on the URI's type, that links an object to them.
+    pub relation: String,
+}
+
+// ------------------------------------------------------------------ mappings
+
+/// One value an item carried, and what the classifier made of it.
+///
+/// This is the review queue and the training set in one table: a row is
+/// written when a value is first seen on a URI, decided by the classifier or
+/// left as a proposal, and a reviewer — a person, or an agent over MCP —
+/// marks it `valid` or not, naming the target it should have had. Reviewed
+/// rows are what the classifier is trained on. See `rssa_core::classify`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Mapping {
+    pub id: MappingId,
+    /// The property of the source object the value came from.
+    pub property: String,
+    /// The value as extracted.
+    pub input: String,
+    /// The kind of the objects the value was seen on.
+    pub source_kind: String,
+    /// The objects the value was seen on, most recent last.
+    #[serde(default)]
+    pub sources: Vec<ObjectId>,
+    /// How many times the value was seen on this URI.
+    pub count: u64,
+    /// Where it was seen. Cleared, not deleted, when the site or URI goes:
+    /// the review is still a lesson.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<DomainId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<UriId>,
+    /// The topics the value was seen with, counted.
+    #[serde(default)]
+    pub topics: Vec<TopicFreq>,
+    /// What the classifier did.
+    pub decision: MappingDecision,
+    /// The nearest stored objects when the row was written, best first, for
+    /// a reviewer to pick from.
+    #[serde(default)]
+    pub candidates: Vec<Candidate>,
+    /// The object the value maps to: chosen by the classifier, or by the
+    /// reviewer. Absent on a proposal and on a value that names nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ObjectId>,
+    /// The target's kind. On a proposal, the kind the classifier predicts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The relationship from the source object to the target. On a proposal,
+    /// the one the classifier predicts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
+    /// The classifier's probability for its decision, 0 to 1.
+    pub score: f32,
+    /// The reviewer's verdict. `None` is unreviewed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A topic and how often a value was seen with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopicFreq {
+    pub name: String,
+    pub freq: u32,
+}
+
+/// A stored object the classifier considered, with its similarity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Candidate {
+    pub object: ObjectId,
+    pub kind: String,
+    /// Cosine similarity, 0 to 1.
+    pub score: f32,
+}
+
+/// What the classifier did with a value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MappingDecision {
+    /// Left for a reviewer. Nothing was written to the objects.
+    Proposed,
+    /// Linked to an existing object.
+    Mapped,
+    /// A new object was made for it and linked.
+    Created,
+    /// The value names nothing — a reviewer said so.
+    None,
+}
+
+impl MappingDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Proposed => "proposed",
+            Self::Mapped => "mapped",
+            Self::Created => "created",
+            Self::None => "none",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "proposed" => Self::Proposed,
+            "mapped" => Self::Mapped,
+            "created" => Self::Created,
+            "none" => Self::None,
+            _ => return None,
+        })
+    }
+}
+
+/// A reviewer's verdict on a [`Mapping`].
+///
+/// `valid: true` needs to say what the value means: an existing `target`, or
+/// a `kind` and `relation` to create one of. Naming a target whose kind the
+/// catalog allows no relationship to is refused, not stored — a row that
+/// cannot be applied would only teach the classifier to propose it again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Review {
+    pub valid: bool,
+    /// The object the value names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ObjectId>,
+    /// The kind to create, when no object exists yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// The relationship from the source object. Optional when the catalog
+    /// has exactly one from the source's kind to the target's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<String>,
+}
+
+/// Which mappings to list.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MappingFilter {
+    /// `unreviewed`, `valid` or `invalid`. Absent lists all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decision: Option<MappingDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property: Option<String>,
+    #[serde(default)]
+    pub limit: usize,
+    #[serde(default)]
+    pub offset: usize,
+}
+
+/// The classifier's state: its models and the size of its queue.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ClassifierStatus {
+    /// The vector space objects and mappings are currently embedded in.
+    pub space: String,
+    pub models: Vec<crate::classify::Model>,
+    pub unreviewed: u64,
+    pub valid: u64,
+    pub invalid: u64,
+    /// Objects with no vector in the current space, which a reindex would
+    /// embed.
+    pub unembedded: u64,
+}
+
+/// What one training run did.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrainReport {
+    /// One entry per decision the classifier makes.
+    pub outcomes: Vec<TrainOutcome>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrainOutcome {
+    pub decision: crate::classify::Decision,
+    /// Reviewed rows that could be used.
+    pub samples: usize,
+    /// Held-out accuracy of the new fit, when there was one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accuracy: Option<f32>,
+    /// Whether the new fit replaced the live model.
+    pub promoted: bool,
+    /// Why not, in words, when it did not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }

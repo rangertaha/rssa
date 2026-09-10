@@ -31,6 +31,7 @@ and every enabled exporter receives the result.
 | [Pipeline](pipeline.md) | Merge semantics and the stage chain |
 | [Scheduler](scheduler.md) | Several schedules per feed, jitter, backoff |
 | [Data model](data-model.md) | Tables, indexes, and what they guarantee |
+| [Classifier](classifier.md) | How the values items carry become objects, by review and training |
 | [Configuration](config.md) | `config.toml`, and where it is found |
 | [WebSub](websub.md) | Push instead of polling: discovery, the state machine, renewal |
 | [Import and export](portable.md) | The portable format, natural keys, and what a selection drags in |

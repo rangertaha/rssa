@@ -37,6 +37,14 @@ pub struct Store {
     /// it — validate, write, reload, in that order — and readers take the
     /// lock for as long as it takes to clone an `Arc`.
     catalog: std::sync::Arc<std::sync::RwLock<std::sync::Arc<rssa_core::entity::Catalog>>>,
+    /// The classifier's live models, snapshotted the way the catalog is:
+    /// read on every value the exporter stores, replaced when training
+    /// promotes a fit.
+    models: std::sync::Arc<std::sync::RwLock<std::sync::Arc<rssa_core::classify::Models>>>,
+    /// What turns text into a vector. The built-in hasher unless the daemon
+    /// installed a model-backed one — see [`Store::with_embedder`].
+    embedder: std::sync::Arc<dyn rssa_core::vector::Embedder>,
+    classifier: rssa_core::config::ClassifierConfig,
 }
 
 impl std::fmt::Debug for Store {
@@ -75,6 +83,9 @@ impl Store {
         let store = Store {
             db,
             catalog: Default::default(),
+            models: Default::default(),
+            embedder: std::sync::Arc::new(rssa_core::vector::HashEmbedder),
+            classifier: Default::default(),
         };
         store.migrate().await?;
 
@@ -92,6 +103,7 @@ impl Store {
             tracing::info!("seeded the default entity catalog");
         }
         store.reload_catalog().await?;
+        store.reload_models().await?;
 
         Ok(store)
     }
@@ -99,6 +111,77 @@ impl Store {
     /// An in-memory store with the schema applied. For tests.
     pub async fn memory() -> Result<Self> {
         Store::connect("memory", &DatabaseConfig::default()).await
+    }
+
+    /// Use this embedder for every vector written from now on.
+    ///
+    /// Vectors already stored in another space stay where they are and stop
+    /// being candidates until `Classifiers::reindex` re-embeds them; the
+    /// nearest-neighbour queries filter on the space, so nothing ever
+    /// compares a hash vector with a model's.
+    pub fn with_embedder(
+        mut self,
+        embedder: std::sync::Arc<dyn rssa_core::vector::Embedder>,
+    ) -> Self {
+        self.embedder = embedder;
+        self
+    }
+
+    pub fn with_classifier(mut self, config: rssa_core::config::ClassifierConfig) -> Self {
+        self.classifier = config;
+        self
+    }
+
+    pub fn embedder(&self) -> &dyn rssa_core::vector::Embedder {
+        self.embedder.as_ref()
+    }
+
+    pub fn classifier_config(&self) -> &rssa_core::config::ClassifierConfig {
+        &self.classifier
+    }
+
+    /// One text's vector, or `None` when the embedder failed — logged, and
+    /// the caller stores no vector rather than a wrong one.
+    pub(crate) async fn embed_one(&self, text: &str) -> Option<Vec<f32>> {
+        if text.trim().is_empty() {
+            return None;
+        }
+        match self.embedder.embed(&[text.to_string()]).await {
+            Ok(mut v) if !v.is_empty() => Some(rssa_core::vector::fit(v.swap_remove(0))),
+            Ok(_) => None,
+            Err(e) => {
+                tracing::warn!("embedding failed, storing no vector: {e}");
+                None
+            }
+        }
+    }
+
+    /// The live classifier models.
+    pub fn models(&self) -> std::sync::Arc<rssa_core::classify::Models> {
+        self.models
+            .read()
+            .map(|m| m.clone())
+            // Untrained models decide nothing, which is the safe direction.
+            .unwrap_or_default()
+    }
+
+    pub async fn reload_models(&self) -> Result<()> {
+        let fresh = self.classifiers().load().await?;
+        if let Ok(mut slot) = self.models.write() {
+            *slot = std::sync::Arc::new(fresh);
+        }
+        Ok(())
+    }
+
+    /// The review queue and the training set: what each value an item
+    /// carried was taken to mean.
+    pub fn mappings(&self) -> repo::Mappings<'_> {
+        repo::Mappings { store: self }
+    }
+
+    /// The fitted models, and training and reindexing.
+    pub fn classifiers(&self) -> repo::Classifiers<'_> {
+        repo::Classifiers { store: self }
     }
 
     /// The query plan for a statement, as `EXPLAIN` reports it.

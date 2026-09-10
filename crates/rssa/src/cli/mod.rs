@@ -5,10 +5,12 @@
 //! opens the database, so it behaves identically against a local daemon and a
 //! remote one.
 
+pub mod classifier;
 pub mod domain;
 pub mod feed;
 pub mod format;
 pub mod job;
+pub mod mapping;
 pub mod object;
 pub mod seed;
 pub mod topic;
@@ -81,6 +83,18 @@ pub enum Command {
     /// Manage topics.
     #[command(subcommand)]
     Topic(topic::TopicCommand),
+
+    /// Review what the classifier made of the values items carry.
+    ///
+    /// Every short value an item carries — a byline, a publisher, a place —
+    /// is matched against stored objects. Until reviews have trained it, the
+    /// classifier proposes and a reviewer decides; each review is a lesson.
+    #[command(subcommand)]
+    Mapping(mapping::MappingCommand),
+
+    /// The models behind `rssa mapping`: show, train, reindex.
+    #[command(subcommand)]
+    Classifier(classifier::ClassifierCommand),
 
     /// Run a maintenance job now.
     ///

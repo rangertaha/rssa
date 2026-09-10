@@ -672,3 +672,180 @@ pub fn confirm(question: &str) -> Result<bool> {
     std::io::stdin().read_line(&mut answer)?;
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
 }
+
+/// The review queue, one row per value.
+pub fn print_mappings(rows: &[rssa_core::model::Mapping]) {
+    if rows.is_empty() {
+        println!("Nothing to review.");
+        return;
+    }
+    let table_rows: Vec<[String; 7]> = rows
+        .iter()
+        .map(|m| {
+            [
+                m.id.to_string(),
+                m.property.clone(),
+                truncate(&m.input, 32),
+                m.decision.as_str().to_string(),
+                match (&m.target, &m.kind) {
+                    (Some(t), Some(k)) => format!("{k} {t}"),
+                    (Some(t), None) => t.to_string(),
+                    (None, Some(k)) => format!("{k}?"),
+                    (None, None) => m
+                        .candidates
+                        .first()
+                        .map(|c| format!("{} {} ({:.2})", c.kind, c.object, c.score))
+                        .unwrap_or_else(|| "·".into()),
+                },
+                format!("{:.2}", m.score),
+                match m.valid {
+                    Some(true) => "valid".into(),
+                    Some(false) => "invalid".into(),
+                    None => format!("· ×{}", m.count),
+                },
+            ]
+        })
+        .collect();
+    table(
+        &[
+            "ID",
+            "PROPERTY",
+            "INPUT",
+            "DECISION",
+            "TARGET / NEAREST",
+            "SCORE",
+            "REVIEW",
+        ],
+        &table_rows,
+    );
+}
+
+/// One mapping, with what a reviewer needs to decide it.
+pub fn print_mapping(m: &rssa_core::model::Mapping) {
+    println!("{}  {} = {:?}", m.id, m.property, m.input);
+    println!();
+    let mut facts: Vec<(String, String)> = vec![
+        ("decision".into(), m.decision.as_str().into()),
+        ("score".into(), format!("{:.2}", m.score)),
+        (
+            "review".into(),
+            match m.valid {
+                Some(true) => "valid".into(),
+                Some(false) => "invalid".into(),
+                None => "unreviewed".into(),
+            },
+        ),
+        (
+            "seen".into(),
+            format!("{} time(s) on {} object(s)", m.count, m.sources.len()),
+        ),
+        ("from".into(), m.source_kind.clone()),
+    ];
+    if let Some(t) = &m.target {
+        facts.push(("target".into(), t.to_string()));
+    }
+    if let Some(k) = &m.kind {
+        facts.push(("kind".into(), k.clone()));
+    }
+    if let Some(r) = &m.relation {
+        facts.push(("relation".into(), r.clone()));
+    }
+    if let Some(u) = &m.uri {
+        facts.push(("uri".into(), u.to_string()));
+    }
+    if !m.topics.is_empty() {
+        facts.push((
+            "topics".into(),
+            m.topics
+                .iter()
+                .map(|t| format!("{} ×{}", t.name, t.freq))
+                .collect::<Vec<_>>()
+                .join(", "),
+        ));
+    }
+    let width = facts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
+    for (k, v) in &facts {
+        println!("{k:>width$}  {v}");
+    }
+    if !m.candidates.is_empty() {
+        println!();
+        println!("Nearest objects:");
+        for c in &m.candidates {
+            println!("  {:.2}  {}  {}", c.score, c.kind, c.object);
+        }
+    }
+    println!();
+    println!(
+        "Review with: rssa mapping review {} --valid --target <object>   (or --kind <type>, or --invalid)",
+        m.id
+    );
+}
+
+pub fn print_classifier(s: &rssa_core::model::ClassifierStatus) {
+    println!("vector space   {}", s.space);
+    println!(
+        "queue          {} unreviewed, {} valid, {} invalid",
+        s.unreviewed, s.valid, s.invalid
+    );
+    if s.unembedded > 0 {
+        println!(
+            "unembedded     {} object(s) — run `rssa classifier reindex`",
+            s.unembedded
+        );
+    }
+    println!();
+    let rows: Vec<[String; 5]> = s
+        .models
+        .iter()
+        .map(|m| {
+            [
+                m.decision.as_str().to_string(),
+                if m.is_trained() {
+                    "trained".into()
+                } else {
+                    "untrained".into()
+                },
+                m.samples.to_string(),
+                if m.is_trained() {
+                    format!("{:.2}", m.accuracy)
+                } else {
+                    "·".into()
+                },
+                if m.is_trained() {
+                    format!("{:.2}", m.threshold)
+                } else {
+                    "·".into()
+                },
+            ]
+        })
+        .collect();
+    table(
+        &["DECISION", "STATE", "SAMPLES", "ACCURACY", "THRESHOLD"],
+        &rows,
+    );
+}
+
+pub fn print_training(r: &rssa_core::model::TrainReport) {
+    for o in &r.outcomes {
+        match (&o.accuracy, o.promoted) {
+            (Some(a), true) => println!(
+                "{}: fitted on {} reviewed row(s), held-out accuracy {:.2} — promoted",
+                o.decision.as_str(),
+                o.samples,
+                a
+            ),
+            (Some(a), false) => println!(
+                "{}: fitted on {} row(s), held-out accuracy {:.2} — kept the live model ({})",
+                o.decision.as_str(),
+                o.samples,
+                a,
+                o.reason.as_deref().unwrap_or("")
+            ),
+            (None, _) => println!(
+                "{}: not trained — {}",
+                o.decision.as_str(),
+                o.reason.as_deref().unwrap_or("nothing to learn from")
+            ),
+        }
+    }
+}

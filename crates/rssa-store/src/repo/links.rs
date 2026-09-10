@@ -176,6 +176,28 @@ impl Links<'_> {
         Ok(true)
     }
 
+    /// Remove one edge. `Ok(false)` when there was none.
+    ///
+    /// The one way an edge leaves other than with its endpoints: a reviewer
+    /// saying a mapping the classifier applied was wrong.
+    pub async fn unrelate(&self, kind: &str, from: &ObjectId, to: &ObjectId) -> Result<bool> {
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "DELETE link WHERE in = type::record($tb, $from)
+                     AND out = type::record($tb, $to) AND kind = $kind RETURN BEFORE",
+            )
+            .bind(("tb", table::OBJECT))
+            .bind(("from", from.0.clone()))
+            .bind(("to", to.0.clone()))
+            .bind(("kind", kind.to_string()))
+            .await
+            .map_err(|e| db_err("removing an edge", e))?;
+        let gone: Vec<LinkRow> = res.take(0).map_err(|e| db_err("removing an edge", e))?;
+        Ok(!gone.is_empty())
+    }
+
     /// Every edge, oldest first.
     ///
     /// Paged by id so an export can stream a graph it could not hold in memory,

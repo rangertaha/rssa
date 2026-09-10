@@ -28,6 +28,7 @@ fn rule(kind: RuleKind, field: &str, value: &str, priority: i32) -> ExtractRule 
         priority,
         validation: None,
         normalizer: None,
+        target: None,
         rules: Vec::new(),
     }
 }

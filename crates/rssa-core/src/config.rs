@@ -64,6 +64,9 @@ pub struct Config {
     pub websub: WebSubConfig,
     /// The news sites a fresh install starts with. See [`SeedConfig`].
     pub seed: SeedConfig,
+    /// How values an item carries are mapped to objects. See
+    /// [`ClassifierConfig`].
+    pub classifier: ClassifierConfig,
 }
 
 impl Default for Config {
@@ -82,6 +85,7 @@ impl Default for Config {
             log: LogConfig::default(),
             websub: WebSubConfig::default(),
             seed: SeedConfig::default(),
+            classifier: ClassifierConfig::default(),
         }
     }
 }
@@ -457,6 +461,77 @@ impl Default for HttpConfig {
 /// It runs only when there are **no URIs at all**, so it cannot fight an
 /// operator who has curated their own list, and it never re-adds a feed
 /// somebody deleted.
+/// The classifier that maps values an item carries to the objects they name.
+///
+/// See `rssa_core::classify` for what it does and how it learns. Nothing here
+/// says what maps to what; that comes from reviews.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClassifierConfig {
+    /// Look at values at all. Off means no proposals, no mappings and no
+    /// review queue; objects are still embedded so turning it on later has
+    /// something to search.
+    pub enabled: bool,
+    /// How many nearest objects to consider per value, and to show a reviewer.
+    pub candidates: usize,
+    /// How many nearest reviewed rows to learn from per value.
+    pub neighbours: usize,
+    /// Reviewed rows a model needs before its decisions are applied without a
+    /// reviewer. Below this every value is a proposal, however sure the model.
+    pub min_samples: u64,
+    /// Where vectors come from. See [`EmbedderConfig`].
+    pub embedder: EmbedderConfig,
+}
+
+impl Default for ClassifierConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            candidates: 5,
+            neighbours: 10,
+            min_samples: 20,
+            embedder: EmbedderConfig::default(),
+        }
+    }
+}
+
+/// What turns text into a vector.
+///
+/// `hash` is the built-in vectorizer: offline, deterministic, no model. `http`
+/// is an OpenAI-compatible embeddings endpoint — what Ollama and most hosted
+/// providers serve — which understands meaning where the hash understands
+/// spelling. Vectors from two embedders are never compared: switching means
+/// `rssa classifier reindex`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct EmbedderConfig {
+    /// `hash` or `http`.
+    pub kind: String,
+    /// The endpoint, for `http`: e.g. `http://127.0.0.1:11434/v1/embeddings`.
+    pub url: Option<String>,
+    /// The model name the endpoint expects.
+    pub model: Option<String>,
+    /// The environment variable holding the bearer token, if the endpoint
+    /// wants one. The token itself never goes in a config file.
+    pub api_key_env: Option<String>,
+    /// How long one embedding call may take. This runs on the crawl's path,
+    /// so it is short.
+    #[serde(with = "humantime_serde")]
+    pub timeout: Duration,
+}
+
+impl Default for EmbedderConfig {
+    fn default() -> Self {
+        Self {
+            kind: "hash".into(),
+            url: None,
+            model: None,
+            api_key_env: None,
+            timeout: Duration::from_secs(5),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SeedConfig {
@@ -750,6 +825,24 @@ impl Config {
 
     /// Catch mistakes at startup rather than at the first fetch.
     pub fn validate(&self) -> Result<()> {
+        match self.classifier.embedder.kind.as_str() {
+            "hash" => {}
+            "http" => {
+                if self.classifier.embedder.url.is_none() {
+                    return Err(Error::config(
+                        "classifier.embedder.url is required when kind = \"http\"",
+                    ));
+                }
+            }
+            other => {
+                return Err(Error::config(format!(
+                    "classifier.embedder.kind must be \"hash\" or \"http\", not \"{other}\""
+                )))
+            }
+        }
+        if self.classifier.candidates == 0 {
+            return Err(Error::config("classifier.candidates must be at least 1"));
+        }
         if self.scheduler.max_concurrent == 0 {
             return Err(Error::config("scheduler.max_concurrent must be at least 1"));
         }

@@ -14,6 +14,7 @@ distinction in the whole model:
 |---|---|---|
 | **Infrastructure** | `domain`, `uri`, `rule`, `run`, `topic` | What rssa crawls, how to read it, and how it went |
 | **The graph** | `objtype`, `prop`, `reltype`, `object`, `found`, `link`, `tagged`, `located_in` | What it found, and where |
+| **Classification** | `mapping`, `classifier` | How values came to mean objects — the review queue, the training set, the models. See [classifier.md](classifier.md) |
 
 The first half is the crawl surface, and it reads as a chain:
 

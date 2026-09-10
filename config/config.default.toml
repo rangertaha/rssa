@@ -309,6 +309,32 @@ enabled = false
 enabled = true
 
 
+# How the values an item carries — a byline, a publisher, a place — come to
+# mean objects. Nothing in the code says which values map to which kinds: every
+# short value is matched against stored objects by vector similarity, and until
+# reviews have trained the classifier every match is a PROPOSAL that a person
+# (`rssa mapping review`) or an agent (the `review_mapping` MCP tool) decides.
+# Reviews are the training set; `rssa classifier train` fits it. See
+# docs/classifier.md.
+[classifier]
+enabled = true
+candidates = 5      # nearest objects considered per value, and shown to a reviewer
+neighbours = 10     # nearest reviewed rows learned from per value
+min_samples = 20    # reviews a model needs before it decides without a reviewer
+
+# Where vectors come from. "hash" is built in: offline, deterministic, good at
+# names, blind to meaning. "http" is an OpenAI-compatible /v1/embeddings
+# endpoint — Ollama serves one — which understands meaning. Vectors from two
+# embedders are never compared; after changing this, run
+# `rssa classifier reindex`.
+[classifier.embedder]
+kind = "hash"
+# url = "http://127.0.0.1:11434/v1/embeddings"
+# model = "nomic-embed-text"
+# api_key_env = "RSSA_EMBED_KEY"   # the variable's NAME; the key never goes here
+# timeout = "5s"                   # on the crawl's path, so short
+
+
 # How long history is kept. Without this the database grows without bound: a
 # hundred feeds polled hourly is millions of rows a year.
 [retention]

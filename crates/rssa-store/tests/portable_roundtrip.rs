@@ -60,6 +60,7 @@ async fn populated() -> Store {
                 priority: 10,
                 validation: Some("^[A-Z]".into()),
                 normalizer: None,
+                target: None,
                 rules: Vec::new(),
             }],
         )
