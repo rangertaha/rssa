@@ -330,3 +330,187 @@ fn a_pattern_that_does_not_compile_is_not_a_wall() {
         )
         .is_ok());
 }
+
+/// A property with a pattern, on a type with nothing else.
+fn patterned(kind: &str, property: &str, many: bool, regex: &str) -> rssa_core::entity::TypeDef {
+    use rssa_core::entity::{PropertyDef, PropertyKind, TypeDef};
+    TypeDef {
+        name: kind.into(),
+        label: None,
+        plural: None,
+        description: None,
+        identity: vec![],
+        properties: vec![PropertyDef {
+            order: 0,
+            name: property.into(),
+            kind: PropertyKind::String,
+            label: None,
+            plural: None,
+            description: None,
+            regex: Some(regex.into()),
+            required: false,
+            many,
+            column: None,
+            shared: false,
+        }],
+    }
+}
+
+#[test]
+fn a_pattern_applies_to_every_element_of_a_list() {
+    // A `many` property was a way past the pattern: a list of one bad value
+    // stored what the same value on a scalar property is refused.
+    use rssa_core::entity::{Catalog, PropertyValue};
+    use std::collections::BTreeMap;
+
+    let catalog = Catalog::new(vec![patterned("t", "tags", true, r"^[a-z]+$")], vec![]);
+    let tags = |values: &[&str]| {
+        catalog.object(
+            "t",
+            BTreeMap::from([(
+                "tags".to_string(),
+                PropertyValue::List(
+                    values
+                        .iter()
+                        .map(|v| PropertyValue::Text((*v).into()))
+                        .collect(),
+                ),
+            )]),
+        )
+    };
+    assert!(tags(&["politics", "sport"]).is_ok());
+    assert!(
+        tags(&["politics", "NOT VALID!"]).is_err(),
+        "one bad element is enough to refuse the list"
+    );
+}
+
+#[test]
+fn a_pattern_that_does_not_compile_is_refused_when_the_catalog_is_validated() {
+    // The gate treats a pattern that does not compile as no pattern, so
+    // without this a typo in a declaration was persisted silently and the
+    // property was unconstrained for ever, with nobody told. Every write of a
+    // catalog validates first; this is where the author hears about it.
+    use rssa_core::entity::Catalog;
+    let catalog = Catalog::new(vec![patterned("t", "p", false, "(unclosed")], vec![]);
+    let error = catalog
+        .validate()
+        .expect_err("a pattern that does not compile must be refused");
+    let message = error.to_string();
+    assert!(
+        message.contains("t.p") && message.contains("does not compile"),
+        "the refusal must name the property and say why: {message}"
+    );
+}
+
+/// The seeded catalog with one relationship replaced, for the relationship
+/// checks below.
+fn with_relation(relation: rssa_core::entity::RelationDef) -> rssa_core::entity::Catalog {
+    use rssa_core::entity::{default_catalog, Catalog};
+    let seed = default_catalog();
+    let mut relations: Vec<_> = seed
+        .relations()
+        .iter()
+        .filter(|r| !(r.from == relation.from && r.name == relation.name))
+        .cloned()
+        .collect();
+    relations.push(relation);
+    Catalog::with_shared(seed.types().to_vec(), relations, seed.shared().to_vec())
+}
+
+fn authored_by(required: bool, from_property: Option<&str>) -> rssa_core::entity::RelationDef {
+    use rssa_core::entity::{Cardinality, RelationDef};
+    RelationDef {
+        order: 0,
+        name: "authored_by".into(),
+        label: None,
+        plural: None,
+        description: None,
+        from: "article".into(),
+        object: "person".into(),
+        required,
+        cardinality: Cardinality::ManyToMany,
+        from_property: from_property.map(str::to_string),
+        properties: vec![],
+    }
+}
+
+#[test]
+fn a_required_relationship_is_enforced_through_its_source_property() {
+    // `required` on a relationship used to be stored, exported, imported and
+    // read by nothing. The edge is written after the object exists, so the
+    // gate is the only place it can be enforced — through the property the
+    // edge is built from.
+    use rssa_core::entity::PropertyValue;
+    use std::collections::BTreeMap;
+
+    let catalog = with_relation(authored_by(true, Some("author")));
+    catalog
+        .validate()
+        .expect("a required relationship with a source is fine");
+
+    let article = |author: Option<&str>| {
+        let mut properties = BTreeMap::from([
+            ("title".to_string(), PropertyValue::Text("A story".into())),
+            (
+                "url".to_string(),
+                PropertyValue::Text("https://example.com/a".into()),
+            ),
+        ]);
+        if let Some(author) = author {
+            properties.insert("author".to_string(), PropertyValue::Text(author.into()));
+        }
+        catalog.object("article", properties)
+    };
+
+    assert!(article(Some("Jane Smith")).is_ok());
+    let missing = article(None).expect_err("no author, so no authored_by");
+    assert!(
+        missing.to_string().contains("authored_by") && missing.to_string().contains("author"),
+        "the refusal names the relationship and the property it needs: {missing}"
+    );
+    assert!(article(Some("   ")).is_err(), "a blank byline is no byline");
+}
+
+#[test]
+fn a_required_relationship_with_no_source_property_is_refused() {
+    // A promise nothing could keep: with no source property there is no
+    // moment at which the gate can see whether an edge will exist.
+    let catalog = with_relation(authored_by(true, None));
+    let error = catalog
+        .validate()
+        .expect_err("required without from_property is unenforceable");
+    assert!(
+        error.to_string().contains("from_property"),
+        "the refusal says what is missing: {error}"
+    );
+}
+
+#[test]
+fn a_relationship_declaring_a_property_twice_is_refused() {
+    // Validation passed and the store's unique index refused it — after the
+    // relationship's old properties had already been deleted.
+    use rssa_core::entity::{PropertyDef, PropertyKind};
+    let confidence = || PropertyDef {
+        order: 0,
+        name: "confidence".into(),
+        kind: PropertyKind::Float,
+        label: None,
+        plural: None,
+        description: None,
+        regex: None,
+        required: false,
+        many: false,
+        column: None,
+        shared: false,
+    };
+    let mut relation = authored_by(false, Some("author"));
+    relation.properties = vec![confidence(), confidence()];
+    let error = with_relation(relation)
+        .validate()
+        .expect_err("a duplicate property on a relationship must be refused");
+    assert!(
+        error.to_string().contains("article.authored_by") && error.to_string().contains("twice"),
+        "{error}"
+    );
+}

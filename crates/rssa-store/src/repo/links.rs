@@ -106,11 +106,15 @@ impl Links<'_> {
         }
 
         if !def.cardinality.many_in() {
-            let existing = self.into_object(to).await?;
-            if let Some(other) = existing
-                .iter()
-                .find(|l| l.kind == edge.kind() && &l.from != from)
-            {
+            // Only edges of THIS relationship: a name is unique per owner,
+            // so `place.leads` and `person.leads` may both reach one
+            // organization, and an edge of the first must not count against
+            // the cardinality of the second. `link.kind` is the bare name, so
+            // the owner is read off the far end.
+            let existing = self
+                .incoming_of(to, edge.kind(), edge.from_kind())
+                .await?;
+            if let Some(other) = existing.iter().find(|l| &l.from != from) {
                 return Ok(Some(format!(
                     "`{}` is {} — the target already has a `{}` edge, from {}",
                     edge.kind(),
@@ -229,6 +233,33 @@ impl Links<'_> {
             .query("SELECT * FROM link WHERE out = type::record($tb, $id)")
             .bind(("tb", table::OBJECT))
             .bind(("id", id.0.clone()))
+            .await
+            .map_err(|e| db_err("listing edges into an object", e))?;
+        let rows: Vec<LinkRow> = res
+            .take(0)
+            .map_err(|e| db_err("listing edges into an object", e))?;
+        Ok(rows.into_iter().map(to_link).collect())
+    }
+
+    /// The edges of one relationship into an object: `kind` from objects of
+    /// `from_kind`.
+    async fn incoming_of(
+        &self,
+        id: &ObjectId,
+        kind: &str,
+        from_kind: &str,
+    ) -> Result<Vec<Link>> {
+        let mut res = self
+            .store
+            .db()
+            .query(
+                "SELECT * FROM link
+                 WHERE out = type::record($tb, $id) AND kind = $kind AND in.kind = $from_kind",
+            )
+            .bind(("tb", table::OBJECT))
+            .bind(("id", id.0.clone()))
+            .bind(("kind", kind.to_string()))
+            .bind(("from_kind", from_kind.to_string()))
             .await
             .map_err(|e| db_err("listing edges into an object", e))?;
         let rows: Vec<LinkRow> = res

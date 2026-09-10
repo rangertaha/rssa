@@ -402,8 +402,14 @@ pub struct RelationDef {
     /// with three targets was a relationship nothing could build from an item.
     /// Three relationships, one per target, can.
     pub object: String,
-    /// An object of `from` must have at least one of these. Strong: an
-    /// article with no resolvable author is refused outright.
+    /// An object of `from` must have one of these.
+    ///
+    /// Enforced at [`Catalog::object`] through `from_property`: an article
+    /// whose `authored_by` is required and whose `author` is missing or blank
+    /// is refused at the gate. That is the only place it CAN be enforced —
+    /// the edge is written after the object exists — so a required
+    /// relationship with no `from_property` is refused by [`Catalog::validate`]
+    /// rather than stored as a word nothing acts on.
     #[serde(default)]
     pub required: bool,
     /// How many objects may sit at each end. See [`Cardinality`].
@@ -495,6 +501,16 @@ pub enum CatalogError {
 
     #[error("`{type_name}` requires `{property}`, which was not extracted")]
     MissingRequired { type_name: String, property: String },
+
+    #[error(
+        "`{type_name}` requires a `{relation}` relationship, which is built from \
+         `{property}` — and `{property}` was not extracted"
+    )]
+    MissingRelationship {
+        type_name: String,
+        relation: String,
+        property: String,
+    },
 
     #[error("`{owner}.{property}` is a {kind}, and `{value}` is not one")]
     WrongKind {
@@ -744,6 +760,7 @@ impl Catalog {
                         t.name, p.name
                     )));
                 }
+                pattern_compiles(&t.name, p)?;
                 // Two properties in one column would overwrite each other on
                 // write, and the loser would read back as the winner's value.
                 if let Some(c) = p.column {
@@ -814,6 +831,33 @@ impl Catalog {
                 return Err(CatalogError::Invalid(format!(
                     "`{}.{}.{}` binds to a column, but only an entity type has columns",
                     r.from, r.name, p.name
+                )));
+            }
+            // The same checks a type's properties get. A duplicate here used
+            // to pass validation and fail at the store's unique index — after
+            // the relationship's old properties had already been deleted.
+            let owner = format!("{}.{}", r.from, r.name);
+            let mut names = std::collections::BTreeSet::new();
+            for p in &r.properties {
+                if !names.insert(&p.name) {
+                    return Err(CatalogError::Invalid(format!(
+                        "`{owner}` declares `{}` twice",
+                        p.name
+                    )));
+                }
+                pattern_compiles(&owner, p)?;
+            }
+
+            // `required` is enforced at `Catalog::object`, through the source
+            // property the edge is built from — that is the only moment the
+            // gate can see it, since the edge itself is written after the
+            // object is. A required relationship with no source property is
+            // a promise nothing can keep, and is refused rather than stored
+            // as a word that means nothing.
+            if r.required && r.from_property.is_none() {
+                return Err(CatalogError::Invalid(format!(
+                    "`{owner}` is required but names no `from_property`, so \
+                     nothing could ever enforce it"
                 )));
             }
 
@@ -947,6 +991,34 @@ impl Catalog {
             }
         }
 
+        // A required relationship, through the property its edge is built
+        // from. The edge itself is written after the object exists, so this
+        // is the only moment the gate can see whether there will be one: an
+        // article whose `authored_by` is required and whose `author` is
+        // missing or blank is refused here, not stored and never linked.
+        for r in self
+            .relations
+            .iter()
+            .filter(|r| r.required && r.from == kind)
+        {
+            let Some(source) = &r.from_property else {
+                continue;
+            };
+            let present = match properties.get(source) {
+                Some(PropertyValue::Text(t)) => !t.trim().is_empty(),
+                Some(PropertyValue::List(items)) => !items.is_empty(),
+                Some(_) => true,
+                None => false,
+            };
+            if !present {
+                return Err(CatalogError::MissingRelationship {
+                    type_name: kind.into(),
+                    relation: r.name.clone(),
+                    property: source.clone(),
+                });
+            }
+        }
+
         Ok(TypedObject {
             kind: kind.to_string(),
             properties,
@@ -1006,6 +1078,24 @@ impl Catalog {
     }
 }
 
+/// A property's pattern must compile, or the catalog is refused.
+///
+/// Checked here, at validation, because the gate treats a pattern that does
+/// not compile as no pattern at all — so without this a typo in a declaration
+/// was persisted silently and the property was unconstrained for ever, with
+/// nobody told.
+fn pattern_compiles(owner: &str, p: &PropertyDef) -> Result<(), CatalogError> {
+    let Some(pattern) = &p.regex else {
+        return Ok(());
+    };
+    regex::Regex::new(pattern).map(|_| ()).map_err(|e| {
+        CatalogError::Invalid(format!(
+            "`{owner}.{}` has a pattern that does not compile: {e}",
+            p.name
+        ))
+    })
+}
+
 /// Is this value the shape the property declares?
 fn check(owner: &str, p: &PropertyDef, value: &PropertyValue) -> Result<(), CatalogError> {
     let wrong = |value: &PropertyValue| CatalogError::WrongKind {
@@ -1030,7 +1120,11 @@ fn check(owner: &str, p: &PropertyDef, value: &PropertyValue) -> Result<(), Cata
             }
             scalar_matches(p.kind, item)
                 .then_some(())
-                .ok_or_else(|| wrong(item))
+                .ok_or_else(|| wrong(item))?;
+            // The pattern applies to each element, or a `many` property is a
+            // way past it: a list of one bad value would store what the same
+            // value on a scalar property is refused.
+            matches_pattern(owner, p, item)
         });
     }
 
@@ -1054,8 +1148,9 @@ fn check(owner: &str, p: &PropertyDef, value: &PropertyValue) -> Result<(), Cata
 /// A pattern that does not COMPILE is treated as no pattern rather than as a
 /// failure. A type carrying a bad regex would otherwise refuse every object of
 /// that type, turning one typo in a declaration into a silent outage for a
-/// whole kind; the write path validates the pattern when the type is saved,
-/// which is where an author can act on it.
+/// whole kind. [`Catalog::validate`] refuses such a pattern, and every write
+/// of a catalog validates first, so this branch is reached only by a catalog
+/// that bypassed it — a defence, not the check.
 fn matches_pattern(
     owner: &str,
     p: &PropertyDef,

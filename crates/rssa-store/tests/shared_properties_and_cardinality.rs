@@ -125,6 +125,10 @@ fn the_default_catalog_declares_cardinality_that_means_something() {
     );
 }
 
+fn text(s: &str) -> rssa_core::entity::PropertyValue {
+    rssa_core::entity::PropertyValue::Text(s.to_string())
+}
+
 async fn store_with_uri() -> (Store, UriId) {
     let store = Store::memory().await.expect("an in-memory store");
     let url = Url::parse("https://example.com/feed.xml").expect("a url");
@@ -318,5 +322,103 @@ async fn many_to_many_still_accepts_several() {
             .await
             .expect("second"),
         "a story really does have two writers"
+    );
+}
+
+#[tokio::test]
+async fn a_same_named_relationship_on_another_type_does_not_count_against_cardinality() {
+    // A name is unique per OWNER now, so `place.leads` and `person.leads` may
+    // both reach an organization. `link.kind` is the bare name, and the
+    // cardinality check used to count every incoming edge of that name — an
+    // edge of the first relationship refused the second.
+    use rssa_core::entity::{Cardinality, Catalog, RelationDef};
+    let (store, uri) = store_with_uri().await;
+
+    let leads = |from: &str, cardinality: Cardinality| RelationDef {
+        order: 0,
+        name: "leads".into(),
+        label: None,
+        plural: None,
+        description: None,
+        from: from.into(),
+        object: "organization".into(),
+        required: false,
+        cardinality,
+        from_property: None,
+        properties: vec![],
+    };
+    let seed = store.types();
+    let mut relations = seed.relations().to_vec();
+    // One leader per organization; a place may "lead" as many as it likes.
+    relations.push(leads("person", Cardinality::OneToMany));
+    relations.push(leads("place", Cardinality::ManyToMany));
+    let catalog = Catalog::with_shared(seed.types().to_vec(), relations, seed.shared().to_vec());
+    catalog.validate().expect("a valid catalog");
+    store.catalog().write(&catalog).await.expect("writing");
+    store.reload_catalog().await.expect("reloading");
+    let catalog = store.types();
+
+    let mut ids = Vec::new();
+    for (kind, properties, key) in [
+        (
+            "organization",
+            BTreeMap::from([("name".to_string(), text("Acme"))]),
+            "o",
+        ),
+        (
+            "place",
+            BTreeMap::from([
+                ("name".to_string(), text("Springfield")),
+                ("country".to_string(), text("US")),
+            ]),
+            "pl",
+        ),
+        (
+            "person",
+            BTreeMap::from([("full_name".to_string(), text("Jane Smith"))]),
+            "pe",
+        ),
+    ] {
+        let typed = catalog.object(kind, properties).expect("valid");
+        ids.push(
+            store
+                .objects()
+                .insert(
+                    &typed,
+                    &Stored {
+                        uri: &uri,
+                        key,
+                        provenance: &[],
+                        property_source: &BTreeMap::new(),
+                        extra: &BTreeMap::new(),
+                    },
+                )
+                .await
+                .expect("storing")
+                .expect("new"),
+        );
+    }
+    let (org, place, person) = (&ids[0], &ids[1], &ids[2]);
+
+    let from_place = catalog
+        .edge("leads", "place", "organization", BTreeMap::new())
+        .expect("permitted");
+    assert!(store
+        .links()
+        .relate(&from_place, place, org)
+        .await
+        .expect("the place's edge is fine"));
+
+    let from_person = catalog
+        .edge("leads", "person", "organization", BTreeMap::new())
+        .expect("permitted");
+    assert!(
+        store
+            .links()
+            .relate(&from_person, person, org)
+            .await
+            .expect("the person's edge must not be refused for the place's"),
+        "`place.leads` and `person.leads` are two relationships; the \
+         organization's one leader is a rule about the second alone"
     );
 }
