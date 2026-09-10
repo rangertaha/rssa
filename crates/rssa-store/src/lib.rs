@@ -147,7 +147,11 @@ impl Store {
             return None;
         }
         match self.embedder.embed(&[text.to_string()]).await {
-            Ok(mut v) if !v.is_empty() => Some(rssa_core::vector::fit(v.swap_remove(0))),
+            // A zero vector has no direction, and cosine distance to it is
+            // NaN — which the index will happily rank. A text of nothing but
+            // punctuation or emoji hashes to zero; it gets no vector.
+            Ok(mut v) if !v.is_empty() => Some(rssa_core::vector::fit(v.swap_remove(0)))
+                .filter(|v| v.iter().any(|x| *x != 0.0)),
             Ok(_) => None,
             Err(e) => {
                 tracing::warn!("embedding failed, storing no vector: {e}");

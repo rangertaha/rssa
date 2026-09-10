@@ -229,10 +229,15 @@ impl Mappings<'_> {
             return Ok(Outcome::Skipped);
         }
 
-        // The memory: this value, on this URI, seen before.
+        // The memory: this value, on this URI, seen before. Whatever answer
+        // the row holds — a reviewer's, or the classifier's own, until a
+        // reviewer says otherwise — applies to this object too. A row the
+        // classifier mapped used to link only the first story that carried
+        // the value; every later one on the same feed was counted and
+        // silently left unlinked.
         if let Some(row) = self.by_scope(scope.uri, property, &key).await? {
             self.touch(&row.id, source).await?;
-            if row.valid == Some(true) {
+            if row.valid != Some(false) {
                 if let (Some(target), Some(relation), Some(kind)) =
                     (&row.target, &row.relation, &row.kind)
                 {
@@ -738,6 +743,22 @@ impl Mappings<'_> {
         let mut decision = row.decision;
 
         if review.valid {
+            // A verdict that names something else than what the row holds
+            // replaces it: the edges to the old target go, or the reviewer's
+            // correction would sit beside the classifier's mistake and the
+            // object would carry both.
+            let names_another = match (&review.target, &review.kind) {
+                (Some(chosen), _) => row.target.as_ref() != Some(chosen),
+                (None, Some(_)) => true,
+                (None, None) => false,
+            };
+            if names_another {
+                if let (Some(old), Some(rel)) = (&row.target, &row.relation) {
+                    for source in &row.sources {
+                        self.store.links().unrelate(rel, source, old).await?;
+                    }
+                }
+            }
             match (&review.target, &review.kind) {
                 (Some(chosen), _) => {
                     let object = self
@@ -769,9 +790,11 @@ impl Mappings<'_> {
                     target = Some(chosen.clone());
                     kind = Some(object.kind);
                     relation = Some(rel);
-                    if decision != MappingDecision::Created {
-                        decision = MappingDecision::Mapped;
-                    }
+                    // Picking an existing object is a mapping, whatever the
+                    // classifier had done — a `created` that stayed `created`
+                    // after the reviewer pointed elsewhere trained the create
+                    // model that creating had been right.
+                    decision = MappingDecision::Mapped;
                 }
                 (None, Some(new_kind)) => {
                     let rel = pick_relation(
@@ -807,24 +830,36 @@ impl Mappings<'_> {
                     decision = MappingDecision::Created;
                 }
                 (None, None) => {
-                    if row.target.is_none() {
+                    // Confirming what the row holds. Re-linking is idempotent
+                    // and makes the row true for every source, including one
+                    // that arrived while the row was unreviewed.
+                    let (Some(t), Some(rel), Some(k)) = (&row.target, &row.relation, &row.kind)
+                    else {
                         return Err(Error::Invalid(
                             "a valid review names what the value means: a `target` object, \
                              or a `kind` and `relation` to create one"
                                 .into(),
                         ));
+                    };
+                    for source in &row.sources {
+                        self.link(&catalog, rel, &row.source_kind, source, t, k)
+                            .await?;
                     }
                 }
             }
-        } else if let (Some(t), Some(rel)) = (&row.target, &row.relation) {
-            // The classifier's edge was wrong; take it back.
-            for source in &row.sources {
-                self.store.links().unrelate(rel, source, t).await?;
-            }
-            if decision != MappingDecision::Created {
-                decision = MappingDecision::None;
-            }
         } else {
+            // The value names nothing, or what the classifier did was wrong:
+            // the edges go, and so does the answer. Keeping the target on an
+            // invalid row let a later bare `valid` accept it as confirmed
+            // while the edge it referred to had already been removed.
+            if let (Some(t), Some(rel)) = (&row.target, &row.relation) {
+                for source in &row.sources {
+                    self.store.links().unrelate(rel, source, t).await?;
+                }
+            }
+            target = None;
+            kind = None;
+            relation = None;
             decision = MappingDecision::None;
         }
 

@@ -103,7 +103,7 @@ neighbours  = 10         # nearest reviewed rows learned from
 min_samples = 20         # reviews before a model decides on its own
 [classifier.embedder]
 kind = "hash"            # hash | http (an OpenAI-compatible /v1/embeddings endpoint)
-# url, model, api_key_env (the variable's NAME), timeout = "5s"
+# url, model, api_key_env (the variable's NAME), timeout = "5s", dimensions = true
 
 [downloaders.feed]
 enabled = true

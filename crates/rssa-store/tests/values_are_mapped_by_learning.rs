@@ -78,6 +78,15 @@ fn catalog() -> Catalog {
                     false,
                 )],
             },
+            // No text at all: an object of this kind has nothing to embed.
+            TypeDef {
+                name: "marker".into(),
+                label: None,
+                plural: None,
+                description: None,
+                identity: vec![],
+                properties: vec![prop("n", PropertyKind::Int, None, false)],
+            },
             TypeDef {
                 name: "outlet".into(),
                 label: None,
@@ -690,4 +699,291 @@ async fn deleting_the_target_removes_its_rows_and_deleting_the_uri_keeps_them() 
         store.mappings().get(&row.id).await.expect("get").is_none(),
         "a row whose target is gone has nothing left to say"
     );
+}
+
+#[tokio::test]
+async fn a_row_the_classifier_applied_links_every_later_story_on_the_feed() {
+    // Same set-up as the training test, then a second story on the
+    // thirteenth site: the row is the classifier's own, unreviewed, and it
+    // must still apply to the second story. It used to link only the first.
+    let store = store().await;
+    let mut writer: Option<ObjectId> = None;
+    for i in 0..6 {
+        let at = uri(&store, &format!("https://site{i}.example/feed.xml")).await;
+        story(&store, &at, &format!("k{i}"), "News", "Paula Adams", &[]).await;
+        let row = store
+            .mappings()
+            .list(&MappingFilter {
+                status: Some("unreviewed".into()),
+                property: Some("byline".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("listing")
+            .remove(0);
+        let review = match &writer {
+            None => Review {
+                valid: true,
+                kind: Some("writer".into()),
+                ..Default::default()
+            },
+            Some(w) => Review {
+                valid: true,
+                target: Some(w.clone()),
+                ..Default::default()
+            },
+        };
+        let reviewed = store
+            .mappings()
+            .review(&row.id, &review)
+            .await
+            .expect("review");
+        writer.get_or_insert(reviewed.target.expect("a target"));
+    }
+    for i in 0..6 {
+        let at = uri(&store, &format!("https://other{i}.example/feed.xml")).await;
+        story(
+            &store,
+            &at,
+            &format!("n{i}"),
+            "News",
+            &format!("Staff Desk {i}"),
+            &[],
+        )
+        .await;
+        let row = store
+            .mappings()
+            .list(&MappingFilter {
+                status: Some("unreviewed".into()),
+                property: Some("byline".into()),
+                ..Default::default()
+            })
+            .await
+            .expect("listing")
+            .remove(0);
+        store
+            .mappings()
+            .review(
+                &row.id,
+                &Review {
+                    valid: false,
+                    ..Default::default()
+                },
+            )
+            .await
+            .expect("review");
+    }
+    store.classifiers().train().await.expect("training");
+    let writer = writer.expect("writer");
+
+    let at = uri(&store, "https://thirteen.example/feed.xml").await;
+    let (first, report) = story(&store, &at, "z1", "News", "Paula Adams", &[]).await;
+    assert_eq!(report.mapped, 1, "{report:?}");
+    let (second, report) = story(&store, &at, "z2", "More news", "Paula Adams", &[]).await;
+    assert_eq!(report.remembered, 1, "{report:?}");
+    for id in [&first, &second] {
+        assert_eq!(
+            links_of(&store, id).await,
+            vec![("written_by".to_string(), writer.clone())],
+            "every story carrying the value gets the edge"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_review_that_points_elsewhere_takes_the_old_edge_back() {
+    let store = store().await;
+    let a = uri(&store, "https://a.example/feed.xml").await;
+    let (id, _) = story(&store, &a, "s1", "Rates rise", "J. Smith", &[]).await;
+    let row = store
+        .mappings()
+        .list(&MappingFilter {
+            property: Some("byline".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("listing")
+        .remove(0);
+    // The first verdict creates a writer.
+    let first = store
+        .mappings()
+        .review(
+            &row.id,
+            &Review {
+                valid: true,
+                kind: Some("writer".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create")
+        .target
+        .expect("a writer");
+
+    // A second verdict says: no, it is this other writer.
+    let other = store.types();
+    let typed = other
+        .object(
+            "writer",
+            BTreeMap::from([("full_name".to_string(), text("John Smith"))]),
+        )
+        .expect("a writer");
+    let other = store
+        .objects()
+        .insert(
+            &typed,
+            &Stored {
+                uri: &a.0,
+                key: "w-other",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
+        .await
+        .expect("storing")
+        .expect("new");
+    let corrected = store
+        .mappings()
+        .review(
+            &row.id,
+            &Review {
+                valid: true,
+                target: Some(other.clone()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("re-target");
+    assert_eq!(corrected.decision, MappingDecision::Mapped);
+    assert_eq!(corrected.target.as_ref(), Some(&other));
+    assert_eq!(
+        links_of(&store, &id).await,
+        vec![("written_by".to_string(), other)],
+        "the edge to the first writer must go: {first}"
+    );
+
+    // Invalid clears the answer, so a bare `valid` afterwards is refused
+    // rather than confirming an edge that no longer exists.
+    store
+        .mappings()
+        .review(
+            &row.id,
+            &Review {
+                valid: false,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("retract");
+    assert!(links_of(&store, &id).await.is_empty());
+    let cleared = store
+        .mappings()
+        .get(&row.id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert!(cleared.target.is_none() && cleared.relation.is_none());
+    let err = store
+        .mappings()
+        .review(
+            &row.id,
+            &Review {
+                valid: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("nothing to confirm");
+    assert!(err.to_string().contains("target"), "{err}");
+}
+
+/// An embedder that refuses an empty text, as an HTTP endpoint does, and
+/// lives in its own space so everything stored before it is stale.
+struct Strict;
+
+#[async_trait::async_trait]
+impl rssa_core::vector::Embedder for Strict {
+    fn space(&self) -> &str {
+        "test-strict"
+    }
+    async fn embed(&self, texts: &[String]) -> rssa_core::Result<Vec<Vec<f32>>> {
+        if texts.iter().any(|t| t.is_empty()) {
+            return Err(rssa_core::Error::Invalid("empty input".into()));
+        }
+        Ok(texts.iter().map(|t| rssa_core::vector::embed(t)).collect())
+    }
+}
+
+#[tokio::test]
+async fn a_reindex_never_sends_an_empty_text_and_a_zero_vector_is_no_vector() {
+    let store = store().await;
+    let at = uri(&store, "https://a.example/feed.xml").await;
+    story(&store, &at, "s1", "Rates rise", "J. Smith", &[]).await;
+
+    // A writer whose name has no letters hashes to the zero vector. It must
+    // be stored with no vector at all: cosine distance to zero is NaN.
+    let catalog = store.types();
+    let typed = catalog
+        .object(
+            "writer",
+            BTreeMap::from([("full_name".to_string(), text("???"))]),
+        )
+        .expect("a writer");
+    store
+        .objects()
+        .insert(
+            &typed,
+            &Stored {
+                uri: &at.0,
+                key: "w-q",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
+        .await
+        .expect("storing")
+        .expect("new");
+    let near = store
+        .objects()
+        .nearest(&rssa_core::vector::embed("anything"), 5, None)
+        .await
+        .expect("nearest");
+    assert!(
+        near.iter().all(|c| c.score.is_finite()),
+        "a NaN score means a zero vector reached the index: {near:?}"
+    );
+
+    let typed = catalog
+        .object(
+            "marker",
+            BTreeMap::from([("n".to_string(), PropertyValue::Int(1))]),
+        )
+        .expect("a marker");
+    store
+        .objects()
+        .insert(
+            &typed,
+            &Stored {
+                uri: &at.0,
+                key: "m-1",
+                provenance: &[],
+                property_source: &BTreeMap::new(),
+                extra: &BTreeMap::new(),
+            },
+        )
+        .await
+        .expect("storing")
+        .expect("new");
+
+    // Switch embedders: every object is stale, and one has no text at all.
+    let strict = store.clone().with_embedder(std::sync::Arc::new(Strict));
+    let done = strict
+        .classifiers()
+        .reindex()
+        .await
+        .expect("reindex must skip the empty text");
+    assert!(done.objects >= 3, "{done:?}");
+    assert_eq!(strict.objects().count_unembedded().await.expect("count"), 0);
 }

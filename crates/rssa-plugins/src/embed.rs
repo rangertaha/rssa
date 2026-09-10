@@ -33,6 +33,7 @@ pub struct HttpEmbedder {
     model: Option<String>,
     token: Option<String>,
     space: String,
+    dimensions: bool,
 }
 
 impl HttpEmbedder {
@@ -64,6 +65,7 @@ impl HttpEmbedder {
             model: cfg.model.clone(),
             token,
             space,
+            dimensions: cfg.dimensions,
         })
     }
 }
@@ -73,9 +75,11 @@ struct Request<'a> {
     input: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
     model: Option<&'a str>,
-    /// Asked for, and honoured by models that support truncation; others
-    /// return their native width and [`vector::fit`] makes it fit.
-    dimensions: usize,
+    /// Asked for when configured, and honoured by models that support
+    /// truncation. Left out for a model that rejects the parameter; it then
+    /// returns its native width and [`vector::fit`] makes it fit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dimensions: Option<usize>,
 }
 
 #[derive(serde::Deserialize)]
@@ -102,7 +106,7 @@ impl Embedder for HttpEmbedder {
         let mut req = self.client.post(&self.url).json(&Request {
             input: texts,
             model: self.model.as_deref(),
-            dimensions: DIMENSION,
+            dimensions: self.dimensions.then_some(DIMENSION),
         });
         if let Some(token) = &self.token {
             req = req.bearer_auth(token);

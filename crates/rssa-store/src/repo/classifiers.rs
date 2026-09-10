@@ -18,7 +18,7 @@ use crate::dto::{key_of, table};
 use crate::repo::db_err;
 use crate::Store;
 use rssa_core::classify::{self, Decision, Model, Models};
-use rssa_core::model::{ClassifierStatus, TrainOutcome, TrainReport};
+use rssa_core::model::{ClassifierStatus, Object, TrainOutcome, TrainReport};
 use rssa_core::Result;
 use surrealdb::types::{Datetime, RecordId, SurrealValue};
 
@@ -213,20 +213,33 @@ impl Classifiers<'_> {
             if objects.is_empty() {
                 break;
             }
-            let texts: Vec<String> = objects
-                .iter()
-                .map(|o| classify::text_of(&catalog, &o.kind, &o.properties))
-                .collect();
-            let vectors = self.store.embedder().embed(&texts).await?;
-            for (object, vector) in objects.iter().zip(vectors) {
-                let Some(id) = &object.id else { continue };
-                // An empty text gets no vector but does get the space, so it
-                // is not asked for again.
-                let vector = if texts.is_empty() || vector.iter().all(|x| *x == 0.0) {
-                    None
+            // An object with no text gets no vector but does get the space,
+            // so it is not asked for again — and its empty text is never
+            // sent to the embedder, which an HTTP endpoint would refuse, and
+            // the same batch would then be selected on every retry.
+            let mut texts: Vec<String> = Vec::new();
+            let mut with_text: Vec<&Object> = Vec::new();
+            for object in &objects {
+                let text = classify::text_of(&catalog, &object.kind, &object.properties);
+                if text.trim().is_empty() {
+                    if let Some(id) = &object.id {
+                        self.store.objects().set_vector(id, None).await?;
+                        done.objects += 1;
+                    }
                 } else {
-                    Some(rssa_core::vector::fit(vector))
-                };
+                    texts.push(text);
+                    with_text.push(object);
+                }
+            }
+            let vectors = if texts.is_empty() {
+                Vec::new()
+            } else {
+                self.store.embedder().embed(&texts).await?
+            };
+            for (object, vector) in with_text.iter().zip(vectors) {
+                let Some(id) = &object.id else { continue };
+                let vector =
+                    Some(rssa_core::vector::fit(vector)).filter(|v| v.iter().any(|x| *x != 0.0));
                 self.store
                     .objects()
                     .set_vector(id, vector.as_deref())

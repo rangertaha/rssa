@@ -518,6 +518,11 @@ pub struct EmbedderConfig {
     /// so it is short.
     #[serde(with = "humantime_serde")]
     pub timeout: Duration,
+    /// Ask the endpoint for vectors of the index's width (256). Models with
+    /// truncatable embeddings honour it and lose nothing; a model that does
+    /// not support the parameter rejects every request, so turn this off for
+    /// one and its native width is fitted instead.
+    pub dimensions: bool,
 }
 
 impl Default for EmbedderConfig {
@@ -528,6 +533,7 @@ impl Default for EmbedderConfig {
             model: None,
             api_key_env: None,
             timeout: Duration::from_secs(5),
+            dimensions: true,
         }
     }
 }

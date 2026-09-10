@@ -42,7 +42,8 @@ reviews, and the classifier learns it.
    what the value means. Reviewed rows are the training set;
    `rssa classifier train` refits the models, scores them held-out by
    cross-validation, and promotes a fit only if it is not worse than the live
-   model and has at least `min_samples` rows behind it.
+   model. A promoted model still decides nothing on its own until
+   `min_samples` reviewed rows are behind it.
 
 The mechanics live in three places: the pure part — vectors, features,
 models, training — in `rssa_core::vector` and `rssa_core::classify`; the
@@ -113,8 +114,9 @@ cannot do is meaning: `car` and `automobile` are unrelated to it.
 
 A model does that. `[classifier.embedder] kind = "http"` points at an
 OpenAI-compatible `/v1/embeddings` endpoint — what Ollama and most hosted
-providers serve — and asks for 256 dimensions; a model that returns another
-width is truncated (Matryoshka-trained models put the meaning in the leading
+providers serve — and asks for 256 dimensions (`dimensions = false` for a
+model that rejects the parameter); a model that returns another width is
+truncated (Matryoshka-trained models put the meaning in the leading
 components) or padded, and renormalised. The token is read from the
 environment variable `api_key_env` names and never sits in a file.
 
