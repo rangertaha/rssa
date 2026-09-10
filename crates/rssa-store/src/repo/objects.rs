@@ -128,15 +128,8 @@ pub struct SearchHit {
     pub score: f64,
 }
 
-/// The columns the store fills from an object's properties, by rule.
-///
-/// A type declares nothing about storage. What the object is called is the
-/// value of the type's first property; the searchable text is every string
-/// value it holds; the url and the date are the first property of that kind.
-/// Four rules, none naming a property, and they hold for a type declared
-/// tomorrow exactly as for the shipped ones — which is what lets adding a
-/// type be a catalog write and never a schema change.
-#[derive(Default)]
+/// The columns the store fills from an object's properties, by rule — see
+/// `rssa_core::derive`, the one place the rules are written.
 struct Derived {
     name: String,
     text: String,
@@ -145,42 +138,13 @@ struct Derived {
 }
 
 fn derive(catalog: &Catalog, kind: &str, properties: &BTreeMap<String, PropertyValue>) -> Derived {
-    let mut out = Derived {
-        text: rssa_core::classify::text_of(catalog, kind, properties),
-        ..Default::default()
-    };
-    let Some(def) = catalog.get_type(kind) else {
-        return out;
-    };
-    let text_of = |name: &str| match properties.get(name) {
-        Some(PropertyValue::Text(s)) => Some(s.trim().to_string()),
-        _ => None,
-    };
-    if let Some(identity) = def.identity() {
-        out.name = text_of(&identity.name).unwrap_or_default();
+    let d = rssa_core::derive::derive(catalog, kind, properties);
+    Derived {
+        name: d.name,
+        text: d.text,
+        url: d.url,
+        published_at: d.published_at.map(Datetime::from),
     }
-    let mut ordered: Vec<&rssa_core::entity::PropertyDef> = def.properties.iter().collect();
-    ordered.sort_by_key(|p| p.order);
-    for p in &ordered {
-        match p.kind {
-            rssa_core::entity::PropertyKind::Url if out.url.is_empty() => {
-                if let Some(u) = text_of(&p.name) {
-                    out.url = u;
-                }
-            }
-            rssa_core::entity::PropertyKind::Datetime if out.published_at.is_none() => {
-                out.published_at = as_datetime(text_of(&p.name));
-            }
-            _ => {}
-        }
-    }
-    out
-}
-
-/// The `published_at` column is a `datetime`; the property is a string.
-fn as_datetime(text: Option<String>) -> Option<Datetime> {
-    text.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
-        .map(|d| Datetime::from(d.with_timezone(&chrono::Utc)))
 }
 
 /// The properties as the flexible column holds them.

@@ -3,6 +3,7 @@
 mod catalog;
 mod classifiers;
 mod domains;
+mod events;
 mod job_runs;
 mod links;
 mod mappings;
@@ -18,6 +19,7 @@ mod uris;
 pub use catalog::CatalogRepo;
 pub use classifiers::Classifiers;
 pub use domains::{DomainFilter, DomainKey, Domains};
+pub use events::Events;
 pub use job_runs::{JobRun, JobRuns, JobStatus};
 pub use links::{Link, Links};
 pub use mappings::{Classified, Mappings, Scope};
@@ -72,7 +74,7 @@ pub(crate) const OBJECT_EDGES: &[&str] = &["link", "tagged", "located_in", "foun
 ///
 /// `object` is deliberately absent: it is deleted explicitly, and its edges go
 /// with it.
-pub(crate) const URI_DEPENDENTS: &[&str] = &["rule", "run", "observation", "subscription"];
+pub(crate) const URI_DEPENDENTS: &[&str] = &["rule", "run", "observation", "subscription", "event"];
 
 /// `DELETE` for every edge table touching the one object `record` names.
 ///

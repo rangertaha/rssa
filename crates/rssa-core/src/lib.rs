@@ -14,6 +14,7 @@
 pub mod bus;
 pub mod classify;
 pub mod config;
+pub mod derive;
 pub mod entity;
 pub mod error;
 pub mod merge;

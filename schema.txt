@@ -85,3 +85,19 @@ RelMapper {
 	input   string
 	target  Object
 }
+
+
+
+Event {
+	type      ObjType
+	published datetime
+	collected datetime
+	modified  datetime
+
+	url     string
+	title   string
+	summary string
+	extra   any
+}
+
+

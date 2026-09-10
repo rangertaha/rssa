@@ -53,11 +53,21 @@ async fn sweep(store: &Store, config: &RetentionConfig) {
             // here means nothing had aged out — not, as it once could, that
             // ingestion happened to replace the rows the sweep took. A quiet
             // sweep is the common case, so it is only worth a debug line.
-            Ok(window) => match store.objects().prune_before(now - window).await {
-                Ok(0) => tracing::debug!("no objects older than {:?} to prune", config.objects),
-                Ok(n) => tracing::info!("pruned {n} object(s) older than {:?}", config.objects),
-                Err(e) => tracing::warn!("pruning objects failed: {e}"),
-            },
+            Ok(window) => {
+                match store.objects().prune_before(now - window).await {
+                    Ok(0) => {
+                        tracing::debug!("no objects older than {:?} to prune", config.objects)
+                    }
+                    Ok(n) => tracing::info!("pruned {n} object(s) older than {:?}", config.objects),
+                    Err(e) => tracing::warn!("pruning objects failed: {e}"),
+                }
+                // What arrived is kept as long as what was made of it.
+                match store.events().prune_before(now - window).await {
+                    Ok(0) => {}
+                    Ok(n) => tracing::info!("pruned {n} event(s) older than {:?}", config.objects),
+                    Err(e) => tracing::warn!("pruning events failed: {e}"),
+                }
+            }
             Err(e) => tracing::warn!("retention.objects is not a usable duration: {e}"),
         }
     }

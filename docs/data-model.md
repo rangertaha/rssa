@@ -13,6 +13,7 @@ distinction in the whole model:
 | Half | Tables | What it is |
 |---|---|---|
 | **Infrastructure** | `domain`, `uri`, `rule`, `run`, `topic` | What rssa crawls, how to read it, and how it went |
+| **Events** | `event` | What crawls collected, as the feeds said it — one row per story, keyed like the object it became |
 | **The graph** | `objtype`, `prop`, `reltype`, `object`, `found`, `link`, `tagged`, `located_in` | What it found, and where |
 | **Classification** | `mapping`, `classifier` | How values came to mean objects — the review queue, the training set, the models. See [classifier.md](classifier.md) |
 
@@ -159,6 +160,15 @@ for colliding with the first. Every object has a key.
 
 The column is `kind`, not `type`, because `type::` is SurrealQL's function
 namespace and every query here already writes `type::thing(...)`.
+
+**`event`** — what a crawl collected, as the feed said it: `url`, `title`,
+`summary`, `published`, and when it was `collected`, `created` and `updated`.
+One row per story, keyed by the item key — the same key `object.key` carries
+— so the object an event became is a lookup, never a link a deletion has to
+clear. A story seen again is the same row with `collected` moved on. The
+title, summary, url and date are read off the item by the same rules the
+object's derived columns use (`rssa_core::derive`), never by property name.
+Pruned with the objects; gone with the URI.
 
 **`found`** — `uri -> object`: where an object was found, one edge per URI
 whose crawl reached it, with `first_seen` and `last_seen`. The store exporter

@@ -228,6 +228,11 @@ impl Store {
         repo::Runs::new(self)
     }
 
+    /// What crawls collected, as the feeds said it.
+    pub fn events(&self) -> repo::Events<'_> {
+        repo::Events { store: self }
+    }
+
     /// The cached catalog, for validating an object without touching the
     /// database.
     pub fn types(&self) -> std::sync::Arc<rssa_core::entity::Catalog> {

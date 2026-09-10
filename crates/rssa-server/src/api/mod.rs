@@ -70,6 +70,7 @@ mod some_option_tests {
 }
 
 mod classifier;
+mod collected;
 mod domains;
 mod events;
 mod feeds;
@@ -147,6 +148,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/topics/{id}", get(topics::get).patch(topics::update))
         .route("/topics/{id}", delete(topics::delete))
         .route("/topics/{id}/rename", post(topics::rename))
+        .route("/event", get(collected::list))
         .route("/mappings", get(classifier::list))
         .route("/mappings/{id}", get(classifier::get))
         .route("/mappings/{id}/review", post(classifier::review))

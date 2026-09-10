@@ -7,7 +7,8 @@
 use futures::Stream;
 use rssa_core::bus::{Event, Metrics};
 use rssa_core::model::{
-    ClassifierStatus, Domain, Mapping, MappingFilter, Object, Review, Run, Topic, TrainReport,
+    ClassifierStatus, Domain, Event as Collected, Mapping, MappingFilter, Object, Review, Run,
+    Topic, TrainReport,
 };
 use rssa_core::plugin::{Health, PluginKind};
 use serde::{Deserialize, Serialize};
@@ -648,6 +649,30 @@ impl Client {
     pub async fn remove_topic(&self, name: &str) -> Result<()> {
         self.delete(&format!("/api/v1/topics/{}", encode(name)))
             .await
+    }
+
+    // ---------------------------------------------------------- events
+
+    /// What crawls collected, as the feeds said it, most recent first.
+    ///
+    /// `collected`, not `events`: that name is the live event stream.
+    pub async fn collected(
+        &self,
+        feed: Option<&str>,
+        limit: usize,
+        offset: usize,
+    ) -> Result<Vec<Collected>> {
+        let mut params = Vec::new();
+        if let Some(f) = feed {
+            params.push(("feed", f.to_string()));
+        }
+        if limit > 0 {
+            params.push(("limit", limit.to_string()));
+        }
+        if offset > 0 {
+            params.push(("offset", offset.to_string()));
+        }
+        self.get("/api/v1/event", &params).await
     }
 
     // ---------------------------------------------------- classification

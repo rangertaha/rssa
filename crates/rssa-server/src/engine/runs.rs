@@ -267,6 +267,30 @@ impl Assembly {
         for each in &mut extracted {
             each.key = rssa_plugins::item::key(&each.item, &source, &identity);
         }
+
+        // What was collected, as collected — BEFORE duplicates are dropped,
+        // because a story seen again is a story collected again, and the
+        // event's `collected` is what says so. One row per key; the store
+        // refreshes an existing one. Never fails the run: what arrived is
+        // still made into objects.
+        let collected: Vec<rssa_core::model::NewEvent> = extracted
+            .iter()
+            .map(|each| {
+                let d =
+                    rssa_core::derive::derive_fields(&catalog, &each.item.kind, &each.item.fields);
+                rssa_core::model::NewEvent {
+                    key: each.key.clone(),
+                    url: d.url,
+                    title: d.name,
+                    summary: d.summary,
+                    published: d.published_at,
+                }
+            })
+            .collect();
+        if let Err(e) = store.events().record(&source, &collected, now).await {
+            tracing::warn!(source = %source, "could not record what was collected: {e}");
+        }
+
         let duplicates = drop_stored(store, &source, &mut extracted).await;
         let mut items: Vec<Object> = extracted
             .into_iter()

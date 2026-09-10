@@ -1151,3 +1151,42 @@ pub struct TrainOutcome {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
+
+// -------------------------------------------------------------------- events
+
+/// One story as a crawl collected it: the URL, the headline, the summary
+/// and the dates, before anything was made of it.
+///
+/// An event is what a feed *said*, kept as said. The object it became is
+/// found by `key`, which is the same item key `object.key` carries, so an
+/// event is never orphaned by an object's deletion and never has to be
+/// re-pointed. One event per story; a second collection of the same story
+/// updates `collected` and whatever the feed changed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Event {
+    /// The item key — the same key the object stored from it carries.
+    pub key: String,
+    /// The URI whose crawl collected it, most recently.
+    pub uri: UriId,
+    pub url: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// When the publisher says it was published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<DateTime<Utc>>,
+    /// When a crawl last collected it.
+    pub collected: DateTime<Utc>,
+    pub created: DateTime<Utc>,
+    pub updated: DateTime<Utc>,
+}
+
+/// An event as the assembly hands it to the store.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewEvent {
+    pub key: String,
+    pub url: String,
+    pub title: String,
+    pub summary: Option<String>,
+    pub published: Option<DateTime<Utc>>,
+}

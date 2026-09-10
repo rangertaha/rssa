@@ -47,6 +47,11 @@ GET|POST /api/v1/topics
 GET|PATCH|DELETE /api/v1/topics/{id}
 POST   /api/v1/topics/{id}/rename
 
+GET    /api/v1/event?feed=&limit=&offset=  what crawls collected, as the feeds
+                                           said it, most recent first — one row
+                                           per story, keyed like the object it
+                                           became. Singular: /events is the SSE
+                                           stream below
 GET    /api/v1/mappings?status=&decision=&property=&limit=&offset=
                                            the review queue — see
                                            docs/classifier.md. `status` is

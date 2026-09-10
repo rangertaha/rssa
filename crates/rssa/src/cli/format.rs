@@ -849,3 +849,25 @@ pub fn print_training(r: &rssa_core::model::TrainReport) {
         }
     }
 }
+
+/// What crawls collected, most recent first.
+pub fn print_events(events: &[rssa_core::model::Event]) {
+    if events.is_empty() {
+        println!("Nothing collected yet.");
+        return;
+    }
+    let rows: Vec<[String; 4]> = events
+        .iter()
+        .map(|e| {
+            [
+                ago(Some(e.collected)),
+                e.published
+                    .map(|p| ago(Some(p)))
+                    .unwrap_or_else(|| "·".into()),
+                truncate(&e.title, 60),
+                truncate(&e.url, 50),
+            ]
+        })
+        .collect();
+    table(&["COLLECTED", "PUBLISHED", "TITLE", "URL"], &rows);
+}

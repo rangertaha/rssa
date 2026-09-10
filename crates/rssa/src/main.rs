@@ -111,6 +111,8 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
 
         Command::Topic(command) => cli::topic::run(client, command, json).await,
 
+        Command::Event(command) => cli::event::run(client, command, json).await,
+
         Command::Mapping(command) => cli::mapping::run(client, command, json).await,
 
         Command::Classifier(command) => cli::classifier::run(client, command, json).await,

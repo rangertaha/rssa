@@ -309,6 +309,27 @@ DEFINE FIELD slug ON topic TYPE string ASSERT $value != '';
 DEFINE INDEX topic_name ON topic FIELDS name UNIQUE;
 DEFINE INDEX topic_slug ON topic FIELDS slug UNIQUE;
 -- ==========================================================================
+-- EVENTS
+--
+-- What a crawl COLLECTED, as the feed said it: one row per story, keyed by
+-- the item key the object stored from it also carries. Kept as said, so the
+-- object's properties can be corrected, merged and reviewed without losing
+-- what arrived. Pruned with the objects.
+-- ==========================================================================
+
+DEFINE TABLE event SCHEMAFULL;
+DEFINE FIELD collected ON event TYPE datetime;
+DEFINE FIELD created ON event TYPE datetime DEFAULT time::now();
+DEFINE FIELD published ON event TYPE none | datetime;
+DEFINE FIELD summary ON event TYPE none | string;
+DEFINE FIELD title ON event TYPE string DEFAULT '';
+DEFINE FIELD updated ON event TYPE datetime;
+DEFINE FIELD uri ON event TYPE record<uri>;
+DEFINE FIELD url ON event TYPE string DEFAULT '';
+DEFINE INDEX event_collected ON event FIELDS collected;
+DEFINE INDEX event_uri ON event FIELDS uri, collected;
+
+-- ==========================================================================
 -- CLASSIFICATION
 --
 -- How a value an item carries comes to mean an object. Nothing in the code

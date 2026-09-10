@@ -24,6 +24,7 @@ pub mod table {
     pub const JOB_RUN: &str = "jrun";
     pub const MAPPING: &str = "mapping";
     pub const CLASSIFIER: &str = "classifier";
+    pub const EVENT: &str = "event";
 }
 
 /// The bare key of a record id, as the model stores it.

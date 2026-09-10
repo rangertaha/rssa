@@ -7,6 +7,7 @@
 
 pub mod classifier;
 pub mod domain;
+pub mod event;
 pub mod feed;
 pub mod format;
 pub mod job;
@@ -83,6 +84,10 @@ pub enum Command {
     /// Manage topics.
     #[command(subcommand)]
     Topic(topic::TopicCommand),
+
+    /// What crawls collected, as the feeds said it.
+    #[command(subcommand)]
+    Event(event::EventCommand),
 
     /// Review what the classifier made of the values items carry.
     ///
