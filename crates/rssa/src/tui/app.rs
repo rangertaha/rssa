@@ -409,7 +409,7 @@ impl App {
                     // arrive, all forty are already stored, nothing is new —
                     // logging nothing at all, which is exactly the run whose
                     // outcome looks inexplicable. It also meant `duplicates`
-                    // and `merged` still had no reachable reader in the case
+                    // still had no reachable reader in the case
                     // they were added for. `RunStarted` already logs a line per
                     // poll, so this does not change the shape of the log.
                     RunStatus::Ok if stats.stored > 0 => self.log(

@@ -25,11 +25,6 @@ static META: PluginMeta = PluginMeta {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct NormalizeOptions {
-    pub strip_tracking_params: bool,
-    /// Drop a trailing slash, so `/post/` and `/post` are one document.
-    pub strip_trailing_slash: bool,
-    /// Lowercase the host. Hosts are case-insensitive; paths are not.
-    pub lowercase_host: bool,
     /// Truncate summaries to this many characters. 0 disables.
     pub max_summary_chars: usize,
     /// Drop items with no usable title.
@@ -41,9 +36,6 @@ pub struct NormalizeOptions {
 impl Default for NormalizeOptions {
     fn default() -> Self {
         Self {
-            strip_tracking_params: true,
-            strip_trailing_slash: true,
-            lowercase_host: true,
             max_summary_chars: 2000,
             require_title: true,
             require_url: true,
@@ -62,20 +54,21 @@ impl Normalize {
 
     /// Canonicalize a URL so two spellings of one document agree.
     ///
-    /// The work is `normalizers::canonical`, which the `url` normalizer also
-    /// applies at extraction; this is the same function with the operator's
-    /// options, and the http(s) check every stored URL has already passed.
+    /// The work is `normalizers::canonical`, which the `url` normalizer has
+    /// already applied to every URL-valued property at extraction — so by the
+    /// time an object is here this is a no-op on the URL and a check that it
+    /// is one a reader can open. There are no options: the canonical form is
+    /// the item's IDENTITY, computed before this stage runs, and an option
+    /// here that the key had not honoured was an option that did nothing.
     pub fn canonical_url(&self, raw: &str) -> Option<String> {
         // The same judgement `Uris::create` applies, from the same producer:
         // an item whose URL is not http(s) is not one a reader can open, and
         // three hand-written copies of this check had already drifted.
         let url = rssa_core::model::FetchableUrl::parse(raw).ok()?.into_url();
-        let options = crate::normalizers::Canonical {
-            strip_tracking_params: self.options.strip_tracking_params,
-            strip_trailing_slash: self.options.strip_trailing_slash,
-            lowercase_host: self.options.lowercase_host,
-        };
-        Some(crate::normalizers::canonical(url, &options).to_string())
+        Some(
+            crate::normalizers::canonical(url, &crate::normalizers::Canonical::default())
+                .to_string(),
+        )
     }
 }
 

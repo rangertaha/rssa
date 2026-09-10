@@ -419,6 +419,21 @@ fn validate_plugin_names(config: &Config, registry: &Registry) -> Result<()> {
             )));
         }
     }
+    // An options table for a stage nobody registered is a table nothing
+    // reads. `[pipeline.options.fingerprint]` outlived the stage it named, and
+    // an operator's `per_source = true` there was accepted and ignored — the
+    // same story in two feeds quietly folded into one where it had been two.
+    for name in config.pipeline.options.keys() {
+        if !registry.has_stage(name) {
+            return Err(Error::config(format!(
+                "[pipeline.options.{name}] names a stage that is not registered, so \
+                 nothing reads it. Available: {}",
+                registry
+                    .names(rssa_core::plugin::PluginKind::Stage)
+                    .join(", ")
+            )));
+        }
+    }
     for (name, _) in config.enabled_downloaders() {
         if !registry.has_downloader(name) {
             return Err(Error::config(format!(

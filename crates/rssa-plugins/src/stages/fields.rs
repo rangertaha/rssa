@@ -90,21 +90,20 @@ impl Stage for Fields {
         let markup = std::mem::take(&mut batch.markup);
 
         for object in &mut batch.objects {
-            // The fetched page's markup when a stage before this one kept some,
-            // else whatever the feed sent. `extract` keeps only readable TEXT,
-            // so without this a rule placed after it reads prose — no `<meta>`,
-            // no `link[rel=canonical]`, no JSON-LD — and matches nothing.
-            let document = markup
-                .get(Batch::markup_key(object))
-                .map(String::as_str)
-                .or_else(|| object.text("content"))
-                .or_else(|| object.text("summary"))
-                .unwrap_or_default()
-                .to_string();
+            // ONLY a page a stage before this one fetched and kept the markup
+            // of. The feed's own document was handled at extraction, before
+            // the item was keyed — see `runs::to_item` — and by the time an
+            // object is here its `content` is prose: `normalize` and
+            // `extract` both keep readable TEXT, so a rule run against it
+            // would find no `<meta>`, no `link[rel=canonical]`, no JSON-LD,
+            // and a regex rule would match the wrong thing in the prose.
+            let Some(document) = markup.get(Batch::markup_key(object)) else {
+                continue;
+            };
             if document.trim().is_empty() {
                 continue;
             }
-            apply_rules(&source.extract_rules, &document, object);
+            apply_rules(&source.extract_rules, document, object);
         }
 
         // Put it back: a stage does not consume what it did not produce, and a
@@ -228,6 +227,15 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
                     continue;
                 };
                 assign(object, property, value);
+                // Which rule wrote it, as `kind:value` — the selector, which
+                // is what "the author is wrong" has to resolve to before
+                // anybody can act on it. `Object::property_source` was
+                // declared, stored and read back for this, and nothing wrote
+                // it until now.
+                object.property_source.insert(
+                    property.to_string(),
+                    format!("{}:{}", rule.kind.as_str(), rule.value),
+                );
                 if !collects {
                     // Won. Everything below it in the chain is a fallback that
                     // is now not needed, and is never run.

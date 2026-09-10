@@ -562,7 +562,7 @@ pub struct PipelineConfig {
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
-            stages: ["fields", "normalize", "language"]
+            stages: ["normalize", "language"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),

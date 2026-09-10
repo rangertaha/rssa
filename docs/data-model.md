@@ -141,7 +141,8 @@ lets a brand-new type be searchable through the index that already exists —
 [`catalog_bindings_are_real.rs`](../crates/rssa-core/tests/catalog_bindings_are_real.rs)
 checks the closed `Column` enum against the migrations in both directions.
 
-`property_source` records **which rule wrote each property**. It is written at
+`property_source` records **which rule wrote each property**, as the rule's
+kind and selector (`attr:link[rel="canonical"]@href`). It is written at
 extraction time because it cannot be recovered afterwards: "the author is wrong"
 is only actionable if it resolves to a selector.
 

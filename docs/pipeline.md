@@ -62,26 +62,42 @@ a stage that can be told wrong.
 
 ## The stages
 
-Stages run in the order `[pipeline].stages` lists. The default order is not
-arbitrary:
+Stages run in the order `[pipeline].stages` lists. The default chain is short,
+because the two things that used to open it — extraction rules and identity —
+happen **before** any stage, on the item (see the next two sections):
 
-1. **`fields`** — apply the URI's own extraction rules, pulling each property's
-   real value out of the HTML the feed put it in. Nothing to do for a URI
-   with no rules, which is most of them.
-2. **`normalize`** — canonicalize the URL (strip `utm_*` and friends, lowercase
-   the host, drop the fragment and trailing slash), strip markup, decode
-   entities, sanity-check dates. Title, summary, author, categories **and the
-   body** are all cleaned: a feed's `<content:encoded>` is raw HTML while
-   `extract`'s output is plain text, so leaving the body alone made one field
-   markup or prose depending on where it came from, and both `extract` and
-   `language` then measured the wrong thing. The key does not include the
+1. **`normalize`** — strip markup, decode entities, sanity-check dates, and
+   check the URL is one a reader can open. Title, summary, author, categories
+   **and the body** are all cleaned: a feed's `<content:encoded>` is raw HTML
+   while `extract`'s output is plain text, so leaving the body alone made one
+   field markup or prose depending on where it came from, and both `extract`
+   and `language` then measured the wrong thing. The key does not include the
    body, so this changes no object's identity.
-3. **`language`** — detect the language.
+2. **`language`** — detect the language.
 
-`fields` must come **before** `normalize`, because the rules read HTML and
-`normalize` is what strips it out; running it after would hand every selector a
-document with no tags in it and every rule would quietly match nothing. That is
-not left to this paragraph — `engine::preflight` refuses the order at startup.
+`extract` and `fields` are available and not in the default chain: `extract`
+fetches each article, and `fields` runs the URI's rules against the page it
+fetched. `fields` must come **after** `extract` to have anything to read, and
+`extract` must come after `normalize` — `engine::preflight` refuses `fields`
+after `normalize` unless `extract` sits between them.
+
+## Extraction rules run at extraction
+
+A URI's rules (see [`fields`](#fields-extraction-rules-per-uri) below) run
+against the feed's own document — `<content:encoded>`, else the summary — the
+moment the downloader hands an item over, **before it is normalized and before
+it is keyed**. That order is the point. A rule reading `link[rel=canonical]` is
+what the key should be computed from, and it was not while the rules were a
+stage that ran after the key was fixed: the same story reached through an AMP
+path and its canonical address was two objects. And a rule matching a relative
+`img@src` must resolve against the link as published, before canonicalization
+has dropped its trailing slash, or `/blog/post/images/lead.jpg` becomes
+`/blog/images/lead.jpg` and a 404.
+
+The URL a rule produces is canonicalized like every other `url`-valued
+property (strip `utm_*` and friends, lowercase the host, drop the fragment and
+trailing slash), so two spellings of one address have met before the key is
+computed from it.
 
 Every stage only ever sees what is **new**. There is no `fingerprint` stage and
 no `dedupe` stage: both happen on items, before anything is an object, which is
@@ -384,9 +400,9 @@ all:
 
 **They fill gaps; they never overwrite.** A site's own rules run first and win
 outright — that is what a per-site rule is for — and the defaults then fill only
-what is still missing. The asymmetry is not politeness: on the default chain
-`fields` runs against the feed's `<content:encoded>`, an article fragment with
-no `<meta>` in it, and `h1` at priority 1 matches a subheading inside the body
+what is still missing. The asymmetry is not politeness: at extraction the rules
+run against the feed's `<content:encoded>`, an article fragment with no
+`<meta>` in it, and `h1` at priority 1 matches a subheading inside the body
 perfectly well. Allowed to overwrite, the defaults would silently replace a good
 feed title with that subheading on every feed shipping full content.
 
@@ -414,10 +430,11 @@ Two rules carry a `validation` pattern, and both exist to make a bad match
 
 ### Reading pages, not just feed fields
 
-What a rule sees is the object's own markup: `content` when the feed sent any,
-otherwise `summary`. Put `extract` **before** `fields` and the rules run against
-the fetched article instead — `extract` puts the page it fetched into `content`
-— which is how the same three columns pull structured data out of an HTML page:
+At extraction a rule sees the feed's own markup: `content` when the feed sent
+any, otherwise `summary`. To run the same rules against the **article page**,
+put `extract` in the chain and `fields` after it — `extract` keeps the markup
+of the page it fetched for exactly this — which is how the same three columns
+pull structured data out of an HTML page:
 
 ```toml
 [pipeline]
@@ -431,9 +448,11 @@ right and did nothing: `extract` keeps only readable TEXT, so a rule placed
 after it was handed prose with no `<meta>`, no `link[rel=canonical]` and no
 JSON-LD in it, and matched nothing on every article, silently.
 
-That ordering costs the `fields` stage its place ahead of `normalize`, so it is
-the one arrangement where `normalize` runs on the feed's HTML rather than on the
-extracted values. It is a legitimate configuration and preflight allows it.
+The `fields` stage reads ONLY a fetched page. Without `extract` before it, it
+has nothing to do: the feed's document was handled at extraction, and by the
+time an object reaches a stage its body is prose — `normalize` and `extract`
+both keep readable text — so a selector would match nothing and a regex rule
+would match the wrong thing.
 
 ## `extract`: recovering a truncated body
 

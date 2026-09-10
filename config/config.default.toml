@@ -216,14 +216,18 @@ prefer_guid = false  # true: trust the publisher's guid over the URL
 # Stage plugins, applied in this order. Reordering this list reorders the
 # pipeline. Every name must be a registered stage - see `rssa plugin list`.
 #
-#   fields       apply the source's extraction rules (see `rssa feed rules`)
+# A source's extraction rules (see `rssa feed rules`) run against the feed's
+# own document at extraction, before an item is keyed — not as a stage.
+#
 #   normalize    canonicalize URLs, clean text, parse dates
 #   extract      fetch each article and recover the body its feed truncated
 #                (not in the default chain: it turns one request per feed into
 #                one per new item — only new ones, since duplicates are dropped
 #                before any stage runs.)
+#   fields       apply the source's extraction rules to the page `extract`
+#                fetched; put it after `extract`
 #   language     detect the item's language
-stages = ["fields", "normalize", "language"]
+stages = ["normalize", "language"]
 
 # Stages take options, in a table named for the stage. Every option and what it
 # costs is in docs/pipeline.md; these are the ones people reach for.

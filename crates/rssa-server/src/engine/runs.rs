@@ -43,7 +43,7 @@ use chrono::Utc;
 use rssa_core::bus::{Event, EventBus, SchedulerCmd};
 use rssa_core::entity::{Catalog, PropertyValue};
 use rssa_core::model::Object;
-use rssa_core::model::{DomainId, RawItem, RunStatus, UriId};
+use rssa_core::model::{DomainId, ExtractRule, RawItem, RunStatus, UriId};
 use rssa_core::plugin::{Batch, BatchStats};
 use rssa_plugins::item::{Identity, Item};
 use std::collections::{BTreeMap, HashSet};
@@ -250,7 +250,20 @@ impl Assembly {
         // type written at runtime takes effect without a restart.
         let catalog = store.types();
         let now = Utc::now();
-        let mut extracted = extract_all(contributions, &catalog, now);
+        // The URI's own extraction rules, once per run. They run HERE, on the
+        // document the downloader handed over, before the item is keyed: a
+        // rule that reads the canonical URL out of the page is what the key
+        // should be made from, and a rule that resolves a relative path needs
+        // the link as published, not as canonicalized.
+        let rules = match store.uris().get(&source).await {
+            Ok(Some(uri)) => uri.extract_rules,
+            Ok(None) => Vec::new(),
+            Err(e) => {
+                tracing::warn!(source = %source, "could not read the uri's rules: {e}");
+                Vec::new()
+            }
+        };
+        let mut extracted = extract_all(contributions, &rules, &catalog, now);
         for each in &mut extracted {
             each.key = rssa_plugins::item::key(&each.item, &source, &identity);
         }
@@ -285,7 +298,6 @@ impl Assembly {
         if !items.is_empty() {
             apply_site_language(store, &domain, &mut items).await;
         }
-        let merged_count = found.saturating_sub(items.len() as u64);
 
         // Nothing to process: report the run and move on without troubling the
         // pipeline. An unchanged feed takes this path on almost every poll.
@@ -306,7 +318,6 @@ impl Assembly {
                 status,
                 stats: BatchStats {
                     found,
-                    merged: merged_count,
                     duplicates,
                     ..Default::default()
                 },
@@ -339,7 +350,6 @@ impl Assembly {
 
         let mut batch = Batch::new(run_id, source, domain, items);
         batch.stats.found = found;
-        batch.stats.merged = merged_count;
         batch.stats.duplicates = duplicates;
         // A downloader failed but another produced items, so the run is not a
         // failure — and it is not clean either. Carried on the batch so the
@@ -569,6 +579,9 @@ pub struct Extracted {
     pub key: String,
     /// Which downloader produced it.
     pub downloader: String,
+    /// Which rule wrote each field, as `kind:selector`, for the fields a rule
+    /// wrote.
+    pub property_source: BTreeMap<String, String>,
     /// `media` and anything a plugin added. Not declared properties, so not
     /// on the item — `extra` is the untyped scratch space for values the
     /// catalog does not describe.
@@ -582,6 +595,7 @@ pub struct Extracted {
 /// against.
 pub fn extract_all(
     contributions: Vec<(String, Vec<RawItem>)>,
+    rules: &[ExtractRule],
     catalog: &Catalog,
     now: chrono::DateTime<Utc>,
 ) -> Vec<Extracted> {
@@ -595,10 +609,12 @@ pub fn extract_all(
                         extra.insert("media".to_string(), media);
                     }
                 }
+                let (item, property_source) = to_item(raw, rules, catalog, now);
                 Extracted {
-                    item: to_item(raw, catalog, now),
+                    item,
                     key: String::new(),
                     downloader: downloader.clone(),
+                    property_source,
                     extra,
                 }
             })
@@ -689,7 +705,7 @@ pub fn modified_at(
 pub fn object_for_test(raw: RawItem) -> Object {
     let now = chrono::Utc::now();
     let catalog = rssa_core::entity::default_catalog();
-    let mut extracted = extract_all(vec![("test".to_string(), vec![raw])], &catalog, now)
+    let mut extracted = extract_all(vec![("test".to_string(), vec![raw])], &[], &catalog, now)
         .pop()
         .expect("one item in, one out");
     extracted.key =
@@ -697,7 +713,7 @@ pub fn object_for_test(raw: RawItem) -> Object {
     to_object(extracted, now, &catalog)
 }
 
-/// A downloader's fixed vocabulary, as an item.
+/// A downloader's fixed vocabulary, as an item — after the URI's rules.
 ///
 /// # Why this is an item and not an object
 ///
@@ -711,75 +727,134 @@ pub fn object_for_test(raw: RawItem) -> Object {
 /// door the extraction-rule path uses. That is what makes relationship keys and
 /// unknown keys work for downloaders too, rather than only for rules.
 ///
+/// # The rules run here, on the document, before anything is keyed
+///
+/// Extraction is what produces an item — Scrapy's shape, and the reason is
+/// identity. A URI's rules read the feed's own markup (`<content:encoded>`,
+/// else the summary): a canonical-URL rule is what the key should be computed
+/// from, and a relative path in an `img@src` must resolve against the link as
+/// published, before canonicalization drops its trailing slash. As a pipeline
+/// stage, the rules ran after the key was fixed and after the URL had been
+/// rewritten, and both of those were silently wrong. The `fields` stage
+/// remains for one thing only: a page `extract` fetched.
+///
 /// # Values are normalized on the way in
 ///
 /// A feed's `<content:encoded>` is raw HTML and its `<pubDate>` is RFC 2822.
-/// The rules path normalizes in `fields`, with the rule and the document both
-/// in hand; this path has no rule and no document, so it normalizes here,
-/// against each target property's declared kind. Either way an item is clean
-/// before anything else sees it.
-fn to_item(raw: RawItem, catalog: &Catalog, now: chrono::DateTime<Utc>) -> Item {
+/// A value a rule wrote was normalized as the rule matched, with the rule and
+/// the document in hand; every other value is normalized here against its
+/// target property's declared kind. Either way an item is clean before
+/// anything else sees it.
+fn to_item(
+    raw: RawItem,
+    rules: &[ExtractRule],
+    catalog: &Catalog,
+    now: chrono::DateTime<Utc>,
+) -> (Item, BTreeMap<String, String>) {
     let image = lead_image(&raw.media);
     let modified = modified_at(raw.published, raw.updated);
     let published = raw.published.or(raw.updated).map(|d| d.to_rfc3339());
 
     // Resolving relative URLs needs the page they came from, and a downloader's
     // item carries its own address. Anything relative in a feed is relative to
-    // the entry's link.
+    // the entry's link — AS PUBLISHED, which is why this is read before the
+    // `url` normalizer has canonicalized it.
     let base = raw.url.as_deref().and_then(|u| url::Url::parse(u).ok());
     let ctx = rssa_plugins::normalizers::Context { base, now };
 
     let kind = rssa_core::entity::ARTICLE;
-    let mut item = Item::new(kind);
 
-    let set = |item: &mut Item, name: &str, value: Option<String>| {
-        let Some(value) = value.filter(|v| !v.trim().is_empty()) else {
-            return;
-        };
-        // By the target property's KIND, which is what the type declares it to
-        // be. A property the type does not have normalizes as nothing and is
-        // carried through unchanged, so `transform` can report the key rather
-        // than this silently dropping it.
-        let normalized = catalog
-            .get_type(kind)
-            .and_then(|t| t.properties.iter().find(|p| p.name == name))
-            .and_then(|p| rssa_plugins::normalizers::normalize(p.kind, &value, &ctx))
-            .map(|v| match v {
-                PropertyValue::Text(s) => serde_json::Value::String(s),
-                PropertyValue::Int(i) => serde_json::Value::from(i),
-                PropertyValue::Float(f) => serde_json::Value::from(f),
-                PropertyValue::Bool(b) => serde_json::Value::Bool(b),
-                PropertyValue::List(_) => serde_json::Value::Null,
-            })
-            .unwrap_or(serde_json::Value::String(value));
-        if !normalized.is_null() {
-            item.fields.insert(name.to_string(), normalized);
+    // The document the rules read: the feed's HTML, or its summary.
+    let document = raw
+        .content
+        .as_deref()
+        .filter(|c| !c.trim().is_empty())
+        .or(raw.summary.as_deref())
+        .unwrap_or_default()
+        .to_string();
+
+    // The raw values, unnormalized, on a scratch object the rules act on.
+    // Seeded with what the feed said so the shipped defaults fill gaps and
+    // never overwrite a feed's title with an `<h1>` from inside the body —
+    // the layering `fields::apply_rules` implements and this reuses.
+    let mut scratch = Object::empty(kind);
+    let raw_fields: Vec<(&str, Option<String>)> = vec![
+        ("title", raw.title),
+        ("url", raw.url),
+        ("summary", raw.summary),
+        ("content", raw.content),
+        ("author", raw.author),
+        ("guid", raw.guid),
+        ("image", image),
+        ("modified_at", modified),
+        ("published_at", published),
+    ];
+    for (name, value) in &raw_fields {
+        if let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) {
+            scratch.set_text(name, value);
         }
-    };
-
-    set(&mut item, "title", raw.title);
-    set(&mut item, "url", raw.url);
-    set(&mut item, "summary", raw.summary);
-    set(&mut item, "content", raw.content);
-    set(&mut item, "author", raw.author);
-    set(&mut item, "guid", raw.guid);
-    set(&mut item, "image", image);
-    set(&mut item, "modified_at", modified);
-    set(&mut item, "published_at", published);
-
+    }
     if !raw.categories.is_empty() {
-        item.fields.insert(
+        scratch.properties.insert(
             "categories".to_string(),
-            serde_json::Value::Array(
+            PropertyValue::List(
                 raw.categories
-                    .into_iter()
-                    .map(serde_json::Value::String)
+                    .iter()
+                    .map(|c| PropertyValue::Text(c.clone()))
                     .collect(),
             ),
         );
     }
+    if !document.trim().is_empty() {
+        rssa_plugins::stages::fields::apply_rules(rules, &document, &mut scratch);
+    }
+    let property_source = std::mem::take(&mut scratch.property_source);
 
-    item
+    let mut item = Item::new(kind);
+    for (name, value) in scratch.properties {
+        // A value a rule wrote is already normalized — with the rule and the
+        // page in hand, which is the only moment a relative URL can be
+        // resolved. Everything else is normalized by its property's KIND,
+        // which is what the type declares it to be. A property the type does
+        // not have normalizes as nothing and is carried through unchanged, so
+        // `transform` can report the key rather than this silently dropping
+        // it.
+        let from_rule = property_source.contains_key(&name);
+        let kind_of = catalog
+            .get_type(kind)
+            .and_then(|t| t.properties.iter().find(|p| p.name == name))
+            .map(|p| p.kind);
+        let normalized = match (value, from_rule, kind_of) {
+            (PropertyValue::List(items), _, _) => serde_json::Value::Array(
+                items
+                    .into_iter()
+                    .filter_map(|v| match v {
+                        PropertyValue::Text(s) => Some(serde_json::Value::String(s)),
+                        _ => None,
+                    })
+                    .collect(),
+            ),
+            (PropertyValue::Text(s), true, _) => serde_json::Value::String(s),
+            (PropertyValue::Text(s), false, Some(k)) => {
+                match rssa_plugins::normalizers::normalize(k, &s, &ctx) {
+                    Some(PropertyValue::Text(t)) => serde_json::Value::String(t),
+                    Some(PropertyValue::Int(i)) => serde_json::Value::from(i),
+                    Some(PropertyValue::Float(f)) => serde_json::Value::from(f),
+                    Some(PropertyValue::Bool(b)) => serde_json::Value::Bool(b),
+                    Some(PropertyValue::List(_)) | None => serde_json::Value::Null,
+                }
+            }
+            (PropertyValue::Text(s), false, None) => serde_json::Value::String(s),
+            (PropertyValue::Int(i), _, _) => serde_json::Value::from(i),
+            (PropertyValue::Float(f), _, _) => serde_json::Value::from(f),
+            (PropertyValue::Bool(b), _, _) => serde_json::Value::Bool(b),
+        };
+        if !normalized.is_null() {
+            item.fields.insert(name, normalized);
+        }
+    }
+
+    (item, property_source)
 }
 
 /// Turn one keyed item into an object.
@@ -796,6 +871,7 @@ fn to_object(extracted: Extracted, now: chrono::DateTime<Utc>, catalog: &Catalog
         item,
         key,
         downloader,
+        property_source,
         extra,
     } = extracted;
     let built = rssa_plugins::item::transform(&item, catalog);
@@ -813,6 +889,7 @@ fn to_object(extracted: Extracted, now: chrono::DateTime<Utc>, catalog: &Catalog
 
     let mut object = built.object;
     object.key = key;
+    object.property_source = property_source;
     object.provenance.push(downloader);
     object.extra = extra;
     object.fetched_at = now;
@@ -859,7 +936,7 @@ mod contributions_are_not_folded_here {
         let now = chrono::Utc::now();
         let catalog = rssa_core::entity::default_catalog();
         let uri = UriId::new("u");
-        extract_all(contributions, &catalog, now)
+        extract_all(contributions, &[], &catalog, now)
             .into_iter()
             .map(|mut e| {
                 e.key = rssa_plugins::item::key(&e.item, &uri, &Identity::default());

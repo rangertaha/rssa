@@ -87,8 +87,9 @@ per_source  = false      # true: the same story in two feeds is stored twice
 prefer_guid = false      # true: trust the publisher's guid over the URL
 
 [pipeline]
-stages = ["fields", "normalize", "language"]
-# `extract` is available but not in the default chain — see docs/pipeline.md
+stages = ["normalize", "language"]
+# `extract` and `fields` are available but not in the default chain — see
+# docs/pipeline.md
 
 [retention]              # how long history is kept
 objects  = "0s"          # 0 disables; starred objects are never deleted

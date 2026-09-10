@@ -533,11 +533,9 @@ impl Batch {
 /// Counters accumulated as a batch crosses the pipeline; surfaced in the TUI.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct BatchStats {
-    /// Items the downloaders produced, before merging.
+    /// Items the downloaders produced.
     pub found: u64,
-    /// Items dropped by the merge because two downloaders saw the same story.
-    pub merged: u64,
-    /// Items dropped because they were already stored.
+    /// Items dropped because this URI had already stored them.
     pub duplicates: u64,
     /// Items dropped by a filter stage.
     ///
@@ -565,7 +563,7 @@ impl BatchStats {
     /// One line accounting for a batch: what the downloaders produced, and
     /// where the items that did not reach the database went.
     ///
-    /// This exists because `merged`, `duplicates` and `filtered` were faithfully
+    /// This exists because `duplicates` and `filtered` were faithfully
     /// maintained by four different stages and read by nothing at all — the
     /// same "computed and never consumed" shape that
     /// the deleted `handoff_fields_have_consumers.rs` was written to catch, and
@@ -578,11 +576,7 @@ impl BatchStats {
     /// `40 found, 40 duplicate`, not a row of noughts.
     pub fn describe(&self) -> String {
         let mut parts = vec![format!("{} found", self.found)];
-        for (n, label) in [
-            (self.merged, "merged"),
-            (self.duplicates, "duplicate"),
-            (self.filtered, "filtered"),
-        ] {
+        for (n, label) in [(self.duplicates, "duplicate"), (self.filtered, "filtered")] {
             if n > 0 {
                 parts.push(format!("{n} {label}"));
             }
@@ -717,9 +711,14 @@ pub struct Dropped {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportReport {
     /// Items accepted by the destination.
+    ///
+    /// For the store: objects the run's URI had not found before — including
+    /// one another URI created, reached by this one for the first time. It
+    /// is what the URI's `object_count` is raised by, and retention lowers
+    /// that by the objects the URI found, so the two must count the same set.
     pub exported: u64,
-    /// Items the destination already had. Only the SurrealDB exporter, which
-    /// enforces the unique key index, reports these.
+    /// Items the destination already had from this URI. Only the SurrealDB
+    /// exporter, which records where an object was found, reports these.
     pub duplicates: u64,
     /// Items the destination refused, with the first reason.
     ///

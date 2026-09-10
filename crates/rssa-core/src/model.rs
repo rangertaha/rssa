@@ -743,7 +743,8 @@ pub struct Object {
     /// Every declared property, bound and unbound alike.
     #[serde(default)]
     pub properties: BTreeMap<String, PropertyValue>,
-    /// Which rule produced each property, as `ruleset/rule`.
+    /// Which rule produced each property, as `kind:selector` — the rule's
+    /// kind and its value, e.g. `attr:link[rel="canonical"]@href`.
     ///
     /// Written at extraction time because it cannot be recovered afterwards:
     /// "the author is wrong" is only actionable if it resolves to a selector.
