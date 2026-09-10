@@ -1,24 +1,13 @@
-//! Every column a type binds to must exist in the schema, and vice versa.
+//! The columns the store fills from an object's properties must exist in the
+//! schema, and the columns of the retired binding spine must not.
 //!
-//! # The defect this retires
-//!
-//! `domain` and `source` are `SCHEMAFULL` tables, and a SCHEMAFULL table
-//! **silently discards** a field with no `DEFINE FIELD`. `Domain::weight` and
-//! `Uri::weight` were added to the Rust model with no migration, so every
-//! write dropped them and every read returned the default. Nothing failed:
-//! not the build, not clippy, not the test suite. The feature simply did not
-//! exist, and looked like it did.
-//!
-//! The entity catalog would reproduce that defect at scale, because a property
-//! binds to a column *by name* and a name is exactly the thing nothing checks.
-//! A type declaring `column = "titel"` would parse, store, and quietly never
-//! fill.
-//!
-//! So the two ends are checked against each other here: the closed `Column`
-//! enum in `rssa-core`, and the `DEFINE FIELD ... ON object` statements in
-//! `migrations/`. Adding a column to one without the other fails the build.
+//! A SCHEMAFULL table discards a field it was never told about — silently.
+//! A type declares nothing about storage any more; the store DERIVES four
+//! columns by rule (`repo/objects.rs::derive`), so this checks those four
+//! against the migration, and that the shipped catalog is what a news
+//! crawler needs.
 
-use rssa_core::entity::{default_catalog, Column};
+use rssa_core::entity::default_catalog;
 
 /// Bindable columns as the migration actually defines them.
 ///
@@ -66,61 +55,50 @@ fn columns_defined_in_migrations() -> Vec<String> {
 }
 
 #[test]
-fn every_bindable_column_is_defined_in_the_schema() {
+fn every_derived_column_is_defined_in_the_schema() {
     let defined = columns_defined_in_migrations();
 
-    // Anti-vacuity. If the object migration has not been written yet, or the
-    // parser stops matching the statements, this test would otherwise pass
-    // against an empty list and go on passing forever.
+    // Anti-vacuity. If the parser stops matching the statements, this test
+    // would otherwise pass against an empty list and go on passing forever.
     assert!(
-        defined.iter().any(|c| c == "title"),
+        defined.iter().any(|c| c == "key"),
         "no `DEFINE FIELD ... ON object` statements were found in migrations/. \
          Either the object table does not exist yet, or this scanner no longer \
          matches how the statements are written — and either way it is passing \
          against nothing. Found: {defined:?}"
     );
 
-    let missing: Vec<_> = Column::ALL
+    // The columns the store DERIVES from an object's properties by rule —
+    // `repo/objects.rs::derive`. A type declares nothing about storage, so
+    // these are the only columns a property can ever reach, and each must
+    // exist or a SCHEMAFULL table drops it in silence.
+    let missing: Vec<_> = ["name", "text", "url", "published_at", "properties"]
         .iter()
-        .map(|c| c.as_str())
-        .filter(|name| !defined.iter().any(|d| d == name))
+        .filter(|name| !defined.iter().any(|d| d == *name))
         .collect();
-
     assert!(
         missing.is_empty(),
-        "these columns can be bound by a type but have no DEFINE FIELD on \
-         `object`: {missing:?}\n\n\
-         A SCHEMAFULL table discards a field it was never told about, so a \
-         property bound to one of these would be written, dropped, and read \
-         back empty — with nothing failing anywhere. Add the DEFINE FIELD, or \
-         remove the variant from `Column`."
+        "these columns are filled by the store and have no DEFINE FIELD on \
+         `object`: {missing:?}"
     );
-}
 
-#[test]
-fn every_column_the_default_catalog_binds_is_a_real_column() {
-    let catalog = default_catalog();
-    let mut bound = 0;
-
-    for t in catalog.types() {
-        for p in &t.properties {
-            if let Some(column) = p.column {
-                bound += 1;
-                assert!(
-                    Column::ALL.contains(&column),
-                    "`{}.{}` binds to a column that is not in `Column::ALL`",
-                    t.name,
-                    p.name
-                );
-            }
-        }
-    }
-
+    // And nothing a type could once bind to is left over: a column nobody
+    // fills is a column every read decodes for nothing.
+    let stale: Vec<_> = [
+        "title",
+        "summary",
+        "content",
+        "author",
+        "lang",
+        "categories",
+    ]
+    .iter()
+    .filter(|name| defined.iter().any(|d| d == *name))
+    .collect();
     assert!(
-        bound >= 8,
-        "the default catalog binds only {bound} columns, which is too few to be \
-         the shipped catalog — this test is checking something other than what \
-         it claims to"
+        stale.is_empty(),
+        "these columns belonged to the retired binding spine and are still \
+         defined on `object`: {stale:?}"
     );
 }
 
@@ -264,8 +242,6 @@ fn a_property_pattern_is_enforced_at_the_gate() {
                 regex: Some(r"^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$".into()),
                 required: false,
                 many: false,
-                column: None,
-                shared: false,
             }],
         }],
         vec![],
@@ -315,8 +291,6 @@ fn a_pattern_that_does_not_compile_is_not_a_wall() {
                 regex: Some("(unclosed".into()),
                 required: false,
                 many: false,
-                column: None,
-                shared: false,
             }],
         }],
         vec![],
@@ -347,8 +321,6 @@ fn patterned(kind: &str, property: &str, many: bool, regex: &str) -> rssa_core::
             regex: Some(regex.into()),
             required: false,
             many,
-            column: None,
-            shared: false,
         }],
     }
 }
@@ -412,7 +384,7 @@ fn with_relation(relation: rssa_core::entity::RelationDef) -> rssa_core::entity:
         .cloned()
         .collect();
     relations.push(relation);
-    Catalog::with_shared(seed.types().to_vec(), relations, seed.shared().to_vec())
+    Catalog::new(seed.types().to_vec(), relations)
 }
 
 fn authored_by(required: bool, from_property: Option<&str>) -> rssa_core::entity::RelationDef {
@@ -498,8 +470,6 @@ fn a_relationship_declaring_a_property_twice_is_refused() {
         regex: None,
         required: false,
         many: false,
-        column: None,
-        shared: false,
     };
     let mut relation = authored_by(false, Some("author"));
     relation.properties = vec![confidence(), confidence()];
@@ -532,8 +502,6 @@ fn a_required_relationship_property_is_enforced_at_the_edge() {
         regex: None,
         required: true,
         many: false,
-        column: None,
-        shared: false,
     }];
     let catalog = with_relation(relation);
     catalog.validate().expect("valid");

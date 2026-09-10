@@ -300,10 +300,8 @@ async fn a_rule_on_a_property_declared_at_runtime_is_normalized_by_its_kind() {
         regex: None,
         required: false,
         many: false,
-        column: None,
-        shared: false,
     });
-    let catalog = Catalog::with_shared(types, seed.relations().to_vec(), seed.shared().to_vec());
+    let catalog = Catalog::new(types, seed.relations().to_vec());
     catalog.validate().expect("valid");
     store.write_catalog(&catalog).await.expect("writing");
 

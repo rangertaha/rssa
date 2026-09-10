@@ -137,13 +137,16 @@ an object — see `docs/pipeline.md`.
 are declared at runtime, so per-type tables would mean issuing `DEFINE TABLE`
 from an API call, outside the migration files every guard reads.
 
-It has a fixed indexed **spine** (`title`, `summary`, `content`, `author`,
-`url`, `lang`, `published_at`, `categories`) plus a flexible `properties` bag,
-and a type's property **binds** to one of those columns. That binding is what
-lets a brand-new type be searchable through the index that already exists —
-`person.full_name` binds to `title`, so it costs no new `DEFINE`.
-[`catalog_bindings_are_real.rs`](../crates/rssa-core/tests/catalog_bindings_are_real.rs)
-checks the closed `Column` enum against the migrations in both directions.
+Everything a type declares lives in the flexible `properties` column. Beside
+it the store fills four **derived** columns, by rule and never by anything a
+type says about storage: `name` is the value of the type's first property
+(its identity), `text` is every string value joined, `url` is the first
+url-kind property, `published_at` the first datetime-kind one. The rules hold
+for a type declared tomorrow exactly as for the shipped ones, so a new type is
+searchable and listable through the indexes that already exist, and adding one
+is never a schema change.
+[`derived_columns_are_real.rs`](../crates/rssa-core/tests/derived_columns_are_real.rs)
+checks those four columns against the migration.
 
 `property_source` records **which rule wrote each property**, as the rule's
 kind and selector (`attr:link[rel="canonical"]@href`). It is written at
@@ -281,23 +284,22 @@ one URI race, and only the database can settle that.
 
 ```sql
 DEFINE ANALYZER rssa_en TOKENIZERS class FILTERS lowercase, snowball(english);
-DEFINE INDEX object_search_title   ON object FIELDS title   FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
-DEFINE INDEX object_search_summary ON object FIELDS summary FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
+DEFINE INDEX object_search_name ON object FIELDS name FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
+DEFINE INDEX object_search_text ON object FIELDS text FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
 ```
 
-A full-text index covers exactly one column in SurrealDB 3, so title and summary
-get one each and `rssa search` sums their BM25 scores.
+A full-text index covers exactly one column in SurrealDB 3, so the derived
+`name` and `text` get one each and `rssa search` sums their BM25 scores — a
+hit on the name outranks a hit in the body.
 
-They are on the **spine**, which is what makes the column bindings pay: a
-property in the flexible bag is stored and readable but invisible to search, so
-an object found by a word in its title is an object whose binding really did
-reach the indexed column. That is the one thing a round-trip test cannot show,
-and it is what
-[`objects.rs`](../crates/rssa-store/tests/objects.rs) asserts.
+Both are **derived**, which is what makes a round-trip test unable to prove
+search works: the properties bag round-trips whether or not the store filled
+them. [`objects.rs`](../crates/rssa-store/tests/objects.rs) searches instead,
+for a title and for a plain string property no type said anything about.
 
-Article bodies are deliberately **not** indexed. Whole-body indexing multiplies
-the index size for a modest gain in recall, and title plus summary answers the
-query people actually type.
+`text` is capped at two thousand characters per object: enough for a name, a
+summary and the head of a body, which is what the query people actually type
+finds, without multiplying the index by every article's full length.
 
 ## Loosely typed columns
 

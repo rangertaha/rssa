@@ -53,6 +53,7 @@ fn object(title: &str, body: &str, lang: Option<&str>) -> Object {
         properties,
         property_source: BTreeMap::new(),
         fetched_at: chrono::Utc::now(),
+        name: String::new(),
         topics: Vec::new(),
         sources: Vec::new(),
         provenance: Vec::new(),

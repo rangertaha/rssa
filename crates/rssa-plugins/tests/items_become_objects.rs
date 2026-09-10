@@ -157,12 +157,13 @@ fn a_relationship_with_one_target_resolves_from_a_bare_string() {
         "a bare string naming a person is its identity property"
     );
 
-    let place = catalog.resolution("article", "mentions_place");
-    assert!(
-        place.is_none(),
-        "`place` identifies itself from two properties — there is a \
-         Springfield in most countries — so a bare string still cannot fill it, \
-         and saying so beats inventing a country"
+    let place = catalog
+        .resolution("article", "mentions_place")
+        .expect("a place resolves from its name like everything else");
+    assert_eq!(
+        place.to_property, "name",
+        "a type's identity is its first property; which Springfield is the \
+         classifier's question, not the key's"
     );
 
     // And the item transform files all three as links, not as unknown keys.

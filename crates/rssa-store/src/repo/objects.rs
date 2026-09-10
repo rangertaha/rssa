@@ -24,7 +24,7 @@
 use crate::dto::{from_dt, key_of, table};
 use crate::repo::db_err;
 use crate::Store;
-use rssa_core::entity::{Catalog, Column, PropertyValue, TypedObject};
+use rssa_core::entity::{Catalog, PropertyValue, TypedObject};
 use rssa_core::model::{Candidate, Object, ObjectId, TopicId, UriId};
 use rssa_core::{Error, Result};
 use std::collections::BTreeMap;
@@ -39,16 +39,11 @@ pub struct ObjectRow {
     pub provenance: Vec<String>,
     pub read: bool,
     pub starred: bool,
-    // The bindable spine.
-    pub title: String,
-    pub summary: Option<String>,
-    pub content: Option<String>,
-    pub author: Option<String>,
+    // Derived from the properties by rule — see `derive`.
+    pub name: String,
     pub url: String,
-    pub lang: Option<String>,
     pub published_at: Option<Datetime>,
-    pub categories: Vec<String>,
-    // Everything a type declared without a binding.
+    // Everything a type declared.
     pub properties: Value,
     pub property_source: Value,
     pub extra: Value,
@@ -78,9 +73,9 @@ struct CountRow {
 /// quietly omit either.
 const SELECT_OBJECT: &str = "SELECT *, ->tagged->topic AS topics, <-found<-uri AS sources";
 
-/// The columns every read leaves out. The vector is 256 floats nobody but
-/// the index reads, and it would otherwise ride along on every listing.
-const OMIT_OBJECT: &str = "OMIT vector";
+/// The columns every read leaves out: the vector is 256 floats and the text
+/// is every string value again, and nobody but an index reads either.
+const OMIT_OBJECT: &str = "OMIT vector, text";
 
 /// Filters for `GET /api/v1/objects` and the TUI's object view.
 #[derive(Debug, Default, Clone)]
@@ -133,121 +128,77 @@ pub struct SearchHit {
     pub score: f64,
 }
 
-/// What a spine column holds for one object, ready to bind.
+/// The columns the store fills from an object's properties, by rule.
+///
+/// A type declares nothing about storage. What the object is called is the
+/// value of the type's first property; the searchable text is every string
+/// value it holds; the url and the date are the first property of that kind.
+/// Four rules, none naming a property, and they hold for a type declared
+/// tomorrow exactly as for the shipped ones — which is what lets adding a
+/// type be a catalog write and never a schema change.
 #[derive(Default)]
-struct Spine {
-    title: String,
-    summary: Option<String>,
-    content: Option<String>,
-    author: Option<String>,
+struct Derived {
+    name: String,
+    text: String,
     url: String,
-    lang: Option<String>,
-    published_at: Option<String>,
-    categories: Vec<String>,
+    published_at: Option<Datetime>,
+}
+
+fn derive(catalog: &Catalog, kind: &str, properties: &BTreeMap<String, PropertyValue>) -> Derived {
+    let mut out = Derived {
+        text: rssa_core::classify::text_of(catalog, kind, properties),
+        ..Default::default()
+    };
+    let Some(def) = catalog.get_type(kind) else {
+        return out;
+    };
+    let text_of = |name: &str| match properties.get(name) {
+        Some(PropertyValue::Text(s)) => Some(s.trim().to_string()),
+        _ => None,
+    };
+    if let Some(identity) = def.identity() {
+        out.name = text_of(&identity.name).unwrap_or_default();
+    }
+    let mut ordered: Vec<&rssa_core::entity::PropertyDef> = def.properties.iter().collect();
+    ordered.sort_by_key(|p| p.order);
+    for p in &ordered {
+        match p.kind {
+            rssa_core::entity::PropertyKind::Url if out.url.is_empty() => {
+                if let Some(u) = text_of(&p.name) {
+                    out.url = u;
+                }
+            }
+            rssa_core::entity::PropertyKind::Datetime if out.published_at.is_none() => {
+                out.published_at = as_datetime(text_of(&p.name));
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The `published_at` column is a `datetime`; the property is a string.
-///
-/// In one place, because it was in two the moment `upsert` existed and the
-/// second one bound the string raw — which the database refuses with
-/// "Expected `none | datetime`", loudly, but only on the path that merges.
 fn as_datetime(text: Option<String>) -> Option<Datetime> {
     text.and_then(|s| chrono::DateTime::parse_from_rfc3339(&s).ok())
         .map(|d| Datetime::from(d.with_timezone(&chrono::Utc)))
 }
 
-/// Split declared properties into the indexed spine and the flexible bag.
-fn split(
-    catalog: &Catalog,
-    kind: &str,
-    properties: &BTreeMap<String, PropertyValue>,
-) -> (Spine, serde_json::Map<String, serde_json::Value>) {
-    let mut spine = Spine::default();
-    let mut bag = serde_json::Map::new();
-
-    let def = catalog.get_type(kind);
-    for (name, value) in properties {
-        let column = def.and_then(|d| d.property(name)).and_then(|p| p.column);
-        let Some(column) = column else {
-            bag.insert(
+/// The properties as the flexible column holds them.
+fn bag(properties: &BTreeMap<String, PropertyValue>) -> serde_json::Map<String, serde_json::Value> {
+    properties
+        .iter()
+        .map(|(name, value)| {
+            (
                 name.clone(),
                 serde_json::to_value(value).unwrap_or(serde_json::Value::Null),
-            );
-            continue;
-        };
-
-        // Only the shapes a column can hold. A property bound to `title` that
-        // somehow held a list would otherwise be written as a debug string.
-        let text = match value {
-            PropertyValue::Text(s) => Some(s.clone()),
-            PropertyValue::Int(n) => Some(n.to_string()),
-            PropertyValue::Float(f) => Some(f.to_string()),
-            PropertyValue::Bool(b) => Some(b.to_string()),
-            PropertyValue::List(_) => None,
-        };
-
-        match column {
-            Column::Title => spine.title = text.unwrap_or_default(),
-            Column::Summary => spine.summary = text,
-            Column::Content => spine.content = text,
-            Column::Author => spine.author = text,
-            Column::Url => spine.url = text.unwrap_or_default(),
-            Column::Lang => spine.lang = text,
-            Column::PublishedAt => spine.published_at = text,
-            Column::Categories => {
-                spine.categories = match value {
-                    PropertyValue::List(items) => items
-                        .iter()
-                        .filter_map(|i| match i {
-                            PropertyValue::Text(s) => Some(s.clone()),
-                            _ => None,
-                        })
-                        .collect(),
-                    PropertyValue::Text(s) => vec![s.clone()],
-                    _ => Vec::new(),
-                }
-            }
-        }
-    }
-    (spine, bag)
+            )
+        })
+        .collect()
 }
 
-/// Reassemble the spine and the bag into one property map.
-fn merge(catalog: &Catalog, row: &ObjectRow) -> BTreeMap<String, PropertyValue> {
+/// The properties back out of the flexible column.
+fn properties_of(row: &ObjectRow) -> BTreeMap<String, PropertyValue> {
     let mut out = BTreeMap::new();
-
-    if let Some(def) = catalog.get_type(&row.kind) {
-        for p in &def.properties {
-            let Some(column) = p.column else { continue };
-            let value = match column {
-                Column::Title => {
-                    (!row.title.is_empty()).then(|| PropertyValue::Text(row.title.clone()))
-                }
-                Column::Summary => row.summary.clone().map(PropertyValue::Text),
-                Column::Content => row.content.clone().map(PropertyValue::Text),
-                Column::Author => row.author.clone().map(PropertyValue::Text),
-                Column::Url => (!row.url.is_empty()).then(|| PropertyValue::Text(row.url.clone())),
-                Column::Lang => row.lang.clone().map(PropertyValue::Text),
-                Column::PublishedAt => row
-                    .published_at
-                    .as_ref()
-                    .map(|d| PropertyValue::Text(from_dt(*d).to_rfc3339())),
-                Column::Categories => (!row.categories.is_empty()).then(|| {
-                    PropertyValue::List(
-                        row.categories
-                            .iter()
-                            .cloned()
-                            .map(PropertyValue::Text)
-                            .collect(),
-                    )
-                }),
-            };
-            if let Some(value) = value {
-                out.insert(p.name.clone(), value);
-            }
-        }
-    }
-
     if let Some(serde_json::Value::Object(bag)) = crate::dto::value_to_json(row.properties.clone())
     {
         for (name, value) in bag {
@@ -324,9 +275,10 @@ pub struct Objects<'a> {
 }
 
 impl Objects<'_> {
-    fn to_object(&self, catalog: &Catalog, row: ObjectRow) -> Object {
+    fn to_object(&self, _catalog: &Catalog, row: ObjectRow) -> Object {
         Object {
-            properties: merge(catalog, &row),
+            properties: properties_of(&row),
+            name: row.name.clone(),
             property_source: json_map(&row.property_source),
             extra: match crate::dto::value_to_json(row.extra.clone()) {
                 Some(serde_json::Value::Object(m)) => m.into_iter().collect(),
@@ -376,7 +328,8 @@ impl Objects<'_> {
         about: &Stored<'_>,
     ) -> Result<Option<ObjectId>> {
         let catalog = self.store.types();
-        let (spine, bag) = split(&catalog, typed.kind(), typed.properties());
+        let derived = derive(&catalog, typed.kind(), typed.properties());
+        let bag = bag(typed.properties());
         let (vector, space) = self.vector_of(&catalog, typed).await;
 
         let mut res = self
@@ -387,9 +340,7 @@ impl Objects<'_> {
                      kind = $kind, key = $key,
                      fetched_at = $fetched, provenance = $provenance,
                      read = false, starred = false,
-                     title = $title, summary = $summary, content = $content,
-                     author = $author, url = $url, lang = $lang,
-                     published_at = $published, categories = $categories,
+                     name = $name, text = $text, url = $url, published_at = $published,
                      properties = $properties, property_source = $property_source,
                      extra = $extra, vector = $vector, space = $space
                  RETURN id",
@@ -400,14 +351,10 @@ impl Objects<'_> {
             .bind(("key", about.key.to_string()))
             .bind(("fetched", Datetime::from(chrono::Utc::now())))
             .bind(("provenance", about.provenance.to_vec()))
-            .bind(("title", spine.title))
-            .bind(("summary", spine.summary))
-            .bind(("content", spine.content))
-            .bind(("author", spine.author))
-            .bind(("url", spine.url))
-            .bind(("lang", spine.lang))
-            .bind(("published", as_datetime(spine.published_at)))
-            .bind(("categories", spine.categories))
+            .bind(("name", derived.name))
+            .bind(("text", derived.text))
+            .bind(("url", derived.url))
+            .bind(("published", derived.published_at))
             .bind((
                 "properties",
                 crate::dto::json_to_value(&serde_json::Value::Object(bag)),
@@ -843,7 +790,7 @@ impl Objects<'_> {
     /// into a full table scan with the FULLTEXT indexes serving as nothing but a
     /// membership oracle.
     ///
-    /// The `title @1@ $q OR summary @2@ $q` disjunction is left as it is: both
+    /// The `name @1@ $q OR text @2@ $q` disjunction is left as it is: both
     /// sides are index-backed, which is the case the planner's `MultiIndex` path
     /// is for.
     pub async fn search(
@@ -855,7 +802,7 @@ impl Objects<'_> {
     ) -> Result<Vec<SearchHit>> {
         let catalog = self.store.types();
 
-        let mut wheres = vec!["(title @1@ $q OR summary @2@ $q)"];
+        let mut wheres = vec!["(name @1@ $q OR text @2@ $q)"];
         if kind.is_some() {
             wheres.push("kind = $kind");
         }
@@ -1192,7 +1139,8 @@ impl Objects<'_> {
         let merged = catalog
             .object(typed.kind(), properties)
             .map_err(|e| Error::Invalid(e.to_string()))?;
-        let (spine, bag) = split(&catalog, merged.kind(), merged.properties());
+        let derived = derive(&catalog, merged.kind(), merged.properties());
+        let bag = bag(merged.properties());
         // The text changed, so the point it sits at did too.
         let (vector, space) = self.vector_of(&catalog, &merged).await;
 
@@ -1200,9 +1148,7 @@ impl Objects<'_> {
             .db()
             .query(
                 "UPDATE type::record($tb, $id) SET
-                     title = $title, summary = $summary, content = $content,
-                     author = $author, url = $url, lang = $lang,
-                     published_at = $published, categories = $categories,
+                     name = $name, text = $text, url = $url, published_at = $published,
                      properties = $properties, property_source = $property_source,
                      vector = $vector, space = $space",
             )
@@ -1216,14 +1162,10 @@ impl Objects<'_> {
                     &serde_json::to_value(&property_source).unwrap_or_default(),
                 ),
             ))
-            .bind(("title", spine.title))
-            .bind(("summary", spine.summary))
-            .bind(("content", spine.content))
-            .bind(("author", spine.author))
-            .bind(("url", spine.url))
-            .bind(("lang", spine.lang))
-            .bind(("published", as_datetime(spine.published_at)))
-            .bind(("categories", spine.categories))
+            .bind(("name", derived.name))
+            .bind(("text", derived.text))
+            .bind(("url", derived.url))
+            .bind(("published", derived.published_at))
             .bind((
                 "properties",
                 crate::dto::json_to_value(&serde_json::Value::Object(bag)),

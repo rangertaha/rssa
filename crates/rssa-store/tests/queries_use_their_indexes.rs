@@ -91,12 +91,12 @@ async fn populated() -> Store {
 async fn the_fulltext_index_drives_a_search_rather_than_filtering_a_scan() {
     let plan = populated()
         .await
-        .explain("SELECT title FROM object WHERE title @1@ 'rates'")
+        .explain("SELECT name FROM object WHERE name @1@ 'rates'")
         .await
         .expect("explaining");
 
     assert!(
-        plan.contains("object_search_title"),
+        plan.contains("object_search_name"),
         "the search must be served BY the full-text index, not merely checked \
          against it row by row. A plan that scans the table and tests each row \
          returns the same articles and reads every body in the database to do \

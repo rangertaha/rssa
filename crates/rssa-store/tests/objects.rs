@@ -398,14 +398,11 @@ async fn listing_is_scoped_to_a_kind() {
 }
 
 #[tokio::test]
-async fn a_bound_property_reaches_the_indexed_column() {
-    // The round-trip test cannot prove this. `merge` reads the flexible bag
-    // last, so an implementation that ignored bindings entirely and wrote
-    // everything to the bag would still hand back a correct property map — and
-    // would silently have no searchable content at all.
-    //
-    // Search is the only thing that can tell the two apart: the full-text index
-    // is on the SPINE, so a bag-only object is invisible to it.
+async fn the_name_and_the_text_are_searchable_whatever_the_type_calls_them() {
+    // The round-trip test cannot prove this: the properties bag round-trips
+    // whether or not the derived columns were filled, and an implementation
+    // that filled nothing would have no searchable content at all. Search is
+    // the only thing that can tell the two apart.
     let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
@@ -435,33 +432,35 @@ async fn a_bound_property_reaches_the_indexed_column() {
         .search("rates", Some("article"), &[], 10)
         .await
         .expect("searching");
-
     assert_eq!(
         hits.len(),
         1,
-        "a title bound to the `title` column must be findable through the \
-         full-text index. Nothing here means the binding was ignored and every \
-         property went to the flexible bag, which round-trips correctly and is \
-         entirely unsearchable."
+        "the title is the article's first property, so it is the derived name \
+         and must be findable through the name index"
     );
     assert_eq!(hits[0].object.title(), "Fed holds rates steady");
-}
+    assert_eq!(hits[0].object.name, "Fed holds rates steady");
+    assert_eq!(hits[0].object.url(), "https://example.com/1");
 
-#[tokio::test]
-async fn an_unbound_property_is_not_searchable_and_that_is_the_point() {
-    let (store, uri) = store_with_uri().await;
-    let catalog = store.types();
-
-    let mut properties = article("A story", "https://example.com/1");
-    properties.insert("guid".into(), text("distinctivetoken"));
-    let typed = catalog.object("article", properties).expect("valid");
+    // A property that is neither the name nor bound to anything is still
+    // searchable, because every string value goes into the text column. No
+    // type has to say so.
+    let typed = catalog
+        .object(
+            "person",
+            BTreeMap::from([
+                ("full_name".to_string(), text("Ada Byline")),
+                ("role".to_string(), text("distinctiveword correspondent")),
+            ]),
+        )
+        .expect("valid");
     store
         .objects()
         .insert(
             &typed,
             &Stored {
                 uri: &uri,
-                key: "key-1",
+                key: "key-2",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
                 extra: &BTreeMap::new(),
@@ -469,18 +468,17 @@ async fn an_unbound_property_is_not_searchable_and_that_is_the_point() {
         )
         .await
         .expect("storing");
-
-    assert!(
-        store
-            .objects()
-            .search("distinctivetoken", None, &[], 10)
-            .await
-            .expect("searching")
-            .is_empty(),
-        "`guid` is deliberately unbound: it is compared, never searched. If this \
-         ever finds something, a property landed in the spine that was not meant \
-         to, and it is displacing one that was."
+    let hits = store
+        .objects()
+        .search("distinctiveword", None, &[], 10)
+        .await
+        .expect("searching");
+    assert_eq!(
+        hits.len(),
+        1,
+        "a plain string property must reach the text index"
     );
+    assert_eq!(hits[0].object.name, "Ada Byline");
 }
 
 #[tokio::test]

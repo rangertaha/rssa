@@ -13,8 +13,8 @@
 //!
 //! - `Uri::weight` and `Domain::weight` — added to the model, no `DEFINE
 //!   FIELD`, discarded on write.
-//! - A bindable `Column` for the entity catalog, guarded separately by
-//!   `catalog_bindings_are_real.rs` in `rssa-core`.
+//! - The columns the store derives from an object's properties, guarded separately by
+//!   `derived_columns_are_real.rs` in `rssa-core`.
 //! - `Domain::lang` — added with a migration this time, but `CREATE domain SET
 //!   …` did not mention it, so it could only ever be `NONE`.
 //!

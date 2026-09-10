@@ -2,8 +2,7 @@
 //!
 //! Seeding writes types, relationships and properties across three tables and
 //! reads them back reassembled. Plenty can be lost in that: a relationship's
-//! endpoints are record links that have to resolve back to names, a column
-//! binding is a string that has to parse back into a `Column`, and property
+//! endpoints are record links that have to resolve back to names, and property
 //! **order** is carried by a separate integer that nothing checks at compile
 //! time.
 //!
@@ -11,7 +10,7 @@
 //! object renders as, and what an identity key composes from — and a catalog
 //! that came back alphabetised instead of declared would look entirely fine.
 
-use rssa_core::entity::{default_catalog, Column};
+use rssa_core::entity::default_catalog;
 use rssa_store::Store;
 
 /// A store with the catalog already seeded, which `Store::connect` does.
@@ -71,27 +70,6 @@ async fn property_order_survives_the_round_trip() {
             expected.name
         );
     }
-}
-
-#[tokio::test]
-async fn column_bindings_survive_as_columns_not_strings() {
-    let store = seeded().await;
-    let loaded = store.catalog().load().await.expect("loading");
-
-    let article = loaded.get_type("article").expect("article");
-    let title = article.property("title").expect("article.title");
-    assert_eq!(
-        title.column,
-        Some(Column::Title),
-        "a binding that came back as `None` would mean the property silently \
-         stopped being indexed and searchable"
-    );
-
-    // The whole point of the binding design: a type that did not exist when the
-    // index was written is searchable through it anyway.
-    let person = loaded.get_type("person").expect("person");
-    let name = person.property("full_name").expect("person.full_name");
-    assert_eq!(name.column, Some(Column::Title));
 }
 
 #[tokio::test]

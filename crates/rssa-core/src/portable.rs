@@ -77,12 +77,6 @@ pub const FORMAT: u32 = 1;
 pub enum Record {
     /// Always the first line.
     Header(Header),
-    /// Property definitions several types use. **Before the types**, because a
-    /// type's property may say it uses one and the importer resolves that as
-    /// it reads — a shared declaration arriving afterwards is a catalog that
-    /// refuses to validate, which is exactly what happened when this record
-    /// kind did not exist.
-    SharedProperty(SharedPropertyRecord),
     Type(TypeRecord),
     Relation(RelationRecord),
     Topic(TopicRecord),
@@ -100,14 +94,13 @@ impl Record {
     pub fn order(&self) -> u8 {
         match self {
             Record::Header(_) => 0,
-            Record::SharedProperty(_) => 1,
-            Record::Type(_) => 2,
-            Record::Relation(_) => 3,
-            Record::Topic(_) => 4,
-            Record::Domain(_) => 5,
-            Record::Uri(_) => 6,
-            Record::Object(_) => 7,
-            Record::Link(_) => 8,
+            Record::Type(_) => 1,
+            Record::Relation(_) => 2,
+            Record::Topic(_) => 3,
+            Record::Domain(_) => 4,
+            Record::Uri(_) => 5,
+            Record::Object(_) => 6,
+            Record::Link(_) => 7,
         }
     }
 }
@@ -267,24 +260,6 @@ pub struct PropertyRecord {
     pub required: bool,
     #[serde(default)]
     pub many: bool,
-    /// Which indexed column this binds to, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub column: Option<String>,
-    /// This use refers to a shared property declaration rather than making
-    /// its own. `kind` and `column` then come from that declaration.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shared: bool,
-}
-
-/// A property definition several types use. Keyed by `name`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SharedPropertyRecord {
-    pub name: String,
-    pub kind: PropertyKind,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub column: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

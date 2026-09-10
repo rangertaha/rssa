@@ -63,16 +63,6 @@ impl Store {
             let catalog = self.catalog().load().await?;
             // Before the types: a type's property may say it uses one, and the
             // importer resolves that as it reads.
-            for shared in catalog.shared() {
-                emit(Record::SharedProperty(
-                    rssa_core::portable::SharedPropertyRecord {
-                        name: shared.name.clone(),
-                        kind: shared.kind,
-                        column: shared.column.map(|c| c.as_str().to_string()),
-                        description: shared.description.clone(),
-                    },
-                ))?;
-            }
             for t in catalog.types() {
                 emit(Record::Type(TypeRecord {
                     name: t.name.clone(),
@@ -337,31 +327,6 @@ impl Store {
                     }
                 }
 
-                Record::SharedProperty(sp) => {
-                    let def = rssa_core::entity::SharedPropertyDef {
-                        name: sp.name.clone(),
-                        kind: sp.kind,
-                        column: sp
-                            .column
-                            .as_deref()
-                            .and_then(rssa_core::entity::Column::parse),
-                        description: sp.description.clone(),
-                    };
-                    let mut shared: Vec<_> = catalog
-                        .shared()
-                        .iter()
-                        .filter(|x| x.name != def.name)
-                        .cloned()
-                        .collect();
-                    shared.push(def);
-                    catalog = rssa_core::entity::Catalog::with_shared(
-                        catalog.types().to_vec(),
-                        catalog.relations().to_vec(),
-                        shared,
-                    );
-                    catalog_changed = true;
-                }
-
                 Record::Type(t) => {
                     let existed = catalog.get_type(&t.name).is_some();
                     match type_def(&t) {
@@ -373,15 +338,9 @@ impl Store {
                                 .cloned()
                                 .collect();
                             types.push(def);
-                            // `with_shared`, not `new`: rebuilding without the
-                            // shared declarations drops them, and a later type
-                            // that uses one then fails to validate — which is
-                            // how a stream that exported correctly refused to
-                            // import itself.
-                            catalog = rssa_core::entity::Catalog::with_shared(
+                            catalog = rssa_core::entity::Catalog::new(
                                 types,
                                 catalog.relations().to_vec(),
-                                catalog.shared().to_vec(),
                             );
                             catalog_changed = true;
                             if existed {
@@ -430,11 +389,7 @@ impl Store {
                         .cloned()
                         .collect();
                     relations.push(def);
-                    catalog = rssa_core::entity::Catalog::with_shared(
-                        catalog.types().to_vec(),
-                        relations,
-                        catalog.shared().to_vec(),
-                    );
+                    catalog = rssa_core::entity::Catalog::new(catalog.types().to_vec(), relations);
                     catalog_changed = true;
                     if existed {
                         report.relations_updated += 1;
@@ -875,14 +830,11 @@ fn property_record(p: &rssa_core::entity::PropertyDef) -> PropertyRecord {
         regex: p.regex.clone(),
         required: p.required,
         many: p.many,
-        column: p.column.map(|c| c.as_str().to_string()),
-        shared: p.shared,
     }
 }
 
 fn property_def(p: &PropertyRecord) -> std::result::Result<rssa_core::entity::PropertyDef, String> {
     Ok(rssa_core::entity::PropertyDef {
-        shared: p.shared,
         order: p.order,
         name: p.name.clone(),
         label: p.label.clone(),
@@ -892,13 +844,6 @@ fn property_def(p: &PropertyRecord) -> std::result::Result<rssa_core::entity::Pr
         kind: p.kind,
         required: p.required,
         many: p.many,
-        column: match &p.column {
-            Some(c) => Some(
-                rssa_core::entity::Column::parse(c)
-                    .ok_or_else(|| format!("`{c}` is not a storage column"))?,
-            ),
-            None => None,
-        },
     })
 }
 

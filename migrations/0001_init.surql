@@ -32,15 +32,16 @@
 -- not a warning or an error; the write succeeds and the value is gone.
 -- `Domain::weight` and `Uri::weight` were added to the Rust model with no
 -- migration and looked like working features for months.
--- `schemafull_fields_are_defined.rs` and `catalog_bindings_are_real.rs` check
+-- `schemafull_fields_are_defined.rs` and `derived_columns_are_real.rs` check
 -- the two ends against each other, and they parse THIS file.
 --
--- The bindable columns on `object` — title, summary, content, author, url,
--- lang, published_at, categories — are a CLOSED SET mirrored by the `Column`
--- enum in `rssa-core`. A prop binds to one and is then indexed and
--- searchable; anything else lives unindexed in `properties`. The set is fixed
--- here so that adding an entity type is never a schema change, which is what
--- lets the catalog be data.
+-- `object` has four DERIVED columns — name, text, url, published_at — filled
+-- by the store from a type's properties by RULE, never by a binding a type
+-- declares: the name is the value of the type's first property, the text is
+-- every string value joined, the url and the date are the first property of
+-- that kind. Everything a type declares lives in `properties`. That is what
+-- lets a type be data: adding one is never a schema change, and nothing in a
+-- type says where it is stored.
 
 DEFINE ANALYZER rssa_en TOKENIZERS CLASS FILTERS LOWERCASE, ASCII, SNOWBALL(ENGLISH);
 
@@ -50,16 +51,7 @@ DEFINE ANALYZER rssa_en TOKENIZERS CLASS FILTERS LOWERCASE, ASCII, SNOWBALL(ENGL
 -- What a thing IS. Editable at runtime, which is why it is rows and not a
 -- schema: an agent declares a type the same way it writes a rule.
 --
--- sprop comes first because a prop may say it uses one.
 -- ==========================================================================
-
-DEFINE TABLE sprop SCHEMAFULL;
-DEFINE FIELD column ON sprop TYPE none | string;
-DEFINE FIELD created_at ON sprop TYPE datetime DEFAULT time::now();
-DEFINE FIELD description ON sprop TYPE none | string;
-DEFINE FIELD kind ON sprop TYPE string;
-DEFINE FIELD name ON sprop TYPE string ASSERT $value != '';
-DEFINE INDEX sprop_name ON sprop FIELDS name UNIQUE;
 
 DEFINE TABLE objtype SCHEMAFULL;
 DEFINE FIELD created_at ON objtype TYPE datetime DEFAULT time::now();
@@ -70,7 +62,6 @@ DEFINE FIELD name ON objtype TYPE string ASSERT $value != '';
 DEFINE INDEX objtype_name ON objtype FIELDS name UNIQUE;
 
 DEFINE TABLE prop SCHEMAFULL;
-DEFINE FIELD column ON prop TYPE none | string;
 DEFINE FIELD datatype ON prop TYPE string ASSERT $value != '';
 DEFINE FIELD label ON prop TYPE none | string;
 DEFINE FIELD plural ON prop TYPE none | string;
@@ -81,7 +72,6 @@ DEFINE FIELD name ON prop TYPE string ASSERT $value != '';
 DEFINE FIELD type ON prop TYPE record<objtype | reltype>;
 DEFINE FIELD order ON prop TYPE int DEFAULT 0;
 DEFINE FIELD required ON prop TYPE bool DEFAULT false;
-DEFINE FIELD shared ON prop TYPE bool DEFAULT false;
 DEFINE INDEX prop_order ON prop FIELDS type, order;
 DEFINE INDEX prop_unique ON prop FIELDS type, name UNIQUE;
 
@@ -113,17 +103,19 @@ DEFINE INDEX reltype_unique ON reltype FIELDS type, name UNIQUE;
 -- ==========================================================================
 
 DEFINE TABLE object SCHEMAFULL;
-DEFINE FIELD author ON object TYPE none | string;
-DEFINE FIELD categories ON object TYPE array<string> DEFAULT [];
-DEFINE FIELD content ON object TYPE none | string;
 DEFINE FIELD extra ON object TYPE object FLEXIBLE DEFAULT {  };
 DEFINE FIELD fetched_at ON object TYPE datetime DEFAULT time::now();
 DEFINE FIELD key ON object TYPE string ASSERT $value != '';
 DEFINE FIELD kind ON object TYPE string DEFAULT 'article';
-DEFINE FIELD lang ON object TYPE none | string;
+-- Derived, not declared: what the object is called — the value of its type's
+-- first property. Indexed for search and shown in every listing.
+DEFINE FIELD name ON object TYPE string DEFAULT '';
+-- Every declared property, whatever the type. Nothing a type declares is
+-- stored anywhere else.
 DEFINE FIELD properties ON object TYPE object FLEXIBLE DEFAULT {  };
 DEFINE FIELD property_source ON object TYPE object FLEXIBLE DEFAULT {  };
 DEFINE FIELD provenance ON object TYPE array<string> DEFAULT [];
+-- Derived: the first datetime-kind property, for the timeline.
 DEFINE FIELD published_at ON object TYPE none | datetime;
 DEFINE FIELD read ON object TYPE bool DEFAULT false;
 -- Which embedder produced `vector`. Vectors of two embedders are not
@@ -132,8 +124,9 @@ DEFINE FIELD read ON object TYPE bool DEFAULT false;
 -- reindex re-embeds it.
 DEFINE FIELD space ON object TYPE none | string;
 DEFINE FIELD starred ON object TYPE bool DEFAULT false;
-DEFINE FIELD summary ON object TYPE none | string;
-DEFINE FIELD title ON object TYPE string DEFAULT '';
+-- Derived: every string and text value the object holds, joined, for search.
+DEFINE FIELD text ON object TYPE string DEFAULT '';
+-- Derived: the first url-kind property.
 DEFINE FIELD url ON object TYPE string DEFAULT '';
 -- The object's text as a point, for "which stored objects is this value
 -- nearest to". Optional: an object the embedder could not reach is stored
@@ -142,10 +135,10 @@ DEFINE FIELD vector ON object TYPE none | array<float>;
 DEFINE INDEX object_fetched ON object FIELDS fetched_at;
 DEFINE INDEX object_key ON object FIELDS key UNIQUE;
 DEFINE INDEX object_kind ON object FIELDS kind;
+DEFINE INDEX object_search_name ON object FIELDS name FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
+DEFINE INDEX object_search_text ON object FIELDS text FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
 -- The width here is `rssa_core::vector::DIMENSION`; a guard checks they agree.
 DEFINE INDEX object_vector ON object FIELDS vector HNSW DIMENSION 256 DIST COSINE TYPE F32 EFC 150 M 12;
-DEFINE INDEX object_search_summary ON object FIELDS summary FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
-DEFINE INDEX object_search_title ON object FIELDS title FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
 
 -- Where an object was FOUND: which URIs' crawls produced or reached it.
 --

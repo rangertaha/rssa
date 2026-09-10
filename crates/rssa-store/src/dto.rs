@@ -21,7 +21,6 @@ pub mod table {
     pub const OBSERVATION: &str = "observation";
     pub const ENTITY_TYPE: &str = "objtype";
     pub const RELATION_TYPE: &str = "reltype";
-    pub const SHARED_PROPERTY: &str = "sprop";
     pub const JOB_RUN: &str = "jrun";
     pub const MAPPING: &str = "mapping";
     pub const CLASSIFIER: &str = "classifier";

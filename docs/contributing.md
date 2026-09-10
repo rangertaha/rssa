@@ -43,7 +43,7 @@ covers all of it, so audit a guard the way you audit the code it guards.
 
 | Guard | Stops |
 |---|---|
-| [`catalog_bindings_are_real.rs`](../crates/rssa-core/tests/catalog_bindings_are_real.rs) | A type binding a property to an object column that has no `DEFINE FIELD`. Checks the closed `Column` enum against the migrations in both directions. |
+| [`derived_columns_are_real.rs`](../crates/rssa-core/tests/derived_columns_are_real.rs) | The four columns the store derives from an object's properties (`name`, `text`, `url`, `published_at`) missing from the schema, or a column of the retired binding spine left in it. |
 | [`schemafull_fields_are_defined.rs`](../crates/rssa-store/tests/schemafull_fields_are_defined.rs) | A row field with no `DEFINE FIELD`, **and** a defined column no repository ever writes. Two shapes of the same silent loss. Applies `REMOVE TABLE`/`REMOVE FIELD` in order, so a dropped table stops being demanded; exempts fields a read *projects* (`->tagged->topic AS topics`), read out of the repository's own SQL so deleting the projection un-exempts the field. |
 | [`rule_priority.rs`](../crates/rssa-plugins/tests/rule_priority.rs) | A rule chain that stops short-circuiting, or a validation regex that stops being honoured. |
 | [`http_cache.rs`](../crates/rssa-plugins/tests/http_cache.rs) | A cache that stores diligently and never serves a hit. Every assertion counts requests reaching the transport, because the returned bytes are identical either way. |

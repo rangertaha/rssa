@@ -89,8 +89,8 @@ topics, and the topic-overlap feature is what separates them.
 Every property the catalog declares as a short string (`string`, not `text`)
 is a value, each element of a `many` one separately, except:
 
-- the property bound to the title column, and the properties composing the
-  type's identity — a thing's own name does not name another thing;
+- the type's identity, its first property — a thing's own name does not name
+  another thing;
 - a property a declared promotion (`reltype.from_property`) resolves — the
   catalog's author said what it means, deterministically. Remove the
   declaration and the classifier learns it instead;

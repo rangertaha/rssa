@@ -79,111 +79,6 @@ impl PropertyKind {
     }
 }
 
-/// One of the object table's indexed storage columns.
-///
-/// A property may bind to one of these, and is then queryable and searchable;
-/// an unbound property lives in the row's flexible `properties` object and is
-/// not indexed. `person.full_name` binding to [`Column::Title`] is what lets a
-/// new type be searchable through the *existing* full-text index with no new
-/// `DEFINE`.
-///
-/// This enum is closed, and that is the point. The set of columns is fixed by
-/// the migration that defines `object`; a type chooses among them and can never
-/// create one, so adding a type is never a schema change. A binding naming a
-/// column with no `DEFINE FIELD` would be dropped in silence by a SCHEMAFULL
-/// table — the defect that already cost `source.weight` — so this list and the
-/// migration are checked against each other by a guard test.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Column {
-    Title,
-    Summary,
-    Content,
-    Author,
-    Url,
-    Lang,
-    PublishedAt,
-    Categories,
-}
-
-impl Column {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Title => "title",
-            Self::Summary => "summary",
-            Self::Content => "content",
-            Self::Author => "author",
-            Self::Url => "url",
-            Self::Lang => "lang",
-            Self::PublishedAt => "published_at",
-            Self::Categories => "categories",
-        }
-    }
-
-    /// Parse the string form stored in `property.column`.
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "title" => Self::Title,
-            "summary" => Self::Summary,
-            "content" => Self::Content,
-            "author" => Self::Author,
-            "url" => Self::Url,
-            "lang" => Self::Lang,
-            "published_at" => Self::PublishedAt,
-            "categories" => Self::Categories,
-            _ => return None,
-        })
-    }
-
-    /// Every column, for the guard test that checks this list against the
-    /// migration. Kept next to the variants so a new one cannot be added
-    /// without it appearing here.
-    pub const ALL: &'static [Column] = &[
-        Self::Title,
-        Self::Summary,
-        Self::Content,
-        Self::Author,
-        Self::Url,
-        Self::Lang,
-        Self::PublishedAt,
-        Self::Categories,
-    ];
-}
-
-/// A property declared ONCE and used by several types.
-///
-/// `organization.name` and `place.name` are the same declaration written twice
-/// today — same name, same kind, same column — and nothing says so. Two copies
-/// of a definition are two things to keep in step, and the one that drifts is
-/// always the second: a `name` bound to `title` on one type and to nothing on
-/// another reads identically in a diff and behaves completely differently,
-/// because only one of them is searchable.
-///
-/// # What is shared and what is not
-///
-/// Shared: **`kind` and `column`** — the things that MUST agree. Two types
-/// binding one name to different columns is precisely the drift this exists to
-/// prevent, so those live here and a use cannot override them.
-///
-/// Per use: **`required` and `many`** — the things that legitimately differ. An
-/// article must have a name; a place may not know its own. That is not drift,
-/// it is two types with different obligations about the same idea.
-///
-/// This is Foundry's *shared property*, and it is also the answer to why
-/// `person.full_name` binding to a column called `title` reads badly: with one
-/// shared `name` there is no second declaration to disagree with the first.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct SharedPropertyDef {
-    pub name: String,
-    pub kind: PropertyKind,
-    /// The indexed column every user of this property lands in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub column: Option<Column>,
-    /// What it means, for whoever is deciding whether their type wants it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-}
-
 /// One declared property of a type.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropertyDef {
@@ -222,16 +117,6 @@ pub struct PropertyDef {
     /// The property holds a list rather than one value.
     #[serde(default)]
     pub many: bool,
-    /// Which indexed column this lands in, if any.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub column: Option<Column>,
-    /// This name refers to a [`SharedPropertyDef`].
-    ///
-    /// When set, `kind` and `column` are **taken from** the shared definition
-    /// when the catalog loads, not stored again here — so they cannot drift
-    /// from it by construction rather than by anyone remembering.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub shared: bool,
 }
 
 /// A declared kind of thing rssa extracts.
@@ -467,9 +352,6 @@ impl RelationDef {
 pub struct Catalog {
     types: Vec<TypeDef>,
     relations: Vec<RelationDef>,
-    /// Property definitions several types use. See [`SharedPropertyDef`].
-    #[serde(default)]
-    shared: Vec<SharedPropertyDef>,
 }
 
 /// What a catalog refuses, and why.
@@ -635,46 +517,7 @@ impl ValidEdge {
 
 impl Catalog {
     pub fn new(types: Vec<TypeDef>, relations: Vec<RelationDef>) -> Self {
-        Self::with_shared(types, relations, Vec::new())
-    }
-
-    /// A catalog whose types may use shared property definitions.
-    ///
-    /// Resolves them on the way in: every `PropertyDef` marked `shared` takes
-    /// its `kind` and `column` from the shared declaration here, once, so no
-    /// reader has to remember to and no copy can drift.
-    pub fn with_shared(
-        mut types: Vec<TypeDef>,
-        relations: Vec<RelationDef>,
-        shared: Vec<SharedPropertyDef>,
-    ) -> Self {
-        for t in &mut types {
-            for p in &mut t.properties {
-                if !p.shared {
-                    continue;
-                }
-                if let Some(def) = shared.iter().find(|s| s.name == p.name) {
-                    p.kind = def.kind;
-                    p.column = def.column;
-                }
-                // A `shared` property naming nothing is left as declared and
-                // reported by `validate`, rather than silently losing its
-                // column here where nobody would see it.
-            }
-        }
-        Self {
-            types,
-            relations,
-            shared,
-        }
-    }
-
-    pub fn shared(&self) -> &[SharedPropertyDef] {
-        &self.shared
-    }
-
-    pub fn shared_property(&self, name: &str) -> Option<&SharedPropertyDef> {
-        self.shared.iter().find(|s| s.name == name)
+        Self { types, relations }
     }
 
     pub fn types(&self) -> &[TypeDef] {
@@ -722,16 +565,6 @@ impl Catalog {
     /// type that does not exist is a `400` at authoring time rather than a
     /// catalog that half works.
     pub fn validate(&self) -> Result<(), CatalogError> {
-        let mut shared_names = std::collections::BTreeSet::new();
-        for s in &self.shared {
-            if !shared_names.insert(&s.name) {
-                return Err(CatalogError::Invalid(format!(
-                    "the shared property `{}` is declared twice",
-                    s.name
-                )));
-            }
-        }
-
         let mut seen = std::collections::BTreeSet::new();
         for t in &self.types {
             if !seen.insert(&t.name) {
@@ -742,41 +575,6 @@ impl Catalog {
             }
 
             check_property_defs(&t.name, &t.properties)?;
-            let mut bound = std::collections::BTreeSet::new();
-            for p in &t.properties {
-                // Two properties in one column would overwrite each other on
-                // write, and the loser would read back as the winner's value.
-                if let Some(c) = p.column {
-                    if !bound.insert(c) {
-                        return Err(CatalogError::Invalid(format!(
-                            "`{}` binds two properties to the `{}` column",
-                            t.name,
-                            c.as_str()
-                        )));
-                    }
-                }
-            }
-
-            for p in t.properties.iter().filter(|p| p.shared) {
-                if self.shared_property(&p.name).is_none() {
-                    return Err(CatalogError::Invalid(format!(
-                        "`{}.{}` uses a shared property, and none is called \
-                         `{}`. Declared: {}",
-                        t.name,
-                        p.name,
-                        p.name,
-                        if self.shared.is_empty() {
-                            "none".to_string()
-                        } else {
-                            self.shared
-                                .iter()
-                                .map(|s| s.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        }
-                    )));
-                }
-            }
         }
 
         // A name is unique only within its owning type — that is what lets
@@ -797,15 +595,6 @@ impl Catalog {
                         r.from, r.name
                     )));
                 }
-            }
-            // A relationship has no column spine to bind to — `link` stores its
-            // properties in a flexible object — so a bound one would be dropped
-            // in silence.
-            if let Some(p) = r.properties.iter().find(|p| p.column.is_some()) {
-                return Err(CatalogError::Invalid(format!(
-                    "`{}.{}.{}` binds to a column, but only an entity type has columns",
-                    r.from, r.name, p.name
-                )));
             }
             // The same checks a type's properties get, from the same function.
             // A duplicate here used to pass validation and fail at the store's
@@ -1205,11 +994,10 @@ fn scalar_matches(kind: PropertyKind, value: &PropertyValue) -> bool {
 /// The catalog rssa ships with, seeded on first run.
 ///
 /// Defined here in Rust rather than as `CREATE` statements in a migration, on
-/// purpose. A seed written in SQL is checked by nothing: a misspelled column
-/// binding or a relationship naming a type that does not exist would ship, and
-/// the first sign of it would be a property that never fills. Built here, it
-/// goes through [`Catalog::validate`] like any other catalog, and a guard test
-/// asserts every `column` it names is a real [`Column`].
+/// purpose. A seed written in SQL is checked by nothing: a relationship naming
+/// a type that does not exist would ship, and the first sign of it would be a
+/// property that never fills. Built here, it goes through
+/// [`Catalog::validate`] like any other catalog.
 ///
 /// Four types, because they are what a news crawler actually finds. `article`
 /// is what rules build from a page; the other three are what a later stage will
@@ -1222,7 +1010,7 @@ fn scalar_matches(kind: PropertyKind, value: &PropertyValue) -> bool {
 pub const ARTICLE: &str = "article";
 
 pub fn default_catalog() -> Catalog {
-    fn prop(name: &str, kind: PropertyKind, column: Option<Column>) -> PropertyDef {
+    fn prop(name: &str, kind: PropertyKind) -> PropertyDef {
         PropertyDef {
             // Set by `ordered` once the list is known, so the seed does not
             // carry a hand-numbered sequence that drifts the first time
@@ -1236,8 +1024,6 @@ pub fn default_catalog() -> Catalog {
             regex: None,
             required: false,
             many: false,
-            column,
-            shared: false,
         }
     }
 
@@ -1248,28 +1034,12 @@ pub fn default_catalog() -> Catalog {
         }
         properties
     }
-    fn required(name: &str, kind: PropertyKind, column: Option<Column>) -> PropertyDef {
+    fn required(name: &str, kind: PropertyKind) -> PropertyDef {
         PropertyDef {
             required: true,
-            ..prop(name, kind, column)
+            ..prop(name, kind)
         }
     }
-    /// A use of a shared declaration. `kind` and `column` are placeholders —
-    /// `Catalog::with_shared` replaces them with the shared definition's, so
-    /// the two cannot disagree.
-    fn uses(name: &str) -> PropertyDef {
-        PropertyDef {
-            shared: true,
-            ..prop(name, PropertyKind::String, None)
-        }
-    }
-    fn uses_required(name: &str) -> PropertyDef {
-        PropertyDef {
-            required: true,
-            ..uses(name)
-        }
-    }
-    use Column as C;
     use PropertyKind as K;
 
     let types = vec![
@@ -1282,13 +1052,13 @@ pub fn default_catalog() -> Catalog {
             // still keyed by the assembly (URL, guid); this is what an article
             // made from a bare title would key on.
             properties: ordered(vec![
-                required("title", K::Text, Some(C::Title)),
-                required("url", K::Url, Some(C::Url)),
-                prop("summary", K::Text, Some(C::Summary)),
-                prop("content", K::Text, Some(C::Content)),
-                prop("author", K::String, Some(C::Author)),
-                prop("lang", K::String, Some(C::Lang)),
-                prop("published_at", K::Datetime, Some(C::PublishedAt)),
+                required("title", K::Text),
+                required("url", K::Url),
+                prop("summary", K::Text),
+                prop("content", K::Text),
+                prop("author", K::String),
+                prop("lang", K::String),
+                prop("published_at", K::Datetime),
                 // When the publisher last changed the story. Unbound: nothing
                 // sorts or filters on it, so it does not need a column, but it
                 // is declared because it is emitted far more widely than that
@@ -1297,11 +1067,11 @@ pub fn default_catalog() -> Catalog {
                 // `twitter:title` and well ahead of `article:published_time`.
                 // A developing story that is rewritten through the day says so
                 // here and nowhere else.
-                prop("modified_at", K::Datetime, None),
+                prop("modified_at", K::Datetime),
                 // The article's lead image. The single most reliably emitted
                 // thing on the web after the title — `og:image` on 67% of that
                 // same sample — because it is what a shared link renders as.
-                prop("image", K::Url, None),
+                prop("image", K::Url),
                 // The site's mark, as the page declares it. A property of the
                 // publisher rather than the story, and stored per object
                 // because that is where a rule can reach today — rules attach
@@ -1309,22 +1079,22 @@ pub fn default_catalog() -> Catalog {
                 // Collected anyway, because the icon is what a reader
                 // identifies a source by and nothing else in the pipeline
                 // picks it up.
-                prop("icon", K::Url, None),
+                prop("icon", K::Url),
                 // What the page says published it — `og:site_name`, or the
                 // JSON-LD `publisher.name`. Promoted into an `organization`
                 // and a `published_by` edge, which is the whole reason it is
                 // worth extracting: as a bare string it repeats the domain,
                 // and as an object it is the thing a publisher's whole output
                 // hangs off.
-                prop("publisher", K::String, None),
+                prop("publisher", K::String),
                 // The publisher's own identifier for the entry. Unbound — it is
                 // never searched, only compared — but declared, because the
                 // fingerprint scopes on it and a property nothing declares is a
                 // property `Catalog::object` refuses.
-                prop("guid", K::String, None),
+                prop("guid", K::String),
                 PropertyDef {
                     many: true,
-                    ..prop("categories", K::String, Some(C::Categories))
+                    ..prop("categories", K::String)
                 },
             ]),
         },
@@ -1335,13 +1105,13 @@ pub fn default_catalog() -> Catalog {
             description: Some("A named individual — most often an article's author.".into()),
             properties: ordered(vec![
                 // First, so it is the identity.
-                required("full_name", K::String, Some(C::Title)),
+                required("full_name", K::String),
                 // The biography is the point of this type, not decoration: a
                 // name embeds to noise, and a bio is what makes two people from
                 // two sites comparable.
-                prop("bio", K::Text, Some(C::Summary)),
-                prop("role", K::String, None),
-                uses("homepage"),
+                prop("bio", K::Text),
+                prop("role", K::String),
+                prop("homepage", K::Url),
             ]),
         },
         TypeDef {
@@ -1350,9 +1120,9 @@ pub fn default_catalog() -> Catalog {
             plural: Some("Organizations".into()),
             description: Some("A company, agency, publisher or other named body.".into()),
             properties: ordered(vec![
-                uses_required("name"),
-                prop("kind", K::String, None),
-                uses("homepage"),
+                required("name", K::String),
+                prop("kind", K::String),
+                prop("homepage", K::Url),
             ]),
         },
         TypeDef {
@@ -1365,8 +1135,8 @@ pub fn default_catalog() -> Catalog {
             // classifier's context features (domain, topics) are for, not
             // what a key can do.
             properties: ordered(vec![
-                uses_required("name"),
-                prop("country", K::String, None),
+                required("name", K::String),
+                prop("country", K::String),
             ]),
         },
     ];
@@ -1386,12 +1156,12 @@ pub fn default_catalog() -> Catalog {
             properties: ordered(vec![]),
         }
     }
-    let confidence = || ordered(vec![prop("confidence", K::Float, None)]);
+    let confidence = || ordered(vec![prop("confidence", K::Float)]);
     let same_as_props = || {
         ordered(vec![
-            prop("confidence", K::Float, None),
-            prop("asserted_by", K::String, None),
-            prop("method", K::String, None),
+            prop("confidence", K::Float),
+            prop("asserted_by", K::String),
+            prop("method", K::String),
         ])
     };
 
@@ -1427,7 +1197,7 @@ pub fn default_catalog() -> Catalog {
         },
         RelationDef {
             cardinality: Cardinality::ManyToOne,
-            properties: ordered(vec![prop("title", K::String, None)]),
+            properties: ordered(vec![prop("title", K::String)]),
             ..rel("person", "works_for", "works for", "organization")
         },
         // `same_as` per kind. A person is never the same as an organization,
@@ -1454,27 +1224,7 @@ pub fn default_catalog() -> Catalog {
         *n += 1;
     }
 
-    // Declared once, used by several types. `organization.name` and
-    // `place.name` were the same three lines written twice, and nothing said
-    // so — which is exactly how one of them ends up bound to a column and the
-    // other not, reading identically in a diff and behaving completely
-    // differently because only one is searchable.
-    let shared = vec![
-        SharedPropertyDef {
-            name: "name".into(),
-            kind: K::String,
-            column: Some(C::Title),
-            description: Some("What this is called.".into()),
-        },
-        SharedPropertyDef {
-            name: "homepage".into(),
-            kind: K::Url,
-            column: Some(C::Url),
-            description: Some("Its own page on the web.".into()),
-        },
-    ];
-
-    Catalog::with_shared(types, relations, shared)
+    Catalog::new(types, relations)
 }
 
 #[cfg(test)]
@@ -1491,7 +1241,6 @@ mod identity_keys {
                 .iter()
                 .enumerate()
                 .map(|(i, p)| PropertyDef {
-                    shared: false,
                     order: i as i32,
                     name: p.to_string(),
                     kind: PropertyKind::String,
@@ -1501,7 +1250,6 @@ mod identity_keys {
                     regex: None,
                     required: false,
                     many: false,
-                    column: None,
                 })
                 .collect(),
         }

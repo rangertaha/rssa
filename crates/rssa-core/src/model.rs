@@ -771,6 +771,11 @@ pub struct Object {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub property_source: BTreeMap<String, String>,
     pub fetched_at: DateTime<Utc>,
+    /// What the object is called: the value of its type's identity, the
+    /// first property. Derived by the store on every read from the indexed
+    /// `name` column, and empty on an object that has not been stored yet.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
     /// Topics this object carries.
     ///
     /// An **edge**, not a column: `object -tagged-> topic`. It reads back as a
@@ -823,6 +828,7 @@ impl Object {
             properties: std::collections::BTreeMap::new(),
             property_source: Default::default(),
             fetched_at: chrono::Utc::now(),
+            name: String::new(),
             topics: Vec::new(),
             sources: Vec::new(),
             provenance: Vec::new(),
@@ -851,6 +857,9 @@ impl Object {
     /// Named rather than looked up ad hoc because every front end needs it and
     /// a string literal repeated in six places is a typo waiting to be silent.
     pub fn title(&self) -> &str {
+        if !self.name.is_empty() {
+            return &self.name;
+        }
         self.text("title")
             .or_else(|| self.text("full_name"))
             .or_else(|| self.text("name"))

@@ -8,7 +8,7 @@
 use rssa_core::classify::Decision;
 use rssa_core::config::ClassifierConfig;
 use rssa_core::entity::{
-    Cardinality, Catalog, Column, PropertyDef, PropertyKind, PropertyValue, RelationDef, TypeDef,
+    Cardinality, Catalog, PropertyDef, PropertyKind, PropertyValue, RelationDef, TypeDef,
 };
 use rssa_core::model::{
     DomainId, FetchableUrl, MappingDecision, MappingFilter, ObjectId, Review, UriId,
@@ -18,7 +18,7 @@ use rssa_store::Store;
 use std::collections::BTreeMap;
 use url::Url;
 
-fn prop(name: &str, kind: PropertyKind, column: Option<Column>, many: bool) -> PropertyDef {
+fn prop(name: &str, kind: PropertyKind, many: bool) -> PropertyDef {
     PropertyDef {
         order: 0,
         name: name.into(),
@@ -29,8 +29,6 @@ fn prop(name: &str, kind: PropertyKind, column: Option<Column>, many: bool) -> P
         regex: None,
         required: false,
         many,
-        column,
-        shared: false,
     }
 }
 
@@ -59,9 +57,9 @@ fn catalog() -> Catalog {
                 plural: None,
                 description: None,
                 properties: vec![
-                    prop("headline", PropertyKind::String, Some(Column::Title), false),
-                    prop("byline", PropertyKind::String, None, false),
-                    prop("desk", PropertyKind::String, None, true),
+                    prop("headline", PropertyKind::String, false),
+                    prop("byline", PropertyKind::String, false),
+                    prop("desk", PropertyKind::String, true),
                 ],
             },
             TypeDef {
@@ -69,12 +67,7 @@ fn catalog() -> Catalog {
                 label: None,
                 plural: None,
                 description: None,
-                properties: vec![prop(
-                    "full_name",
-                    PropertyKind::String,
-                    Some(Column::Title),
-                    false,
-                )],
+                properties: vec![prop("full_name", PropertyKind::String, false)],
             },
             // No text at all: an object of this kind has nothing to embed.
             TypeDef {
@@ -82,19 +75,14 @@ fn catalog() -> Catalog {
                 label: None,
                 plural: None,
                 description: None,
-                properties: vec![prop("n", PropertyKind::Int, None, false)],
+                properties: vec![prop("n", PropertyKind::Int, false)],
             },
             TypeDef {
                 name: "outlet".into(),
                 label: None,
                 plural: None,
                 description: None,
-                properties: vec![prop(
-                    "name",
-                    PropertyKind::String,
-                    Some(Column::Title),
-                    false,
-                )],
+                properties: vec![prop("name", PropertyKind::String, false)],
             },
         ],
         vec![
@@ -251,7 +239,7 @@ async fn a_value_nobody_has_reviewed_is_a_proposal_that_writes_nothing() {
 #[tokio::test]
 async fn the_headline_is_not_a_value_to_map() {
     // A thing's own name does not name another thing. That is read off the
-    // catalog — the property bound to the title column — not off a name.
+    // catalog — the type's first property is its identity — not off a name.
     let store = store().await;
     let at = uri(&store, "https://a.example/feed.xml").await;
     story(&store, &at, "s1", "Rates rise", "J. Smith", &[]).await;

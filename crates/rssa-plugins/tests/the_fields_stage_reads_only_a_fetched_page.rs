@@ -185,10 +185,8 @@ async fn a_rule_on_a_runtime_property_is_normalized_by_the_stores_catalog_on_a_f
         regex: None,
         required: false,
         many: false,
-        column: None,
-        shared: false,
     });
-    let catalog = Catalog::with_shared(types, seed.relations().to_vec(), seed.shared().to_vec());
+    let catalog = Catalog::new(types, seed.relations().to_vec());
     store.write_catalog(&catalog).await.expect("writing");
 
     let url = url::Url::parse("https://example.com/feed.xml").expect("a url");
