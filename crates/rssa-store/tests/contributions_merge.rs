@@ -1,6 +1,6 @@
 //! A feed item and its article page becoming one object.
 //!
-//! Both fingerprint to the same key, because both key on the URL — and the
+//! Both key the same, because both key on the URL — and the
 //! second is not a duplicate of the first, it is the other half of it. The feed
 //! knows the publication date, the guid and the categories; the page knows the
 //! full body, the image and the canonical URL, and each is missing what the

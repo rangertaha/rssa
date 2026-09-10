@@ -3,7 +3,7 @@
 //! Feeds are inconsistent. The same story arrives with tracking parameters on
 //! its URL from one downloader and without them from another, with HTML
 //! entities in its title, with a summary that is really truncated body text.
-//! Everything downstream — fingerprinting, deduplication, merging — depends on
+//! Everything downstream — search, merging, the reader — depends on
 //! this stage having made those forms identical.
 
 use async_trait::async_trait;
@@ -21,14 +21,6 @@ static META: PluginMeta = PluginMeta {
     version: env!("CARGO_PKG_VERSION"),
     description: "Canonicalizes URLs, cleans text and settles timestamps",
 };
-
-/// Query parameters that identify a campaign, not a document. Stripping them
-/// is what stops the same article being stored once per referrer.
-const TRACKING_PREFIXES: &[&str] = &["utm_", "mc_", "pk_", "ga_"];
-const TRACKING_PARAMS: &[&str] = &[
-    "fbclid", "gclid", "dclid", "msclkid", "igshid", "mkt_tok", "ref", "referrer", "source",
-    "cmpid", "spm", "yclid", "_hsenc", "_hsmi", "vero_id", "wt_zmc",
-];
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -69,50 +61,21 @@ impl Normalize {
     }
 
     /// Canonicalize a URL so two spellings of one document agree.
+    ///
+    /// The work is `normalizers::canonical`, which the `url` normalizer also
+    /// applies at extraction; this is the same function with the operator's
+    /// options, and the http(s) check every stored URL has already passed.
     pub fn canonical_url(&self, raw: &str) -> Option<String> {
         // The same judgement `Uris::create` applies, from the same producer:
         // an item whose URL is not http(s) is not one a reader can open, and
         // three hand-written copies of this check had already drifted.
-        let mut url = rssa_core::model::FetchableUrl::parse(raw).ok()?.into_url();
-
-        if self.options.lowercase_host {
-            if let Some(host) = url.host_str() {
-                let lower = host.to_ascii_lowercase();
-                if lower != host {
-                    url.set_host(Some(&lower)).ok()?;
-                }
-            }
-        }
-
-        if self.options.strip_tracking_params {
-            let kept: Vec<(String, String)> = url
-                .query_pairs()
-                .filter(|(k, _)| !is_tracking_param(k))
-                .map(|(k, v)| (k.into_owned(), v.into_owned()))
-                .collect();
-
-            if kept.is_empty() {
-                url.set_query(None);
-            } else {
-                let mut serializer = form_urlencoded::Serializer::new(String::new());
-                for (k, v) in &kept {
-                    serializer.append_pair(k, v);
-                }
-                url.set_query(Some(&serializer.finish()));
-            }
-        }
-
-        // A fragment addresses a place within a document, not a document.
-        url.set_fragment(None);
-
-        if self.options.strip_trailing_slash {
-            let path = url.path().to_string();
-            if path.len() > 1 && path.ends_with('/') {
-                url.set_path(path.trim_end_matches('/'));
-            }
-        }
-
-        Some(url.to_string())
+        let url = rssa_core::model::FetchableUrl::parse(raw).ok()?.into_url();
+        let options = crate::normalizers::Canonical {
+            strip_tracking_params: self.options.strip_tracking_params,
+            strip_trailing_slash: self.options.strip_trailing_slash,
+            lowercase_host: self.options.lowercase_host,
+        };
+        Some(crate::normalizers::canonical(url, &options).to_string())
     }
 }
 
@@ -191,11 +154,6 @@ fn url_properties(kind: &str) -> &'static [String] {
         cache.insert(kind.to_string(), leaked);
     }
     leaked
-}
-
-fn is_tracking_param(key: &str) -> bool {
-    let key = key.to_ascii_lowercase();
-    TRACKING_PREFIXES.iter().any(|p| key.starts_with(p)) || TRACKING_PARAMS.contains(&key.as_str())
 }
 
 /// Strip tags and collapse whitespace, leaving readable plain text.

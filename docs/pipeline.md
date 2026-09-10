@@ -50,10 +50,10 @@ no stage handles is logged as such and passes through to the exporters
 unprocessed, which is a legitimate outcome for a type nobody has written a
 stage for.
 
-`dedupe` is the one stage that declares no scope, and the reason is the test
-for whether any stage may: it names no property at all. It compares `key`,
-which every object has, and asks the store which it already holds — so it works
-on a type that does not exist yet.
+A stage that names no property at all may declare no scope, and that is the
+test for whether one may: it works on a type that does not exist yet. No
+shipped stage does — identity and deduplication, which were the one case,
+happen on items before the pipeline runs.
 
 Writing a stage for a new type means writing a stage. There is no way to point
 `normalize` at a `person` and have it work, and that is the point: it would
@@ -74,27 +74,40 @@ arbitrary:
    body** are all cleaned: a feed's `<content:encoded>` is raw HTML while
    `extract`'s output is plain text, so leaving the body alone made one field
    markup or prose depending on where it came from, and both `extract` and
-   `language` then measured the wrong thing. Fingerprints do not include the
+   `language` then measured the wrong thing. The key does not include the
    body, so this changes no object's identity.
-3. **`fingerprint`** — hash the normalized identity with blake3 into
-   `object.key`, which is unique across the table.
-4. **`dedupe`** — drop what is already stored, in one query per batch.
-5. **`language`** — detect the language.
+3. **`language`** — detect the language.
 
 `fields` must come **before** `normalize`, because the rules read HTML and
 `normalize` is what strips it out; running it after would hand every selector a
 document with no tags in it and every rule would quietly match nothing. That is
 not left to this paragraph — `engine::preflight` refuses the order at startup.
-`fingerprint` must follow `normalize`, or one story reached by two spellings of
-its URL would hash to two different values and be stored twice. `dedupe` must
-follow `fingerprint`, since that is what it compares. `language`
-comes after `dedupe` so its cost is only paid on genuinely new objects — which,
-on a feed polled hourly, is almost none of them.
 
-## The fingerprint
+Every stage only ever sees what is **new**. There is no `fingerprint` stage and
+no `dedupe` stage: both happen on items, before anything is an object, which is
+the next section.
 
-Stability and discrimination pull against each other, so the inputs are chosen
-carefully:
+## Identity: items are keyed, and duplicates never become objects
+
+Between a downloader's raw item and the object the pipeline receives there is
+an **item** — normalized values under the type's property names — and that is
+where identity is settled. Each item is keyed, the store is asked once per run
+which of those keys this URI has already stored, and those items are dropped
+on the spot. On a feed polled hourly that is almost all of them, and nothing
+downstream pays for any of it: no stage runs, no exporter is handed a thing it
+has seen, and `extract` can sit anywhere in the chain without fetching an
+article that is already stored.
+
+Two things are deliberately NOT the same as "already stored". A second URI
+contributing to the same story — the article page a feed linked to keys the
+same as the feed's entry, because both key on the URL — goes through, and
+`Objects::upsert` folds it into what is there. And two runs of one URI racing
+each other are settled by the unique index at the store, which the exporter
+counts as a duplicate rather than an error.
+
+The key must be **stable** (the same story keys the same on every poll, for
+ever) and **discriminating** (two different stories never collide). Those pull
+against each other, so the inputs are chosen carefully:
 
 - The **canonical URL** when there is one, because that identifies a document.
 - Else the **guid**, which is what the publisher says identifies it.
@@ -102,13 +115,17 @@ carefully:
   ("Morning briefing"), so the date has to be in there.
 
 Deliberately **not** the title on its own: publishers retitle stories after
-publishing, and a fingerprint that moved when they did would store the article a
+publishing, and a key that moved when they did would store the article a
 second time.
+
+The URL is the canonical one — the `url` normalizer strips `utm_*` and its
+kin, lowercases the host and drops the fragment and trailing slash before the
+key is computed — so two spellings of one URL have met before they are hashed.
 
 Two options change the shape:
 
 ```toml
-[pipeline.options.fingerprint]
+[items]
 per_source = false   # true: the same story in two feeds is stored twice
 prefer_guid = false  # true: trust the publisher's guid over the URL
 ```
@@ -404,7 +421,7 @@ the fetched article instead — `extract` puts the page it fetched into `content
 
 ```toml
 [pipeline]
-stages = ["normalize", "fingerprint", "dedupe", "extract", "fields", "language"]
+stages = ["normalize", "extract", "fields", "language"]
 ```
 
 `extract` keeps a copy of the page's markup on the batch for exactly this — it
@@ -416,9 +433,7 @@ JSON-LD in it, and matched nothing on every article, silently.
 
 That ordering costs the `fields` stage its place ahead of `normalize`, so it is
 the one arrangement where `normalize` runs on the feed's HTML rather than on the
-extracted values. It is a legitimate configuration and preflight allows it;
-`extract` before `fingerprint` is the one it warns about, and `dedupe` before
-`fingerprint` the one it refuses.
+extracted values. It is a legitimate configuration and preflight allows it.
 
 ## `extract`: recovering a truncated body
 
@@ -431,16 +446,17 @@ one per new object — a decision to make deliberately rather than inherit:
 
 ```toml
 [pipeline]
-stages = ["normalize", "fingerprint", "dedupe", "extract", "language"]
+stages = ["normalize", "extract", "language"]
 
 [pipeline.options.extract]
 min_content_chars = 600   # only fetch when the stored body is shorter than this
 concurrency       = 4
 ```
 
-Its position matters: **after `dedupe`**, so it never fetches an article already
-stored. On a feed polled hourly that is the difference between a handful of
-requests a day and one per object per poll.
+It never fetches an article that is already stored, wherever it sits in the
+chain: duplicates are dropped before any stage runs. On a feed polled hourly
+that is the difference between a handful of requests a day and one per object
+per poll.
 
 It fails softly by design. A body that cannot be fetched or found leaves the
 object as it was — a poorer object, not a broken run — and a run of consecutive
@@ -479,11 +495,11 @@ way. Topics only narrow it.
 
 ## Deduplication has two layers
 
-The `dedupe` stage removes what it can see. The **unique index** on
-`object.key` is what actually guarantees it — two runs of the same URI can race,
-and only the database can settle that. The store exporter therefore
-treats a unique violation as a duplicate count, not an error: on an unchanged
-feed, that is the expected outcome of every poll.
+The item check removes what it can see. The **unique index** on `object.key`
+is what actually guarantees it — two runs of the same URI can race, and only
+the database can settle that. The store exporter therefore treats a unique
+violation as a duplicate count, not an error: on an unchanged feed, that is the
+expected outcome of every poll.
 
 ## Next
 

@@ -281,10 +281,10 @@ fn is_comment_feed(url: &Url, title: Option<&str>) -> bool {
 /// with none, `generate_id_from_link_and_title` returns
 /// `format!("{:x}{:x}", …)` of a SipHash of the link **and the title**. Passing
 /// that on as a guid is worse than passing nothing, because
-/// `[stages.fingerprint] prefer_guid` exists precisely for publishers who
-/// rewrite URLs and keep guids stable — and this "guid" changes the moment a
-/// headline is edited. The item then fingerprints differently, `dedupe` finds
-/// no match, and the same article is stored again, on every edit, for ever.
+/// `[items] prefer_guid` exists precisely for publishers who rewrite URLs and
+/// keep guids stable — and this "guid" changes the moment a headline is
+/// edited. The item then keys differently, nothing stored matches, and the
+/// same article is stored again, on every edit, for ever.
 ///
 /// A synthesized id is 128 bits of hex and nothing else, so that is what is
 /// recognised here. The check is deliberately biased: a real guid that happens

@@ -102,6 +102,7 @@ fn every_configurable_section_appears_in_the_template() {
         "[scheduler]",
         "[http]",
         "[engine]",
+        "[items]",
         "[pipeline]",
         "[retention]",
         "[log]",

@@ -11,7 +11,7 @@
 //! So this is a **job**. It fetches through the same HTTP stack (robots,
 //! per-host politeness, redirect policy, body caps — none of that is optional
 //! and none of it is duplicated here), and stops there. Nothing is normalised,
-//! deduplicated, fingerprinted, extracted or exported.
+//! keyed, deduplicated, extracted or exported.
 //!
 //! # Why cache rather than store
 //!

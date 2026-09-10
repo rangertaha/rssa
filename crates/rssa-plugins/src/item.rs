@@ -45,6 +45,126 @@ use rssa_core::entity::{Catalog, PropertyValue};
 use rssa_core::model::{DomainId, Object, UriId};
 use std::collections::BTreeMap;
 
+/// What goes into an item's key.
+///
+/// Mirrors `[items]` in the config; the server converts one to the other so
+/// this crate does not depend on the config's shape.
+#[derive(Debug, Clone, Default)]
+pub struct Identity {
+    /// Include the URI, so the same story in two feeds keys differently.
+    pub per_source: bool,
+    /// Prefer the feed's own guid over the URL.
+    pub prefer_guid: bool,
+}
+
+/// An item's key: the identity the unique index enforces.
+///
+/// # Items are keyed, not objects
+///
+/// This used to be a pipeline stage that hashed an OBJECT, with a `dedupe`
+/// stage after it asking the store which keys it held. Both ran on objects
+/// that had already been built, and every stage between the merge and
+/// `dedupe` was paid for on items that were about to be thrown away — on a
+/// feed polled hourly, nearly all of them.
+///
+/// An item is keyed here, from its normalized values, and the assembly drops
+/// what this URI has already stored BEFORE anything becomes an object. The
+/// pipeline then only ever sees what is new, which is also what lets `extract`
+/// sit anywhere in the chain without fetching an article that is already
+/// stored.
+///
+/// # What the key is made of
+///
+/// It must be **stable** (the same story keys the same on every poll, for
+/// ever) and **discriminating** (two different stories never collide). Those
+/// pull in opposite directions, so the inputs are chosen carefully: the
+/// canonical URL when there is one, because that identifies a document;
+/// otherwise the feed's own guid; otherwise title and publication date
+/// together. The values are already normalized — the `url` kind canonicalizes
+/// — so two spellings of one URL have met before they reach this.
+pub fn key(item: &Item, uri: &UriId, identity: &Identity) -> String {
+    let mut hasher = blake3::Hasher::new();
+
+    if identity.per_source {
+        hasher.update(uri.as_str().as_bytes());
+        hasher.update(b"\x1f");
+    }
+
+    hasher.update(identifier(item, uri, identity).as_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
+/// The strongest identifier the item offers.
+fn identifier(item: &Item, uri: &UriId, identity: &Identity) -> String {
+    let guid = item.text("guid").filter(|g| !g.trim().is_empty());
+    let url = item.text("url").filter(|u| !u.trim().is_empty());
+
+    let (primary, secondary) = if identity.prefer_guid {
+        (guid, url)
+    } else {
+        (url, guid)
+    };
+
+    if let Some(value) = primary.or(secondary) {
+        // A URL identifies a story globally. A guid does not: RSS only
+        // requires it to be unique *within one feed*, and
+        // `isPermaLink="false"` says so explicitly — so `<guid>1234</guid>`
+        // is a perfectly ordinary thing for two unrelated publishers to emit.
+        // Hashing it unscoped made those two stories the same item, and
+        // whichever arrived second was silently dropped as a duplicate and
+        // never stored or exported.
+        //
+        // So a guid that is a bare token — no scheme, not a URI at all — is
+        // scoped to its source. That is what the standard says it means.
+        //
+        // Anything with a scheme is left global, and that distinction
+        // matters: an Atom `<id>` arrives in this same field, and RFC 4287
+        // requires it to be a universally unique and permanent IRI — usually
+        // `tag:` or `urn:uuid:`. Scoping those would split a story carried by
+        // a publisher's main feed and their section feed into two items,
+        // which is precisely what `per_source = false` exists to prevent.
+        if !has_a_scheme(value) {
+            return format!("g\x1f{}\x1f{value}", uri.as_str());
+        }
+        return format!("u\x1f{value}");
+    }
+
+    // No identifier at all: fall back to the content itself. The date is
+    // included because publishers reuse titles ("Morning briefing").
+    let date = item
+        .text("published_at")
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|d| d.date_naive().to_string())
+        .unwrap_or_default();
+    format!(
+        "t\x1f{}\x1f{date}",
+        item.text("title").unwrap_or_default().trim().to_lowercase()
+    )
+}
+
+/// Whether an identifier is a URI, and so meant to be globally unique.
+///
+/// `http://`, `https://`, `tag:`, `urn:uuid:` — anything with a scheme. What is
+/// left is a bare token like `1234`, which RSS only requires to be unique
+/// within one feed.
+///
+/// Deliberately shallow, and it must stay that way: refining this judgement
+/// changes keys, and a key that changes is an article stored twice. RFC 3986
+/// says a scheme is a letter followed by letters, digits, `+`, `-` or `.`,
+/// then a colon.
+fn has_a_scheme(value: &str) -> bool {
+    let value = value.trim();
+    let Some(colon) = value.find(':') else {
+        return false;
+    };
+    let scheme = &value[..colon];
+    !scheme.is_empty()
+        && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+}
+
 /// A bag of extracted values, keyed by the names a type declares.
 ///
 /// Values are JSON so that a key may carry one value, several (for a `many`
@@ -66,6 +186,11 @@ impl Item {
 
     /// Set one key. Chainable, because building an item by hand — in a
     /// downloader or a test — is otherwise five lines per field.
+    /// A field as a string, for the many callers that only want text.
+    pub fn text(&self, key: &str) -> Option<&str> {
+        self.fields.get(key).and_then(|v| v.as_str())
+    }
+
     pub fn with(mut self, key: &str, value: impl Into<serde_json::Value>) -> Self {
         self.fields.insert(key.to_string(), value.into());
         self

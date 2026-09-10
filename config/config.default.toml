@@ -203,27 +203,30 @@ events = 1024
 scheduler_cmds = 64
 
 
+# How an item is identified before it becomes an object. Every item is keyed
+# here — the canonical URL, else the guid, else title and date — and one whose
+# key this URI has already stored is dropped before the pipeline sees it. See
+# docs/pipeline.md.
+[items]
+per_source = false   # true: the same story in two feeds is stored twice
+prefer_guid = false  # true: trust the publisher's guid over the URL
+
+
 [pipeline]
 # Stage plugins, applied in this order. Reordering this list reorders the
 # pipeline. Every name must be a registered stage - see `rssa plugin list`.
 #
 #   fields       apply the source's extraction rules (see `rssa feed rules`)
 #   normalize    canonicalize URLs, clean text, parse dates
-#   fingerprint  compute the stable content hash used for dedup and merge
-#   dedupe       drop objects already in the database
 #   extract      fetch each article and recover the body its feed truncated
 #                (not in the default chain: it turns one request per feed into
-#                one per new item. Put it after dedupe so it never fetches an
-#                article that is already stored.)
+#                one per new item — only new ones, since duplicates are dropped
+#                before any stage runs.)
 #   language     detect the item's language
-stages = ["fields", "normalize", "fingerprint", "dedupe", "language"]
+stages = ["fields", "normalize", "language"]
 
 # Stages take options, in a table named for the stage. Every option and what it
 # costs is in docs/pipeline.md; these are the ones people reach for.
-#
-# [pipeline.options.fingerprint]
-# per_source = false   # true: the same story in two feeds is stored twice
-# prefer_guid = false  # true: trust the publisher's guid over the URL
 #
 # [pipeline.options.language]
 # min_confidence = 0.9        # the detector's own bar for a reliable answer

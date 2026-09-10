@@ -178,8 +178,9 @@ async fn an_object_no_stage_handles_still_comes_out() {
 
 #[tokio::test]
 async fn the_objects_a_stage_dropped_do_not_take_the_others_with_them() {
-    // A stage may legitimately remove its own objects — `dedupe` and
-    // `language` both do — and the ones it never saw must be unaffected.
+    // A stage may legitimately remove its own objects — `language` does, and
+    // `normalize` drops one with no title — and the ones it never saw must be
+    // unaffected.
     struct DropsEverything;
     #[async_trait]
     impl Stage for DropsEverything {

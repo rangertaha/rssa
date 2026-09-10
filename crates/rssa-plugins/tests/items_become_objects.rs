@@ -204,7 +204,8 @@ fn the_object_carries_its_kind_and_where_it_came_from() {
     assert_eq!(out.object.domain, domain);
     assert!(
         out.object.key.is_empty(),
-        "identity is `fingerprint`'s to compute, later in the pipeline"
+        "identity is the assembly's to set, from `item::key`; the transform \
+         only sorts keys into properties and links"
     );
 }
 

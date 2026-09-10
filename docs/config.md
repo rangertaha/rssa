@@ -82,8 +82,12 @@ batches          = 256
 events           = 1024
 scheduler_cmds   = 64
 
+[items]                  # how an item is identified — see docs/pipeline.md
+per_source  = false      # true: the same story in two feeds is stored twice
+prefer_guid = false      # true: trust the publisher's guid over the URL
+
 [pipeline]
-stages = ["fields", "normalize", "fingerprint", "dedupe", "language"]
+stages = ["fields", "normalize", "language"]
 # `extract` is available but not in the default chain — see docs/pipeline.md
 
 [retention]              # how long history is kept

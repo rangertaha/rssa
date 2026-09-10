@@ -406,7 +406,7 @@ impl App {
                     // Logged whether or not anything was stored, and that is
                     // the point rather than an afterthought. Gating on
                     // `stored > 0` left the steady-state poll — forty entries
-                    // arrive, `dedupe` recognises all forty, nothing is new —
+                    // arrive, all forty are already stored, nothing is new —
                     // logging nothing at all, which is exactly the run whose
                     // outcome looks inexplicable. It also meant `duplicates`
                     // and `merged` still had no reachable reader in the case

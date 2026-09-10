@@ -243,9 +243,9 @@ impl HttpResponse {
     /// on older European and Japanese sites — has bytes that are not valid
     /// UTF-8, and lossy decoding replaces each of them with U+FFFD. `Michèle`
     /// became `Mich?le`, and that is what the scraper kept, `normalize`
-    /// cleaned, `fingerprint` hashed and every exporter delivered — permanently,
-    /// because `dedupe` recognises the corrupted item on the next poll and
-    /// never replaces it.
+    /// cleaned and every exporter delivered — permanently, because the next
+    /// poll recognises the corrupted item as already stored and never replaces
+    /// it.
     ///
     /// The feed downloader is unaffected (feed-rs does its own XML encoding
     /// detection on the raw bytes) but the HTML scraper and the `extract` stage
@@ -278,8 +278,8 @@ impl HttpResponse {
             // so the commonest CJK misconfiguration there is (a site migrated
             // to UTF-8 whose server still says `charset=Shift_JIS`) had its
             // perfectly good UTF-8 decoded as Shift_JIS into mojibake —
-            // permanently, because `fingerprint` hashes it and `dedupe` then
-            // recognises the corrupted item on every later poll.
+            // permanently, because the key is computed from it and every
+            // later poll then recognises the corrupted item as stored.
             //
             // `REPLACEMENT` is excluded on purpose. The spec maps a handful of
             // labels (`ISO-2022-KR`, `hz-gb-2312`, …) to a decoder that emits
@@ -438,9 +438,9 @@ pub struct Batch {
     /// stages to read.
     ///
     /// Keyed by URL and not by `Object::key`, which is what it used to be.
-    /// `key` is written by ONE stage — `fingerprint` — so keying by it made
-    /// this side channel depend on stage order in a way nothing checked: with
-    /// `extract` before `fingerprint`, every key is empty, `extract` dropped
+    /// `key` was then written by ONE stage — `fingerprint` — so keying by it
+    /// made this side channel depend on stage order in a way nothing checked:
+    /// with `extract` before `fingerprint`, every key was empty, `extract` dropped
     /// the markup without a word, and `fields` fell back to reading the
     /// tag-free prose `extract` had just produced. Every `<meta>`, canonical
     /// link and JSON-LD rule then matched nothing, on every article, for ever —
@@ -709,7 +709,7 @@ pub struct ExportReport {
     /// Items accepted by the destination.
     pub exported: u64,
     /// Items the destination already had. Only the SurrealDB exporter, which
-    /// enforces the unique fingerprint index, reports these.
+    /// enforces the unique key index, reports these.
     pub duplicates: u64,
     /// Items the destination refused, with the first reason.
     ///

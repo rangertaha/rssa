@@ -6,9 +6,10 @@
 //!
 //! It is the only stage that makes network requests, which shapes its design:
 //!
-//! * It runs **after** `dedupe`, so it never fetches an article already stored.
-//!   On a feed polled hourly that is the difference between a handful of
-//!   requests a day and one per item per poll.
+//! * It never fetches an article already stored, wherever it sits in the
+//!   chain: duplicates are dropped before any stage runs. On a feed polled
+//!   hourly that is the difference between a handful of requests a day and one
+//!   per item per poll.
 //! * It fetches items **concurrently** but under a bounded limit, so a batch of
 //!   two hundred does not open two hundred connections.
 //! * It **skips** items that already have a real body, and never treats a
@@ -293,7 +294,7 @@ impl Stage for Extract {
                     // replaced unconditionally. A feed shipping 590 characters
                     // of real article (just under the 600 that triggers a
                     // fetch) lost them for a 210-character notice, permanently:
-                    // `dedupe` recognises the item on every later poll, so
+                    // every later poll recognises the item as stored, so
                     // `extract` never runs on it again.
                     let have = batch.objects[index]
                         .text("content")
@@ -317,9 +318,10 @@ impl Stage for Extract {
             // the metadata a rule wants, in its head.
             if let Some(markup) = markup {
                 // By URL, through the one function both sides use. This was
-                // `object.key`, which only `fingerprint` writes — so with
-                // `extract` before it, every key was empty and this silently
-                // dropped the markup it had just paid a request for.
+                // `object.key`, which at the time only the `fingerprint` stage
+                // wrote — so with `extract` before it, every key was empty and
+                // this silently dropped the markup it had just paid a request
+                // for.
                 let key = Batch::markup_key(&batch.objects[index]).to_string();
                 if !key.is_empty() {
                     batch.markup.insert(key, truncate(&markup, MARKUP_CHARS));

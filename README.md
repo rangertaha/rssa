@@ -181,8 +181,8 @@ the short ones, and exits non-zero if the job failed, so a cron entry notices.
   APIs, with more than one allowed per URI.
 - **Discovery** — `rssa feed scan` finds the feeds a site advertises and tracks
   them as children of the page they were found on.
-- **A pipeline** that canonicalizes URLs, fingerprints content, deduplicates
-  against the database and detects language.
+- **A pipeline** that keys every item and drops what is already stored before
+  it becomes an object, then canonicalizes URLs and detects language.
 - **Pluggable exporters** — SurrealDB, NATS, JSONL and webhooks, all at once if
   you like.
 - **An MCP server** — `rssa mcp` gives an AI agent 25 tools over the same API,

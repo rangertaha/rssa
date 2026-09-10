@@ -169,6 +169,10 @@ impl Engine {
             store.clone(),
             runs::discovery_downloader_enabled(&config),
             config.websub.is_usable(),
+            rssa_plugins::item::Identity {
+                per_source: config.items.per_source,
+                prefer_guid: config.items.prefer_guid,
+            },
         ));
 
         tasks.spawn(pipeline::run(
@@ -327,50 +331,16 @@ fn error_rate(sources: &[rssa_core::model::Uri]) -> f64 {
 /// The stage chain has an order, and it is not a preference.
 ///
 /// `pipeline.stages` is a list a user writes, and until this existed the only
-/// check was that every name in it was a registered stage. Two orders that pass
-/// that check are catastrophic:
+/// check was that every name in it was a registered stage. One order that
+/// passes that check is catastrophic, and it is refused at startup, where a
+/// misconfiguration is a message rather than a month of missing items.
 ///
-/// - **No `fingerprint` at all.** Merge leaves `fingerprint` empty for the stage
-///   to fill in, and the column is `ASSERT $value != ""` behind a UNIQUE index.
-///   Every item then fails to store — and `insert` reports a unique violation as
-///   "already had it", because that is the expected outcome on every poll of an
-///   unchanged feed. So the daemon starts clean, every run reports nothing new,
-///   and the database stays empty for ever, silently.
-/// - **`dedupe` before `fingerprint`.** `dedupe` asks the store which of a
-///   batch's fingerprints it already has, and they are all empty, so it matches
-///   nothing and becomes a no-op. Every already-stored item then pays for every
-///   later stage on every poll — with `extract` in the chain that is one
-///   outbound article fetch per duplicate per poll, which is the exact cost
-///   `docs/pipeline.md` says the ordering exists to avoid.
-///
-/// Refused at startup, where a misconfiguration is a message rather than a
-/// month of missing items.
+/// Identity and deduplication are NOT ordering questions any more: an item is
+/// keyed and checked against the store before it becomes an object, so no
+/// stage can run before the key exists and `extract` can sit anywhere without
+/// fetching an article that is already stored.
 pub fn validate_stage_order(stages: &[String]) -> Result<()> {
     let position = |name: &str| stages.iter().position(|s| s == name);
-
-    let Some(fingerprint) = position(rssa_plugins::stages::fingerprint::NAME) else {
-        return Err(Error::config(format!(
-            "pipeline.stages must include `{}`. Without it items have no \
-             identity: nothing can be stored and every run reports nothing new.",
-            rssa_plugins::stages::fingerprint::NAME
-        )));
-    };
-
-    // `dedupe` is the only stage that READS the identity, so it is the only one
-    // whose position is a correctness question.
-    let dedupe = rssa_plugins::stages::dedupe::NAME;
-    if let Some(at) = position(dedupe) {
-        if at < fingerprint {
-            return Err(Error::config(format!(
-                "pipeline.stages puts `{dedupe}` before `{}`, which cannot work: \
-                 `{dedupe}` compares the identity `{}` computes, and before it \
-                 has run there is nothing to compare. It matches nothing and \
-                 silently does nothing. Order them the other way round.",
-                rssa_plugins::stages::fingerprint::NAME,
-                rssa_plugins::stages::fingerprint::NAME
-            )));
-        }
-    }
 
     // `fields` reads HTML and `normalize` strips it, so the wrong order makes
     // every extraction rule match nothing — silently, which is the failure
@@ -395,26 +365,6 @@ pub fn validate_stage_order(stages: &[String]) -> Result<()> {
                  extraction rule would match nothing. Put `{fields}` first, or put \
                  `{extract}` between them so there is a fetched page to read."
             )));
-        }
-    }
-
-    // `extract` before `dedupe` is a COST, not a fault: it fetches an article
-    // per item, including items about to be recognised as already stored. A
-    // warning, because refusing to start would turn a wasteful-but-working
-    // install into an outage on its next restart — and an earlier version of
-    // this function did exactly that, on the additional false premise that
-    // `extract` reads the fingerprint. It does not; it reads `content`.
-    if let (Some(extract), Some(dedupe)) = (
-        position(rssa_plugins::stages::extract::NAME),
-        position(dedupe),
-    ) {
-        if extract < dedupe {
-            tracing::warn!(
-                "pipeline.stages puts `{}` before `{dedupe}`, so every already-stored \
-                 item costs an article fetch on every poll. Moving it after `{dedupe}` \
-                 pays that only for items that are actually new.",
-                rssa_plugins::stages::extract::NAME
-            );
         }
     }
 

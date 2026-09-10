@@ -27,6 +27,17 @@
 //! meant one article merged differently depending on whether its two sources
 //! arrived in the same run. Contributions now flow through and meet at the
 //! store, on the single code path every later contribution takes.
+//!
+//! # What it does do: key and deduplicate ITEMS
+//!
+//! Between a downloader's raw item and the object the pipeline receives there
+//! is an item — normalized values under the type's property names — and that
+//! is where identity is settled. Each item is keyed
+//! ([`rssa_plugins::item::key`]) and the store is asked, once per run, which
+//! of those keys this URI has already stored. Those are dropped here, before
+//! anything becomes an object, so the pipeline's stages and the exporters only
+//! ever see what is new. This used to be two stages on objects, and every
+//! stage before `dedupe` was paid for on items about to be thrown away.
 
 use chrono::Utc;
 use rssa_core::bus::{Event, EventBus, SchedulerCmd};
@@ -34,7 +45,8 @@ use rssa_core::entity::{Catalog, PropertyValue};
 use rssa_core::model::Object;
 use rssa_core::model::{DomainId, RawItem, RunStatus, UriId};
 use rssa_core::plugin::{Batch, BatchStats};
-use rssa_plugins::item::Item;
+use rssa_plugins::item::{Identity, Item};
+use std::collections::{BTreeMap, HashSet};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -80,14 +92,17 @@ pub struct Assembly {
     /// Set when at least one downloader answered 304.
     any_not_modified: bool,
     started: std::time::Instant,
+    /// What goes into an item's key.
+    identity: Identity,
 }
 
 impl Assembly {
-    pub fn new(uri: UriId, domain: DomainId, expected: usize) -> Self {
+    pub fn new(uri: UriId, domain: DomainId, expected: usize, identity: Identity) -> Self {
         Self {
             uri,
             domain,
             expected,
+            identity,
             contributions: Vec::new(),
             errors: Vec::new(),
             all_cancelled: true,
@@ -209,6 +224,7 @@ impl Assembly {
             any_not_modified,
             started,
             expected,
+            identity,
         } = self;
 
         // Did EVERY downloader fail, or only some of them?
@@ -233,7 +249,16 @@ impl Assembly {
         // Read per batch from the store, like everything else derived, so a
         // type written at runtime takes effect without a restart.
         let catalog = store.types();
-        let mut items = merge(contributions, &source, &domain, &catalog);
+        let now = Utc::now();
+        let mut extracted = extract_all(contributions, &catalog, now);
+        for each in &mut extracted {
+            each.key = rssa_plugins::item::key(&each.item, &source, &identity);
+        }
+        let duplicates = drop_stored(store, &source, &mut extracted).await;
+        let mut items: Vec<Object> = extracted
+            .into_iter()
+            .map(|each| to_object(each, &source, &domain, now, &catalog))
+            .collect();
 
         // The site's own language, when it has one, before the pipeline runs.
         //
@@ -282,6 +307,7 @@ impl Assembly {
                 stats: BatchStats {
                     found,
                     merged: merged_count,
+                    duplicates,
                     ..Default::default()
                 },
                 elapsed_ms: started.elapsed().as_millis() as u64,
@@ -314,6 +340,7 @@ impl Assembly {
         let mut batch = Batch::new(run_id, source, items);
         batch.stats.found = found;
         batch.stats.merged = merged_count;
+        batch.stats.duplicates = duplicates;
         // A downloader failed but another produced items, so the run is not a
         // failure — and it is not clean either. Carried on the batch so the
         // exporter's `RunFinished` can say so; dropping it here reported a
@@ -535,28 +562,90 @@ async fn apply_site_language(store: &rssa_store::Store, domain: &DomainId, objec
     }
 }
 
-/// Fold every downloader's items for one run into one set.
+/// One downloader's item, keyed and waiting to become an object.
+pub struct Extracted {
+    pub item: Item,
+    /// Set by the assembly once every item is in hand; empty until then.
+    pub key: String,
+    /// Which downloader produced it.
+    pub downloader: String,
+    /// `media` and anything a plugin added. Not declared properties, so not
+    /// on the item — `extra` is the untyped scratch space for values the
+    /// catalog does not describe.
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+/// Every downloader's raw items, as items, in the order they arrived.
 ///
-/// Grouping is by the strongest identity available before normalization: the
-/// URL, else the feed's guid, else the lowercased title. Items in a group are
-/// folded field by field, preferring the richer value.
-pub fn merge(
+/// The order is not incidental: it decides which contribution `upsert` sees
+/// first, and therefore which one is the incumbent the merge policy compares
+/// against.
+pub fn extract_all(
     contributions: Vec<(String, Vec<RawItem>)>,
-    source: &UriId,
-    domain: &DomainId,
     catalog: &Catalog,
-) -> Vec<Object> {
-    let now = Utc::now();
+    now: chrono::DateTime<Utc>,
+) -> Vec<Extracted> {
     contributions
         .into_iter()
         .flat_map(|(downloader, raws)| {
             raws.into_iter().map(move |raw| {
-                let mut object = to_object(raw, source, domain, now, catalog);
-                object.provenance.push(downloader.clone());
-                object
+                let mut extra = raw.extra.clone();
+                if !raw.media.is_empty() {
+                    if let Ok(media) = serde_json::to_value(&raw.media) {
+                        extra.insert("media".to_string(), media);
+                    }
+                }
+                Extracted {
+                    item: to_item(raw, catalog, now),
+                    key: String::new(),
+                    downloader: downloader.clone(),
+                    extra,
+                }
             })
         })
         .collect()
+}
+
+/// Drop what this URI has already stored, and say how many that was.
+///
+/// One query for the whole run. A key that is stored means one of two very
+/// different things, and the URI is what tells them apart:
+///
+/// - **The same source saying the same thing again.** A feed polled hourly
+///   lists the same twenty stories; those are duplicates, and dropping them
+///   is what keeps the steady state cheap.
+/// - **A second source contributing.** An article page fetched because a
+///   feed linked to it keys the same — both key on the URL — and it is not a
+///   duplicate. It is the other half of the object: the feed knows the date
+///   and the guid, the page knows the body. It goes through, and
+///   `Objects::upsert` folds it in.
+///
+/// A store that cannot answer is logged and treated as holding nothing. The
+/// unique index still refuses a duplicate at the store, and the exporter
+/// counts that as a duplicate rather than a failure — so the cost of a wrong
+/// answer here is work, never a lost or doubled object.
+async fn drop_stored(
+    store: &rssa_store::Store,
+    uri: &UriId,
+    extracted: &mut Vec<Extracted>,
+) -> u64 {
+    if extracted.is_empty() {
+        return 0;
+    }
+    let keys: Vec<String> = extracted.iter().map(|e| e.key.clone()).collect();
+    let stored: HashSet<(String, UriId)> = match store.objects().stored_by(&keys).await {
+        Ok(rows) => rows.into_iter().collect(),
+        Err(e) => {
+            tracing::warn!(source = %uri, "could not check for stored items: {e}");
+            return 0;
+        }
+    };
+    if stored.is_empty() {
+        return 0;
+    }
+    let before = extracted.len();
+    extracted.retain(|e| !stored.contains(&(e.key.clone(), uri.clone())));
+    (before - extracted.len()) as u64
 }
 
 /// The item's own picture, if the feed named one.
@@ -592,36 +681,20 @@ pub fn modified_at(
     (Some(updated) != published).then(|| updated.to_rfc3339())
 }
 
-/// A downloader's raw item becomes an article object.
-///
-/// The single place a `RawItem` turns into something the rest of the system
-/// stores, which is what made replacing `Item` tractable at all.
-///
-/// # Not built through the catalog here
-///
-/// This produces an `Object` directly rather than a `TypedObject`, because the
-/// pipeline still has to run: `fingerprint` sets the key, `normalize` rewrites
-/// the text, `fields` may replace properties outright. Validating now would
-/// check a half-made thing. The catalog gate is at the STORE, which is the
-/// last point where anything can be written and therefore the only one where
-/// the check has to hold.
-///
-/// `media` and anything a plugin added stay in `extra`: they are not declared
-/// properties, and `extra` is exactly the untyped scratch space for values the
-/// catalog does not describe.
-/// `to_object` with the crawl’s context stubbed out, for tests.
+/// `to_object` with the crawl's context stubbed out, for tests.
 ///
 /// The mapping from a feed item to an article is what these assert, and a URI
 /// id, a domain id and a clock are three things a test would have to invent to
 /// reach it — inventions that then read as part of what is being tested.
 pub fn object_for_test(raw: RawItem) -> Object {
-    to_object(
-        raw,
-        &UriId::new("u"),
-        &DomainId::new("d"),
-        chrono::Utc::now(),
-        &rssa_core::entity::default_catalog(),
-    )
+    let now = chrono::Utc::now();
+    let catalog = rssa_core::entity::default_catalog();
+    let uri = UriId::new("u");
+    let mut extracted = extract_all(vec![("test".to_string(), vec![raw])], &catalog, now)
+        .pop()
+        .expect("one item in, one out");
+    extracted.key = rssa_plugins::item::key(&extracted.item, &uri, &Identity::default());
+    to_object(extracted, &uri, &DomainId::new("d"), now, &catalog)
 }
 
 /// A downloader's fixed vocabulary, as an item.
@@ -709,25 +782,28 @@ fn to_item(raw: RawItem, catalog: &Catalog, now: chrono::DateTime<Utc>) -> Item 
     item
 }
 
-/// Turn one downloader's item into an object.
+/// Turn one keyed item into an object.
+///
+/// # Not built through the catalog here
+///
+/// This produces an `Object` directly rather than a `TypedObject`, because the
+/// pipeline still has to run: `normalize` rewrites the text, `fields` may
+/// replace properties outright. Validating now would check a half-made thing.
+/// The catalog gate is at the STORE, which is the last point where anything
+/// can be written and therefore the only one where the check has to hold.
 fn to_object(
-    raw: RawItem,
+    extracted: Extracted,
     uri: &UriId,
     domain: &DomainId,
     now: chrono::DateTime<Utc>,
     catalog: &Catalog,
 ) -> Object {
-    // `media` and anything a plugin added stay in `extra`: they are not
-    // declared properties, and `extra` is the untyped scratch space for values
-    // the catalog does not describe.
-    let mut extra = raw.extra.clone();
-    if !raw.media.is_empty() {
-        if let Ok(media) = serde_json::to_value(&raw.media) {
-            extra.insert("media".to_string(), media);
-        }
-    }
-
-    let item = to_item(raw, catalog, now);
+    let Extracted {
+        item,
+        key,
+        downloader,
+        extra,
+    } = extracted;
     let built =
         rssa_plugins::item::transform(&item, catalog, rssa_plugins::item::Origin { uri, domain });
 
@@ -743,6 +819,8 @@ fn to_object(
     }
 
     let mut object = built.object;
+    object.key = key;
+    object.provenance.push(downloader);
     object.extra = extra;
     object.fetched_at = now;
     object
@@ -770,8 +848,9 @@ mod contributions_are_not_folded_here {
     //! Both items now flow through and meet at the store, which is the single
     //! implementation, exercised by every path rather than by one of them.
 
-    use super::merge;
-    use rssa_core::model::{DomainId, RawItem, UriId};
+    use super::{extract_all, to_object};
+    use rssa_core::model::{DomainId, Object, RawItem, UriId};
+    use rssa_plugins::item::Identity;
 
     fn item(url: &str, content: Option<&str>) -> RawItem {
         RawItem {
@@ -782,32 +861,41 @@ mod contributions_are_not_folded_here {
         }
     }
 
+    /// The assembly's path from raw items to objects, minus the store.
+    fn merge(contributions: Vec<(String, Vec<RawItem>)>) -> Vec<Object> {
+        let now = chrono::Utc::now();
+        let catalog = rssa_core::entity::default_catalog();
+        let uri = UriId::new("u");
+        extract_all(contributions, &catalog, now)
+            .into_iter()
+            .map(|mut e| {
+                e.key = rssa_plugins::item::key(&e.item, &uri, &Identity::default());
+                to_object(e, &uri, &DomainId::new("d"), now, &catalog)
+            })
+            .collect()
+    }
+
     #[test]
     fn one_article_seen_by_two_downloaders_yields_two_objects() {
-        let out = merge(
-            vec![
-                (
-                    "feed".to_string(),
-                    vec![item("https://example.com/a", Some("A teaser"))],
-                ),
-                (
-                    "html".to_string(),
-                    vec![item("https://example.com/a", Some("The whole body."))],
-                ),
-            ],
-            &UriId::new("u"),
-            &DomainId::new("d"),
-            &rssa_core::entity::default_catalog(),
-        );
+        let out = merge(vec![
+            (
+                "feed".to_string(),
+                vec![item("https://example.com/a", Some("A teaser"))],
+            ),
+            (
+                "html".to_string(),
+                vec![item("https://example.com/a", Some("The whole body."))],
+            ),
+        ]);
 
         assert_eq!(
             out.len(),
             2,
             "both contributions reach the store, which is where they combine"
         );
-        // `fingerprint` gives them the same key, and `upsert` folds the second
-        // into the first — the same code path a contribution arriving a week
-        // later takes.
+        // The same key, and `upsert` folds the second into the first — the
+        // same code path a contribution arriving a week later takes.
+        assert_eq!(out[0].key, out[1].key);
         assert_eq!(out[0].provenance, vec!["feed".to_string()]);
         assert_eq!(out[1].provenance, vec!["html".to_string()]);
     }
@@ -817,24 +905,19 @@ mod contributions_are_not_folded_here {
         // Not incidental: it decides which contribution `upsert` sees first,
         // and therefore which one is the incumbent the merge policy compares
         // against.
-        let out = merge(
-            vec![
-                (
-                    "feed".to_string(),
-                    vec![
-                        item("https://example.com/a", None),
-                        item("https://example.com/b", None),
-                    ],
-                ),
-                (
-                    "html".to_string(),
-                    vec![item("https://example.com/c", None)],
-                ),
-            ],
-            &UriId::new("u"),
-            &DomainId::new("d"),
-            &rssa_core::entity::default_catalog(),
-        );
+        let out = merge(vec![
+            (
+                "feed".to_string(),
+                vec![
+                    item("https://example.com/a", None),
+                    item("https://example.com/b", None),
+                ],
+            ),
+            (
+                "html".to_string(),
+                vec![item("https://example.com/c", None)],
+            ),
+        ]);
 
         let urls: Vec<&str> = out.iter().filter_map(|o| o.text("url")).collect();
         assert_eq!(

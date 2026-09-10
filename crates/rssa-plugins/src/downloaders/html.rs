@@ -78,7 +78,7 @@ impl HtmlDownloader {
         // `<base href>` if the document declares one, which is what every
         // relative URL on the page is relative to. Resolving against the
         // request URL instead sent every scraped link to the wrong path — and
-        // those links are then fingerprinted and stored as real articles, and
+        // those links are then keyed and stored as real articles, and
         // with discovery on, registered as child sources that 404 on every
         // poll.
         //

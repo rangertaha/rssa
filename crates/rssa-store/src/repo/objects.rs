@@ -597,12 +597,12 @@ impl Objects<'_> {
     ///   lists the same twenty stories; those are duplicates and dropping them
     ///   is what keeps the steady state cheap.
     /// - **A second source contributing.** An article page fetched because a
-    ///   feed linked to it fingerprints to the same key — and it is not a
+    ///   feed linked to it keys the same — and it is not a
     ///   duplicate, it is the other half of the object. Dropping it means the
     ///   page is fetched, parsed and discarded on every run, silently, and the
     ///   merge never happens.
     ///
-    /// `dedupe` needs both answers, and one query gives them.
+    /// The assembly's item check needs both answers, and one query gives them.
     pub async fn stored_by(&self, keys: &[String]) -> Result<Vec<(String, UriId)>> {
         if keys.is_empty() {
             return Ok(Vec::new());

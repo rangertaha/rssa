@@ -50,6 +50,9 @@ pub struct Config {
     pub scheduler: SchedulerConfig,
     pub http: HttpConfig,
     pub engine: Capacities,
+    /// How an item is identified before it becomes an object. See
+    /// [`ItemsConfig`].
+    pub items: ItemsConfig,
     pub pipeline: PipelineConfig,
     pub retention: RetentionConfig,
     /// Per-downloader options, keyed by plugin name: `[downloaders.feed]`.
@@ -71,6 +74,7 @@ impl Default for Config {
             scheduler: SchedulerConfig::default(),
             http: HttpConfig::default(),
             engine: Capacities::default(),
+            items: ItemsConfig::default(),
             pipeline: PipelineConfig::default(),
             retention: RetentionConfig::default(),
             downloaders: default_downloaders(),
@@ -524,6 +528,27 @@ impl WebSubConfig {
     }
 }
 
+/// How an item is identified, and therefore deduplicated.
+///
+/// An item is keyed and checked against the store BEFORE it becomes an
+/// object, which is why this is its own section and not a stage's options:
+/// the pipeline's stages process objects, and by the time one exists the
+/// question of whether it is new has been answered. The rules — the canonical
+/// URL, else the guid, else title and date — are in `docs/pipeline.md`.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ItemsConfig {
+    /// Include the URI in the key, so the same story syndicated to two feeds
+    /// is stored twice, once per feed.
+    ///
+    /// Off by default: one story should be one object, whichever feed carried
+    /// it.
+    pub per_source: bool,
+    /// Prefer the feed's own guid over the URL. Some publishers rewrite URLs
+    /// but keep guids stable; most do the opposite.
+    pub prefer_guid: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PipelineConfig {
@@ -537,7 +562,7 @@ pub struct PipelineConfig {
 impl Default for PipelineConfig {
     fn default() -> Self {
         Self {
-            stages: ["fields", "normalize", "fingerprint", "dedupe", "language"]
+            stages: ["fields", "normalize", "language"]
                 .iter()
                 .map(|s| s.to_string())
                 .collect(),

@@ -111,6 +111,11 @@ pub fn normalize(kind: PropertyKind, raw: &str, ctx: &Context) -> Option<Propert
         // Absolute, canonical, or absent. A path stored as-is looks like a URL
         // and 404s for whoever finally fetches it, long after the crawl that
         // could have said where it came from has finished.
+        //
+        // Canonical because the URL is an item's IDENTITY: the key is computed
+        // from the normalized item, so one story reached by two spellings of
+        // its URL — a tracking parameter, an upper-case host, a trailing slash
+        // — must normalize to one string here or it is stored twice.
         PropertyKind::Url => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
@@ -121,7 +126,9 @@ pub fn normalize(kind: PropertyKind, raw: &str, ctx: &Context) -> Option<Propert
                 // Relative. Resolvable only against the page it came from.
                 Err(_) => ctx.base.as_ref()?.join(trimmed).ok()?,
             };
-            Some(PropertyValue::Text(absolute.to_string()))
+            Some(PropertyValue::Text(
+                canonical(absolute, &Canonical::default()).to_string(),
+            ))
         }
 
         // One format, so two contributions to the same date compare equal.
@@ -173,4 +180,93 @@ fn parse_datetime(raw: &str) -> Option<chrono::DateTime<chrono::Utc>> {
         return Some(date.and_hms_opt(0, 0, 0)?.and_utc());
     }
     None
+}
+
+/// Query parameters that identify a campaign, not a document. Stripping them
+/// is what stops the same article being stored once per referrer.
+const TRACKING_PREFIXES: &[&str] = &["utm_", "mc_", "pk_", "ga_"];
+const TRACKING_PARAMS: &[&str] = &[
+    "fbclid", "gclid", "dclid", "msclkid", "igshid", "mkt_tok", "ref", "referrer", "source",
+    "cmpid", "spm", "yclid", "_hsenc", "_hsmi", "vero_id", "wt_zmc",
+];
+
+/// Which of the canonicalizations to apply. All of them, by default.
+#[derive(Debug, Clone)]
+pub struct Canonical {
+    /// Drop `utm_*` and the rest of the campaign parameters.
+    pub strip_tracking_params: bool,
+    /// Drop a trailing slash, so `/post/` and `/post` are one document.
+    pub strip_trailing_slash: bool,
+    /// Lowercase the host. Hosts are case-insensitive; paths are not.
+    pub lowercase_host: bool,
+}
+
+impl Default for Canonical {
+    fn default() -> Self {
+        Self {
+            strip_tracking_params: true,
+            strip_trailing_slash: true,
+            lowercase_host: true,
+        }
+    }
+}
+
+/// Canonicalize a URL so two spellings of one document agree.
+///
+/// The ONE implementation: the `url` normalizer applies it to every URL-valued
+/// property at extraction, and the `normalize` stage applies it again with the
+/// operator's options. Two copies of this list drifted once — a parameter
+/// added to one and not the other is a story stored twice — so a new caller
+/// routes through here rather than keeping its own.
+///
+/// Only `http` and `https` are touched. A `mailto:` or a `tag:` has no host to
+/// lowercase and no query to strip, and is returned as it came.
+pub fn canonical(mut url: url::Url, options: &Canonical) -> url::Url {
+    if !matches!(url.scheme(), "http" | "https") {
+        return url;
+    }
+
+    if options.lowercase_host {
+        if let Some(host) = url.host_str() {
+            let lower = host.to_ascii_lowercase();
+            if lower != host && url.set_host(Some(&lower)).is_err() {
+                return url;
+            }
+        }
+    }
+
+    if options.strip_tracking_params {
+        let kept: Vec<(String, String)> = url
+            .query_pairs()
+            .filter(|(k, _)| !is_tracking_param(k))
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+
+        if kept.is_empty() {
+            url.set_query(None);
+        } else {
+            let mut serializer = form_urlencoded::Serializer::new(String::new());
+            for (k, v) in &kept {
+                serializer.append_pair(k, v);
+            }
+            url.set_query(Some(&serializer.finish()));
+        }
+    }
+
+    // A fragment addresses a place within a document, not a document.
+    url.set_fragment(None);
+
+    if options.strip_trailing_slash {
+        let path = url.path().to_string();
+        if path.len() > 1 && path.ends_with('/') {
+            url.set_path(path.trim_end_matches('/'));
+        }
+    }
+
+    url
+}
+
+fn is_tracking_param(key: &str) -> bool {
+    let key = key.to_ascii_lowercase();
+    TRACKING_PREFIXES.iter().any(|p| key.starts_with(p)) || TRACKING_PARAMS.contains(&key.as_str())
 }

@@ -9,16 +9,19 @@
 //! because without it, running `extract` before `fields` handed the rules prose
 //! and they silently matched nothing on every article for ever.
 //!
-//! It was keyed by `Object::key`, which exactly one stage writes:
+//! It was keyed by `Object::key`, which at the time exactly one stage wrote:
 //! `fingerprint`. So with `extract` before `fingerprint` the key was empty,
 //! `extract` dropped the markup it had just paid a request for without a word,
 //! and `fields` fell back to the prose — reproducing, in full, the failure the
 //! field was added to prevent.
 //!
-//! Nothing caught it. The stage-order validator checks `dedupe` against
-//! `fingerprint` and says in a comment that `dedupe` "is the only stage that
+//! Nothing caught it. The stage-order validator checked `dedupe` against
+//! `fingerprint` and said in a comment that `dedupe` "is the only stage that
 //! READS the identity", which stopped being true when this side channel was
-//! added. It is keyed by URL now, so there is nothing left to order wrongly.
+//! added. It is keyed by URL now, so there is nothing left to order wrongly —
+//! and the key is set before the pipeline runs at all, so no stage can see an
+//! object without one. Both halves are pinned: the channel does not read the
+//! key, and it does not change when the key is present.
 
 use rssa_core::model::Object;
 use rssa_core::plugin::Batch;
@@ -30,13 +33,11 @@ fn article(url: &str) -> Object {
 }
 
 #[test]
-fn the_markup_key_does_not_depend_on_the_fingerprint() {
-    // An object as it exists BEFORE `fingerprint` has run: no key at all.
+fn the_markup_key_does_not_depend_on_the_key() {
+    // An object with no key at all — what a stage would have seen when the
+    // key was a stage's to write.
     let object = article("https://example.com/story");
-    assert!(
-        object.key.is_empty(),
-        "the premise: only `fingerprint` writes a key, and it has not run"
-    );
+    assert!(object.key.is_empty(), "the premise: nothing has set a key");
 
     assert_eq!(
         Batch::markup_key(&object),
@@ -78,8 +79,8 @@ fn what_extract_writes_is_what_fields_reads() {
 }
 
 #[test]
-fn a_fingerprinted_object_is_found_by_the_same_key() {
-    // And the key must not change once `fingerprint` HAS run, or the channel
+fn a_keyed_object_is_found_by_the_same_key() {
+    // And the key must not change once the object HAS one, or the channel
     // would break in the ordinary chain instead of the unusual one.
     let mut object = article("https://example.com/story");
     let before = Batch::markup_key(&object).to_string();

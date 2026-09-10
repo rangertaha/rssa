@@ -101,6 +101,8 @@ pub async fn run(
     // down at all: a `subscription` row nothing will ever act on is a record
     // that reads as "we are subscribed to this" and means nothing.
     websub_enabled: bool,
+    // What goes into an item's key — `[items]` in the config.
+    identity: rssa_plugins::item::Identity,
 ) {
     let mut tasks = tokio::task::JoinSet::new();
 
@@ -143,6 +145,7 @@ pub async fn run(
                 let channels = channels.clone();
                 let cancel = cancel.clone();
                 let store = store.clone();
+                let identity = identity.clone();
                 tasks.spawn(async move {
                     run_job(
                         pool,
@@ -152,6 +155,7 @@ pub async fn run(
                         store,
                         discovery_enabled,
                         websub_enabled,
+                        identity,
                     )
                     .await;
                 });
@@ -173,6 +177,7 @@ async fn run_job(
     store: rssa_store::Store,
     discovery_enabled: bool,
     websub_enabled: bool,
+    identity: rssa_plugins::item::Identity,
 ) {
     let source = job.uri.clone();
 
@@ -247,7 +252,7 @@ async fn run_job(
     }
 
     let mut assembly =
-        super::runs::Assembly::new(source.id.clone(), source.domain.clone(), expected);
+        super::runs::Assembly::new(source.id.clone(), source.domain.clone(), expected, identity);
 
     while let Some(joined) = set.join_next_with_id().await {
         let (id, outcome) = match joined {

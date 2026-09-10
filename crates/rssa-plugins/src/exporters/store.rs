@@ -70,7 +70,7 @@ impl Exporter for StoreExporter {
             };
 
             // `upsert`, not `insert`: a key that is already stored is not
-            // necessarily a duplicate. `dedupe` has already dropped what THIS
+            // necessarily a duplicate. The assembly has already dropped what THIS
             // source said before; anything reaching here with a stored key is
             // either a race between two runs of one URI, or a second source
             // contributing to the same object — an article page fetched
@@ -170,7 +170,7 @@ impl Exporter for StoreExporter {
         // Every failure is on the report, whatever else happened.
         //
         // The first version returned `Ok` whenever anything at all had landed
-        // — and counted a DUPLICATE as landing, so one item the `dedupe` stage
+        // — and counted a DUPLICATE as landing, so one item the item check
         // missed could hide forty-nine write conflicts: the run was `Ok` with
         // no error, `record_success` cleared the URI's failure count, and
         // forty-nine stories were lost with nothing but a log line. Whether the

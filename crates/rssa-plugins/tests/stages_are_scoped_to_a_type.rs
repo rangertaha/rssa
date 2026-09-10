@@ -25,7 +25,6 @@ fn article_stages() -> Vec<Box<dyn Stage>> {
     vec![
         Box::new(normalize::Normalize::new(Default::default())),
         Box::new(language::Language::new(Default::default())),
-        Box::new(fingerprint::Fingerprint::new(Default::default())),
         Box::new(extract::Extract::new(Default::default())),
     ]
 }
@@ -52,22 +51,46 @@ fn a_stage_that_reads_an_articles_properties_says_so() {
     }
 }
 
-#[tokio::test]
-async fn a_stage_that_reads_no_property_may_take_every_type() {
+#[test]
+fn a_stage_that_reads_no_property_may_take_every_type() {
     // The other half, so the scoping is a statement about what a stage reads
-    // rather than a habit of writing `["article"]` everywhere. `dedupe`
-    // compares `key`, which every object has, and asks the store what it
-    // already holds — no property is named, so no type is assumed.
-    use rssa_core::plugin::StageFactory;
-    let store = rssa_store::Store::memory().await.expect("a store");
-    let dedupe = rssa_plugins::stages::dedupe::DedupeFactory::new(store)
-        .build(&Default::default())
-        .expect("building dedupe");
-    assert!(dedupe.types().is_empty());
-    assert!(dedupe.handles("article"));
-    assert!(dedupe.handles("person"));
+    // rather than a habit of writing `["article"]` everywhere. A stage that
+    // names no property — one that counts, or stamps a timestamp — assumes no
+    // type, and says so with an empty declaration.
+    //
+    // No shipped stage does this any more: `dedupe` was the one, and identity
+    // is settled on items before the pipeline now. The contract stays, for
+    // the plugin author's stage that needs it.
+    struct Counts;
+    #[async_trait::async_trait]
+    impl Stage for Counts {
+        fn meta(&self) -> &'static rssa_core::plugin::PluginMeta {
+            static M: rssa_core::plugin::PluginMeta = rssa_core::plugin::PluginMeta {
+                name: "counts",
+                kind: rssa_core::plugin::PluginKind::Stage,
+                version: "0",
+                description: "",
+            };
+            &M
+        }
+        fn types(&self) -> &'static [&'static str] {
+            &[]
+        }
+        async fn process(
+            &self,
+            _ctx: &rssa_core::plugin::PipeCtx,
+            batch: rssa_core::plugin::Batch,
+        ) -> rssa_core::Result<rssa_core::plugin::Batch> {
+            Ok(batch)
+        }
+    }
+
+    let stage = Counts;
+    assert!(stage.types().is_empty());
+    assert!(stage.handles("article"));
+    assert!(stage.handles("person"));
     assert!(
-        dedupe.handles("a-type-nobody-has-declared-yet"),
+        stage.handles("a-type-nobody-has-declared-yet"),
         "a stage that reads no property works on a type that does not exist yet"
     );
 }

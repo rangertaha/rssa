@@ -167,3 +167,41 @@ fn the_scalar_kinds_parse_or_decline() {
         "a value that is not a boolean is not silently false"
     );
 }
+
+#[test]
+fn a_url_is_canonical_because_it_is_the_items_identity() {
+    // The key is computed from the normalized item, so two spellings of one
+    // URL have to meet HERE — a tracking parameter, an upper-case host, a
+    // fragment or a trailing slash is a story stored twice otherwise.
+    let spelled = [
+        "https://Example.com/news/story/?utm_source=rss&utm_medium=feed#top",
+        "https://example.com/news/story",
+        "https://example.com/news/story/",
+        "HTTPS://EXAMPLE.COM/news/story?fbclid=abc",
+    ];
+    for raw in spelled {
+        assert_eq!(
+            text(normalize(K::Url, raw, &ctx())).as_deref(),
+            Some("https://example.com/news/story"),
+            "`{raw}` must canonicalize to one string"
+        );
+    }
+
+    // A parameter that is part of the document's address stays.
+    assert_eq!(
+        text(normalize(
+            K::Url,
+            "https://example.com/story?id=42&utm_campaign=x",
+            &ctx()
+        ))
+        .as_deref(),
+        Some("https://example.com/story?id=42")
+    );
+
+    // Only http(s) has a host to lowercase and a query to strip; anything
+    // else is returned as it came.
+    assert_eq!(
+        text(normalize(K::Url, "mailto:News@Example.com", &ctx())).as_deref(),
+        Some("mailto:News@Example.com")
+    );
+}

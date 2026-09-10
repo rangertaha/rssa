@@ -2,8 +2,8 @@
 //!
 //! Stages run in the order named by `[pipeline].stages`, each handed the batch
 //! the previous one returned. A stage that fails aborts the batch rather than
-//! passing half-processed items downstream — a partial batch is worse than none,
-//! since a missing fingerprint would defeat deduplication.
+//! passing half-processed items downstream — a partial batch is worse than
+//! none, since a stage's output is what the exporters deliver.
 
 use rssa_core::bus::EventBus;
 use rssa_core::plugin::{Batch, HttpClientRef, PipeCtx, Stage};
@@ -55,9 +55,9 @@ impl Pipeline {
 
         for stage in &self.stages {
             // Out of time. Returning the batch here would return it
-            // *half-processed* — no fingerprint, so the unique index rejects it
-            // and the source is penalised for a shutdown that was ours. The
-            // caller maps this to `Skipped`, which costs the run nothing.
+            // *half-processed* — unnormalized text stored and exported, and
+            // the source penalised for a shutdown that was ours. The caller
+            // maps this to `Skipped`, which costs the run nothing.
             if cancel.is_cancelled() {
                 return Err(rssa_core::Error::cancelled("pipeline"));
             }
@@ -120,7 +120,7 @@ impl Pipeline {
                     e
                 })?;
             // Back in, at the positions they held. A stage may have dropped or
-            // reordered its OWN objects — `dedupe` and `language` both do — and
+            // reordered its OWN objects — `normalize` and `language` both do — and
             // the ones it never saw are unaffected by that, so each is put back
             // where it was, as far as the shortened list allows.
             for (position, object) in held {
