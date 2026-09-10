@@ -672,10 +672,9 @@ async fn an_imported_feed_reports_how_many_objects_it_holds() {
 
     assert_eq!(
         uri.object_count, 2,
-        "`object_count` is a cache of a count and it is maintained on the fetch \
-         path; an import that does not raise it leaves `rssa feed list` showing \
-         0 for a feed holding two thousand objects, with nothing anywhere to \
-         recompute it"
+        "an imported object is found by the feed the file says found it, and \
+         the count is those edges — an import that did not record them left \
+         `rssa feed list` showing 0 for a feed holding two thousand objects"
     );
 }
 
@@ -951,6 +950,6 @@ async fn an_import_adds_a_source_to_an_object_already_here() {
         .expect("the feed");
     assert_eq!(
         counted.object_count, 1,
-        "and its counter says so, since that is what the counter counts"
+        "and its count says so, since the count is the edges"
     );
 }

@@ -751,16 +751,9 @@ impl Catalog {
                 )));
             }
 
-            let mut names = std::collections::BTreeSet::new();
+            check_property_defs(&t.name, &t.properties)?;
             let mut bound = std::collections::BTreeSet::new();
             for p in &t.properties {
-                if !names.insert(&p.name) {
-                    return Err(CatalogError::Invalid(format!(
-                        "`{}` declares `{}` twice",
-                        t.name, p.name
-                    )));
-                }
-                pattern_compiles(&t.name, p)?;
                 // Two properties in one column would overwrite each other on
                 // write, and the loser would read back as the winner's value.
                 if let Some(c) = p.column {
@@ -833,20 +826,12 @@ impl Catalog {
                     r.from, r.name, p.name
                 )));
             }
-            // The same checks a type's properties get. A duplicate here used
-            // to pass validation and fail at the store's unique index — after
-            // the relationship's old properties had already been deleted.
+            // The same checks a type's properties get, from the same function.
+            // A duplicate here used to pass validation and fail at the store's
+            // unique index — after the relationship's old properties had
+            // already been deleted.
             let owner = format!("{}.{}", r.from, r.name);
-            let mut names = std::collections::BTreeSet::new();
-            for p in &r.properties {
-                if !names.insert(&p.name) {
-                    return Err(CatalogError::Invalid(format!(
-                        "`{owner}` declares `{}` twice",
-                        p.name
-                    )));
-                }
-                pattern_compiles(&owner, p)?;
-            }
+            check_property_defs(&owner, &r.properties)?;
 
             // `required` is enforced at `Catalog::object`, through the source
             // property the edge is built from — that is the only moment the
@@ -971,25 +956,7 @@ impl Catalog {
             .get_type(kind)
             .ok_or_else(|| CatalogError::NoSuchType(kind.into(), self.type_names()))?;
 
-        for (name, value) in &properties {
-            let Some(p) = def.property(name) else {
-                return Err(CatalogError::NoSuchProperty {
-                    type_name: kind.into(),
-                    property: name.clone(),
-                    declared: def.property_names().join(", "),
-                });
-            };
-            check(kind, p, value)?;
-        }
-
-        for p in def.properties.iter().filter(|p| p.required) {
-            if !properties.contains_key(&p.name) {
-                return Err(CatalogError::MissingRequired {
-                    type_name: kind.into(),
-                    property: p.name.clone(),
-                });
-            }
-        }
+        check_properties(kind, &def.properties, &properties)?;
 
         // A required relationship, through the property its edge is built
         // from. The edge itself is written after the object exists, so this
@@ -1053,21 +1020,11 @@ impl Catalog {
             });
         }
 
-        for (name, value) in &properties {
-            let Some(p) = def.property(name) else {
-                return Err(CatalogError::NoSuchProperty {
-                    type_name: kind.into(),
-                    property: name.clone(),
-                    declared: def
-                        .properties
-                        .iter()
-                        .map(|p| p.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", "),
-                });
-            };
-            check(kind, p, value)?;
-        }
+        // The same checks an object's properties get, from the same function
+        // — including `required`, which this gate did not enforce while the
+        // object gate did: a relationship property declared required was
+        // written, exported and imported, and refused by nothing.
+        check_properties(&format!("{from_kind}.{kind}"), &def.properties, &properties)?;
 
         Ok(ValidEdge {
             kind: kind.to_string(),
@@ -1076,6 +1033,60 @@ impl Catalog {
             properties,
         })
     }
+}
+
+/// Every check a set of VALUES gets against the properties that declare
+/// them: no undeclared name, the right kind and pattern per value (per
+/// element for a list), and every required property present.
+///
+/// One function for objects and edges. They were two hand-copied loops, and
+/// the second lagged the first: the object gate enforced `required` and the
+/// edge gate did not, the scalar path checked the pattern and the list path
+/// did not. A check added here is a check both gates get.
+fn check_properties(
+    owner: &str,
+    defs: &[PropertyDef],
+    values: &BTreeMap<String, PropertyValue>,
+) -> Result<(), CatalogError> {
+    for (name, value) in values {
+        let Some(p) = defs.iter().find(|p| &p.name == name) else {
+            return Err(CatalogError::NoSuchProperty {
+                type_name: owner.into(),
+                property: name.clone(),
+                declared: defs
+                    .iter()
+                    .map(|p| p.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            });
+        };
+        check(owner, p, value)?;
+    }
+    for p in defs.iter().filter(|p| p.required) {
+        if !values.contains_key(&p.name) {
+            return Err(CatalogError::MissingRequired {
+                type_name: owner.into(),
+                property: p.name.clone(),
+            });
+        }
+    }
+    Ok(())
+}
+
+/// Every check a set of property DECLARATIONS gets, for a type's and for a
+/// relationship's alike: no duplicate name, and every pattern compiles.
+fn check_property_defs(owner: &str, defs: &[PropertyDef]) -> Result<(), CatalogError> {
+    let mut names = std::collections::BTreeSet::new();
+    for p in defs {
+        if !names.insert(&p.name) {
+            return Err(CatalogError::Invalid(format!(
+                "`{owner}` declares `{}` twice",
+                p.name
+            )));
+        }
+        pattern_compiles(owner, p)?;
+    }
+    Ok(())
 }
 
 /// A property's pattern must compile, or the catalog is refused.

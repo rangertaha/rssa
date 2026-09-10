@@ -224,7 +224,6 @@ DEFINE FIELD learned_at ON uri TYPE none | datetime;
 DEFINE FIELD learned_reason ON uri TYPE none | string;
 DEFINE FIELD learned_schedule ON uri TYPE none | string;
 DEFINE FIELD next_run ON uri TYPE none | datetime;
-DEFINE FIELD object_count ON uri TYPE int DEFAULT 0;
 DEFINE FIELD parent ON uri TYPE none | record<uri>;
 DEFINE FIELD schedules ON uri TYPE array<string> DEFAULT [];
 DEFINE FIELD status ON uri TYPE string DEFAULT 'new';

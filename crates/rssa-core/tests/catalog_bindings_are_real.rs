@@ -514,3 +514,45 @@ fn a_relationship_declaring_a_property_twice_is_refused() {
         "{error}"
     );
 }
+
+#[test]
+fn a_required_relationship_property_is_enforced_at_the_edge() {
+    // The object gate enforced `required` and the edge gate did not — two
+    // hand-copied loops, the second lagging the first. A relationship
+    // property declared required was written, exported and imported, and
+    // refused by nothing.
+    use rssa_core::entity::{PropertyDef, PropertyKind, PropertyValue};
+    use std::collections::BTreeMap;
+
+    let mut relation = authored_by(false, Some("author"));
+    relation.properties = vec![PropertyDef {
+        order: 0,
+        name: "confidence".into(),
+        kind: PropertyKind::Float,
+        label: None,
+        plural: None,
+        description: None,
+        regex: None,
+        required: true,
+        many: false,
+        column: None,
+        shared: false,
+    }];
+    let catalog = with_relation(relation);
+    catalog.validate().expect("valid");
+
+    let without = catalog.edge("authored_by", "article", "person", BTreeMap::new());
+    let error = without.expect_err("a required edge property must be present");
+    assert!(
+        error.to_string().contains("confidence"),
+        "the refusal names the property: {error}"
+    );
+    assert!(catalog
+        .edge(
+            "authored_by",
+            "article",
+            "person",
+            BTreeMap::from([("confidence".to_string(), PropertyValue::Float(0.9))])
+        )
+        .is_ok());
+}

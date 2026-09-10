@@ -354,8 +354,7 @@ async fn a_same_named_relationship_on_another_type_does_not_count_against_cardin
     relations.push(leads("place", Cardinality::ManyToMany));
     let catalog = Catalog::with_shared(seed.types().to_vec(), relations, seed.shared().to_vec());
     catalog.validate().expect("a valid catalog");
-    store.catalog().write(&catalog).await.expect("writing");
-    store.reload_catalog().await.expect("reloading");
+    store.write_catalog(&catalog).await.expect("writing");
     let catalog = store.types();
 
     let mut ids = Vec::new();

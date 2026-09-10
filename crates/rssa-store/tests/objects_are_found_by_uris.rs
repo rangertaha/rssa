@@ -467,11 +467,13 @@ async fn a_prune_brings_every_finders_counter_down() {
     )
     .await;
     for from in [&main.id, &section.id] {
-        store
+        let before = store
             .uris()
-            .record_success(from, 1, None)
+            .get(from)
             .await
-            .expect("recording the fetch");
+            .expect("fetching")
+            .expect("the uri");
+        assert_eq!(before.object_count, 1, "{from} found the story");
     }
 
     store
@@ -489,7 +491,7 @@ async fn a_prune_brings_every_finders_counter_down() {
             .expect("the uri");
         assert_eq!(
             after.object_count, 0,
-            "{from} counted the story and lost it"
+            "{from} counted the story and lost it — the count is the edges"
         );
     }
 }
@@ -578,10 +580,10 @@ async fn a_person_promoted_by_one_feed_survives_while_an_article_another_carries
 
 #[tokio::test]
 async fn a_feed_counts_what_it_found_not_what_it_created() {
-    // `object_count` is raised by what a run stored and lowered by what
-    // retention pruned, and the two must count the same set. Raising it only
-    // for objects a feed CREATED left a feed that merely re-sighted a shared
-    // story losing a count it never gained.
+    // `object_count` is the number of `found` edges, and `upsert` says
+    // whether it added one. A run's "+N new" is what the run's URI had not
+    // found before — a story the section feed carries after the main feed
+    // stored it is new to the section feed.
     let store = Store::memory().await.expect("a store");
     let main = uri(&store, "https://example.com/feed.xml").await;
     let section = uri(&store, "https://example.com/politics/feed.xml").await;

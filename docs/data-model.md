@@ -115,7 +115,10 @@ sweep scanned the whole table, and the sweep is on by default.
 **`objtype`, `prop`, `reltype`** — the catalog: what an `article`
 or a `person` *is*, and which of them may be connected. Definitions live in the
 database rather than a config file so an agent can declare a type over the API
-with the same idiom it uses to write the rules that fill it. Properties are
+with the same idiom it uses to write the rules that fill it. There is one way
+to change them, `Store::write_catalog`, which validates, writes and refreshes
+the in-memory snapshot every later write is checked against — three steps
+each writer used to have to remember, and one forgot the third. Properties are
 **ordered** (`order`), because that order is what the rules pane lists, an
 object renders, and an identity key composes in. A property also carries a
 `label`, a `plural`, a `description` and an optional `regex`; the pattern is
@@ -157,6 +160,12 @@ namespace and every query here already writes `type::thing(...)`.
 whose crawl reached it, with `first_seen` and `last_seen`. The store exporter
 writes it for every object a run stores or merges into; promotion writes it
 for the person or organization a byline became, from the article's URI.
+
+A URI's `object_count` is the number of these edges, computed per read. It
+was a column once, raised on the fetch path by what a run created, raised on
+the import path by what an import carried, and lowered by retention by what a
+URI found — three writers that had to agree on what the number meant, and did
+not. One definition, computed where it is read, cannot drift.
 
 Three things hang off it. The **per-feed listing** (`?feed=`) is a walk of
 its `(in, first_seen)` index — what this URI found, most recently found first

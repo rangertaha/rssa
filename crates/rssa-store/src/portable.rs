@@ -322,8 +322,6 @@ impl Store {
         // Applied after every object exists, since an edge may name one before
         // it is defined.
         let mut links: Vec<LinkRecord> = Vec::new();
-        // How many objects each URI gained, so its counter can be raised once.
-        let mut counted: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
         let mut catalog_changed = false;
         let mut catalog = self.catalog().load().await?;
 
@@ -485,23 +483,8 @@ impl Store {
                     // export that carries both a new type and its objects
                     // refuses every one of them.
                     match self.import_object(&catalog, &o).await {
-                        Ok(imported) => {
-                            if imported.created {
-                                report.objects_created += 1;
-                            } else {
-                                report.objects_updated += 1;
-                            }
-                            // Counted per URI and applied in one write at the
-                            // end, not once per object: a two-thousand-site
-                            // import would otherwise contend on the same few
-                            // URI rows for every article it carried. Every
-                            // URI that newly found the object, whether the
-                            // object itself is new — that is what the counter
-                            // means.
-                            for url in imported.newly_found {
-                                *counted.entry(url).or_insert(0) += 1;
-                            }
-                        }
+                        Ok(true) => report.objects_created += 1,
+                        Ok(false) => report.objects_updated += 1,
                         Err(e) => report.skipped.push(format!("object `{}`: {e}", o.key)),
                     }
                 }
@@ -520,19 +503,14 @@ impl Store {
                     "the imported catalog is not usable: {e}. Nothing was written."
                 ))
             })?;
-            self.catalog().write(&catalog).await?;
-            // The snapshot every later write validates against — the links
-            // below, and every crawl until the next restart. Without this a
-            // relationship the stream declared was written to the database
-            // and refused by `apply_links` ten lines later, and objects of a
-            // type the stream declared were refused at the store until the
-            // daemon was restarted.
-            self.reload_catalog().await?;
+            // Through the one door, which validates, writes and reloads the
+            // snapshot every later write checks against — the links below,
+            // and every crawl until the next restart.
+            self.write_catalog(&catalog).await?;
         }
 
         self.apply_parents(&parents, &mut report).await;
         self.apply_links(&links, &mut report).await;
-        self.apply_counts(&counted, &mut report).await;
         Ok(report)
     }
 
@@ -547,7 +525,7 @@ impl Store {
         &self,
         catalog: &rssa_core::entity::Catalog,
         record: &ObjectRecord,
-    ) -> Result<Imported> {
+    ) -> Result<bool> {
         // Which URIs found it, of the ones this installation tracks. An
         // object is not specific to a website, so one whose sites are not all
         // here is imported with the sites that are — and one whose sites are
@@ -559,7 +537,7 @@ impl Store {
             let parsed = url::Url::parse(url)
                 .map_err(|e| rssa_core::Error::Invalid(format!("`{url}` is not a url: {e}")))?;
             if let Some(uri) = self.uris().by_url(&parsed).await? {
-                found_by.push((url.clone(), uri.id));
+                found_by.push(uri.id);
             }
         }
         if found_by.is_empty() {
@@ -578,16 +556,10 @@ impl Store {
         // saying a second feed carried it left the object held by the first
         // alone — and deleted with it.
         if let Some(id) = self.objects().id_by_key(&record.key).await? {
-            let mut newly_found = Vec::new();
-            for (url, uri) in &found_by {
-                if self.objects().sight(uri, &id).await? {
-                    newly_found.push(url.clone());
-                }
+            for uri in &found_by {
+                self.objects().sight(uri, &id).await?;
             }
-            return Ok(Imported {
-                created: false,
-                newly_found,
-            });
+            return Ok(false);
         }
 
         let mut properties = std::collections::BTreeMap::new();
@@ -607,7 +579,7 @@ impl Store {
             .insert(
                 &typed,
                 &crate::repo::Stored {
-                    uri: &found_by[0].1,
+                    uri: &found_by[0],
                     key: &record.key,
                     provenance: &["import".to_string()],
                     property_source: &record.property_source,
@@ -622,12 +594,9 @@ impl Store {
             // Another writer got there between the check and the insert. The
             // unique index settled it, which is the whole reason the check is
             // not the guarantee.
-            return Ok(Imported {
-                created: false,
-                newly_found: Vec::new(),
-            });
+            return Ok(false);
         };
-        for (_, uri) in &found_by[1..] {
+        for uri in &found_by[1..] {
             self.objects().sight(uri, &id).await?;
         }
 
@@ -645,48 +614,7 @@ impl Store {
             self.objects().add_topic(&id, &topic, false, 1.0).await?;
         }
 
-        Ok(Imported {
-            created: true,
-            newly_found: found_by.into_iter().map(|(url, _)| url).collect(),
-        })
-    }
-
-    /// Raise each URI's object counter by what the import gave it.
-    ///
-    /// `object_count` is a cache of a count, and a cache that is only
-    /// maintained on one of the two write paths is a number that drifts. It is
-    /// what `rssa feed list` prints and what the per-domain totals sum, so an
-    /// imported feed showing 0 while holding two thousand objects is the meter
-    /// being confidently wrong — worse than not having one.
-    async fn apply_counts(
-        &self,
-        counted: &std::collections::HashMap<String, u64>,
-        report: &mut ImportReport,
-    ) {
-        for (url, n) in counted {
-            let found = match url::Url::parse(url) {
-                Ok(parsed) => self.uris().by_url(&parsed).await,
-                Err(e) => Err(rssa_core::Error::Invalid(e.to_string())),
-            };
-            match found {
-                Ok(Some(uri)) => {
-                    if let Err(e) = self.uris().add_objects(&uri.id, *n).await {
-                        report
-                            .skipped
-                            .push(format!("object count for `{url}`: {e}"));
-                    }
-                }
-                // The objects imported; only the counter could not be raised.
-                // Said out loud rather than swallowed, because the number it
-                // leaves behind is wrong and nothing recomputes it.
-                Ok(None) => report
-                    .skipped
-                    .push(format!("object count for `{url}`: the uri is gone")),
-                Err(e) => report
-                    .skipped
-                    .push(format!("object count for `{url}`: {e}")),
-            }
-        }
+        Ok(true)
     }
 
     /// Create the edges, once every object exists.
@@ -988,12 +916,4 @@ fn type_def(t: &TypeRecord) -> std::result::Result<rssa_core::entity::TypeDef, S
             .map(property_def)
             .collect::<std::result::Result<Vec<_>, _>>()?,
     })
-}
-
-/// What importing one object record did.
-struct Imported {
-    /// A new object, rather than one already here.
-    created: bool,
-    /// The URLs of the URIs that had not found the object before this import.
-    newly_found: Vec<String>,
 }

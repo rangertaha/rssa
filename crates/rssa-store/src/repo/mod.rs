@@ -70,23 +70,44 @@ pub(crate) const OBJECT_EDGES: &[&str] = &["link", "tagged", "located_in", "foun
 /// with it.
 pub(crate) const URI_DEPENDENTS: &[&str] = &["rule", "run", "observation", "subscription"];
 
-/// `DELETE` for every edge table touching the objects `predicate` selects.
+/// `DELETE` for every edge table touching the one object `record` names.
 ///
-/// `predicate` is the comparison applied to BOTH `in` and `out` — `"IN $doomed"`
-/// or `"= type::record($tb, $id)"`. Both ends are always checked: an edge table
-/// is asymmetric (`tagged` is `IN object OUT topic`), so the end that cannot
-/// match simply matches nothing, and testing both is what lets one list serve
-/// every table without each caller knowing which way round it is.
-pub(crate) fn edges_touching(predicate: &str) -> String {
+/// Both ends are always checked: an edge table is asymmetric (`tagged` is
+/// `IN object OUT topic`), so the end that cannot match simply matches
+/// nothing, and testing both is what lets one list serve every table without
+/// each caller knowing which way round it is.
+pub(crate) fn edges_touching_one(record: &str) -> String {
     OBJECT_EDGES
         .iter()
         .map(|table| {
             format!(
-                "DELETE {table} WHERE in {predicate} OR out {predicate};
+                "DELETE {table} WHERE in = {record} OR out = {record};
 "
             )
         })
         .collect()
+}
+
+/// `DELETE` for every edge table touching any object in the array `var`
+/// holds — one `DELETE` per object, in a `FOR` loop.
+///
+/// Not `WHERE in IN $var`. That spelling parses, runs, reports no error and
+/// deletes nothing — measured, and pinned by
+/// `an_edge_delete_by_membership_of_in_deletes_nothing`. Every cascade used to
+/// emit it, and the edges went only because the database cascades a
+/// `RELATION` when its endpoint is deleted: the "defence in depth" was the
+/// no-op and the behaviour it was defending against depending on was the
+/// thing doing the work. A helper that renders the working form means the
+/// inert spelling has no producer left.
+pub(crate) fn edges_touching_each(var: &str) -> String {
+    let deletes: String = OBJECT_EDGES
+        .iter()
+        .map(|table| format!("DELETE {table} WHERE in = $each OR out = $each; "))
+        .collect();
+    format!(
+        "FOR $each IN {var} {{ {deletes}}};
+"
+    )
 }
 
 /// `DELETE` for every table that hangs off the URIs `predicate` selects.
@@ -118,6 +139,12 @@ pub(crate) fn uri_dependents(predicate: &str) -> String {
 /// silently deletes nothing. `$candidates` must be a `LET` variable holding
 /// an array of object ids; the statements it expands to are meant for
 /// `atomic`.
+///
+/// Known limit: two unfound objects that link to each other hold each other
+/// up, and are never released. Nothing rssa writes today produces such a
+/// cycle — `same_as` is declared and no job asserts it yet — and the cost is
+/// a leak rather than a wrong deletion. When a resolution job lands, this is
+/// where the reachability has to become transitive.
 pub(crate) fn sweep_unheld(candidates: &str) -> String {
     // The candidates and what they link to. A person the deleted feed's
     // article named may have been found by a feed deleted earlier and kept
@@ -142,7 +169,7 @@ pub(crate) fn sweep_unheld(candidates: &str) -> String {
              {edges}
              DELETE object WHERE id IN $unheld{pass};
 ",
-            edges = edges_touching(&format!("IN $unheld{pass}")),
+            edges = edges_touching_each(&format!("$unheld{pass}")),
         ));
     }
     out
@@ -403,20 +430,31 @@ mod cascade_lists {
 
     #[test]
     fn the_generated_statements_check_both_ends() {
-        let sql = edges_touching("IN $doomed");
+        let one = edges_touching_one("type::record($tb, $id)");
+        let each = edges_touching_each("$doomed");
         for table in OBJECT_EDGES {
             assert!(
-                sql.contains(&format!(
-                    "DELETE {table} WHERE in IN $doomed OR out IN $doomed;"
+                one.contains(&format!(
+                    "DELETE {table} WHERE in = type::record($tb, $id) OR out = type::record($tb, $id);"
                 )),
                 "`{table}` must be cleared from both ends: the tables are asymmetric \
                  (`tagged` is IN object OUT topic, `located_in` is OUT object), and \
                  checking one end only works for `link`"
             );
+            assert!(
+                each.contains(&format!("DELETE {table} WHERE in = $each OR out = $each;")),
+                "the many form must delete per object, inside a FOR: `in IN $array` \
+                 deletes nothing"
+            );
         }
+        assert!(each.starts_with("FOR $each IN $doomed {"));
+        assert!(
+            !each.contains(" IN $doomed OR"),
+            "the inert membership spelling must have no producer"
+        );
     }
 
-    use super::edges_touching;
+    use super::{edges_touching_each, edges_touching_one};
 }
 
 #[cfg(test)]

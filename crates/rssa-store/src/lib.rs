@@ -33,9 +33,9 @@ pub struct Store {
     /// only when someone declares a type.
     ///
     /// Behind an `RwLock` rather than loaded once, because a type CAN be
-    /// declared at runtime. [`Store::reload_catalog`] is what a write calls
-    /// afterwards, and readers take the lock for as long as it takes to clone an
-    /// `Arc`.
+    /// declared at runtime. [`Store::write_catalog`] is the one way to change
+    /// it — validate, write, reload, in that order — and readers take the
+    /// lock for as long as it takes to clone an `Arc`.
     catalog: std::sync::Arc<std::sync::RwLock<std::sync::Arc<rssa_core::entity::Catalog>>>,
 }
 
@@ -154,6 +154,24 @@ impl Store {
     }
 
     /// Re-read the catalog after a type has been written.
+    /// Replace the catalog: validate it, write it, and refresh the snapshot
+    /// every later write is checked against.
+    ///
+    /// The one door. These were three calls each writer had to remember, and
+    /// one forgot the third: an import wrote the stream's catalog to the
+    /// database and the links that followed it in the same stream were
+    /// refused against the snapshot from startup, as was every object of a
+    /// new type until the daemon was restarted. A catalog nobody validated
+    /// was likewise writable, which is how a pattern that did not compile was
+    /// persisted. `CatalogRepo::write` is crate-private for that reason.
+    pub async fn write_catalog(&self, catalog: &rssa_core::entity::Catalog) -> Result<()> {
+        catalog
+            .validate()
+            .map_err(|e| Error::Invalid(format!("the catalog is not usable: {e}")))?;
+        self.catalog().write(catalog).await?;
+        self.reload_catalog().await
+    }
+
     pub async fn reload_catalog(&self) -> Result<()> {
         let fresh = self.catalog().load().await?;
         if let Ok(mut slot) = self.catalog.write() {

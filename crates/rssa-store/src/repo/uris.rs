@@ -70,8 +70,18 @@ impl UriUpdate {
 /// as unsubscribed.
 const SELECT_URI: &str = "SELECT *, \
      array::len((SELECT VALUE id FROM subscription \
-                 WHERE uri = $parent.id AND state = 'active')) > 0 AS push_active";
+                 WHERE uri = $parent.id AND state = 'active')) > 0 AS push_active, \
+     array::len(->found) AS object_count";
 
+/// `object_count` is **derived**: the number of `found` edges, counted per
+/// read. It was a column, raised on the fetch path by what a run created,
+/// raised on the import path by what an import carried, and lowered by
+/// retention by what a URI found — three writers that had to agree on what
+/// the number meant, and did not: a feed that re-sighted a shared story lost
+/// a count it never gained, and a person promotion sighted from a feed was
+/// never counted but was always decremented. One definition, computed where
+/// it is read, cannot drift.
+///
 /// The same projection on a `CREATE` or `UPDATE`'s `RETURN`.
 ///
 /// Separate from [`SELECT_URI`] only because the subquery reaches the row being
@@ -81,7 +91,8 @@ const SELECT_URI: &str = "SELECT *, \
 /// list it was read from.
 const RETURN_URI: &str = "RETURN *, \
      array::len((SELECT VALUE id FROM subscription \
-                 WHERE uri = $this.id AND state = 'active')) > 0 AS push_active";
+                 WHERE uri = $this.id AND state = 'active')) > 0 AS push_active, \
+     array::len(->found) AS object_count";
 
 pub struct Uris<'a> {
     store: &'a Store,
@@ -215,7 +226,7 @@ impl<'a> Uris<'a> {
                      enabled = $enabled, status = 'new',
                      etag = NONE, last_modified = NONE,
                      last_run = NONE, next_run = NONE, last_error = NONE,
-                     failure_count = 0, backoff_until = NONE, object_count = 0,
+                     failure_count = 0, backoff_until = NONE,
                      created_at = $now, updated_at = $now
                      {RETURN_URI}"
             ))
@@ -377,55 +388,24 @@ impl<'a> Uris<'a> {
     /// publisher who removed their RSS endpoint while their HTML page kept
     /// working looks perfectly healthy for ever with half of every fetch
     /// failing.
-    pub async fn record_success(
-        &self,
-        id: &UriId,
-        new_objects: u64,
-        note: Option<&str>,
-    ) -> Result<()> {
+    pub async fn record_success(&self, id: &UriId, note: Option<&str>) -> Result<()> {
         self.store
             .db()
             .query(
                 "UPDATE type::record($tb, $id) MERGE {
                      status: 'ok', failure_count: 0, backoff_until: NONE, last_error: $note,
                      last_run: $now,
-                     object_count: object_count + $new,
                      updated_at: $now
                  }",
             )
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))
             .bind(("note", note.map(str::to_string)))
-            .bind(("new", new_objects as i64))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
             .map_err(|e| db_err("recording a successful run", e))?
             .check()
             .map_err(|e| db_err("recording a successful run", e))?;
-        Ok(())
-    }
-
-    /// Raise a URI's object counter without touching its health.
-    ///
-    /// [`Self::record_success`] is the fetch path: it also stamps `last_run`,
-    /// clears the failure count and marks the URI healthy. An import has done
-    /// none of those things — nothing was fetched — so it uses this instead. A
-    /// URI that arrived with objects and no health history should read as NEW
-    /// and still show how many objects it holds.
-    pub async fn add_objects(&self, id: &UriId, n: u64) -> Result<()> {
-        if n == 0 {
-            return Ok(());
-        }
-        self.store
-            .db()
-            .query("UPDATE type::record($tb, $id) SET object_count = object_count + $n")
-            .bind(("tb", table::URI))
-            .bind(("id", id.0.clone()))
-            .bind(("n", n as i64))
-            .await
-            .map_err(|e| db_err("counting imported objects", e))?
-            .check()
-            .map_err(|e| db_err("counting imported objects", e))?;
         Ok(())
     }
 

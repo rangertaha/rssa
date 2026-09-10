@@ -308,16 +308,21 @@ async fn a_starred_object_survives_a_prune() {
 }
 
 #[tokio::test]
-async fn a_prune_brings_the_uris_counter_down_with_the_rows() {
+async fn a_prune_brings_the_uris_count_down_with_the_rows() {
     let (store, uri) = store_with_uri().await;
     for n in 0..3 {
         article(&store, &uri, &format!("k{n}"), "A story").await;
     }
-    store
+    let before = store
         .uris()
-        .record_success(&uri, 3, None)
+        .get(&uri)
         .await
-        .expect("recording the fetch");
+        .expect("fetching")
+        .expect("the uri");
+    assert_eq!(
+        before.object_count, 3,
+        "the count is the number of `found` edges, read per read"
+    );
 
     store
         .objects()
@@ -333,10 +338,73 @@ async fn a_prune_brings_the_uris_counter_down_with_the_rows() {
         .expect("the uri");
     assert_eq!(
         after.object_count, 0,
-        "the counter is only trustworthy if it moves with the rows; it used to \
-         be a separate query whose failure was merely logged, so it drifted \
-         permanently upwards and the per-domain totals with it"
+        "derived from the edges, so it moves with the rows by construction. It \
+         was a column once, raised by three writers that disagreed about what \
+         it meant, and it drifted"
     );
+}
+
+#[tokio::test]
+async fn a_prune_keeps_an_object_something_still_links_to() {
+    // A person promoted sixty days ago and named in yesterday's article is
+    // held by that article. Pruned by age, the article was left with a
+    // byline and nobody behind it — the state the cascades exist to prevent.
+    // Once nothing links to them any more, the next sweep takes them.
+    let (store, uri) = store_with_uri().await;
+    let properties = BTreeMap::from([
+        ("title".to_string(), text("A story")),
+        ("url".to_string(), text("https://example.com/s")),
+        ("author".to_string(), text("Jane Smith")),
+    ]);
+    let typed = store
+        .types()
+        .object("article", properties.clone())
+        .expect("a valid article");
+    let about = Stored {
+        uri: &uri,
+        key: "s",
+        provenance: &[],
+        property_source: &BTreeMap::new(),
+        extra: &BTreeMap::new(),
+    };
+    let story = store
+        .objects()
+        .insert(&typed, &about)
+        .await
+        .expect("storing")
+        .expect("new");
+    let promoted = store
+        .promotions()
+        .apply(&story, "article", &properties, &about)
+        .await;
+    assert!(promoted.refused.is_empty(), "{:?}", promoted.refused);
+    let people = |store: &Store| {
+        let store = store.clone();
+        async move {
+            store
+                .objects()
+                .list(&ObjectFilter {
+                    kind: Some("person".into()),
+                    ..Default::default()
+                })
+                .await
+                .expect("listing")
+                .len()
+        }
+    };
+    assert_eq!(people(&store).await, 1);
+
+    // Everything is older than the cutoff. The article goes; the person is
+    // held by the article's edge at the moment the sweep looks, and stays.
+    let cutoff = chrono::Utc::now() + chrono::Duration::seconds(1);
+    let removed = store.objects().prune_before(cutoff).await.expect("pruning");
+    assert_eq!(removed, 1, "the article, and only the article");
+    assert_eq!(people(&store).await, 1, "held, whatever their age");
+
+    // Now nothing links to them.
+    let removed = store.objects().prune_before(cutoff).await.expect("pruning");
+    assert_eq!(removed, 1, "and the next sweep takes them");
+    assert_eq!(people(&store).await, 0);
 }
 
 #[tokio::test]

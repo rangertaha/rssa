@@ -303,7 +303,7 @@ pub struct Stored<'a> {
 ///
 /// Separate from whether the object is new TO THIS URI, which `upsert` also
 /// reports: a story a second feed carries is `Unchanged` for the object and
-/// new for the feed, and it is the second answer a feed's counter follows.
+/// new for the feed, and it is the second answer a run's "+N new" counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Upserted {
     /// A new object.
@@ -449,11 +449,9 @@ impl Objects<'_> {
     /// whether an object goes with it or is still held by someone else.
     ///
     /// Returns whether the edge is NEW — this URI had not found the object
-    /// before. That is what a URI's `object_count` counts: the objects it
-    /// found, whoever created them, which is the same set retention brings
-    /// the counter down by. Counting only what a URI created left a second
-    /// feed's counter going negative-then-clamped when a shared story was
-    /// pruned.
+    /// before. A run's "+N new" is that: what the run's URI had not found,
+    /// whoever created it. A URI's `object_count` is the number of these
+    /// edges, read per read, so nothing has to keep it in step.
     pub async fn sight(&self, uri: &UriId, object: &ObjectId) -> Result<bool> {
         let now = Datetime::from(chrono::Utc::now());
         let mut res = self
@@ -1235,7 +1233,7 @@ impl Objects<'_> {
             .query(crate::repo::atomic(&format!(
                 "{edges}
                  DELETE type::record($tb, $id);",
-                edges = crate::repo::edges_touching("= type::record($tb, $id)"),
+                edges = crate::repo::edges_touching_one("type::record($tb, $id)"),
             )))
             .bind(("tb", table::OBJECT))
             .bind(("id", id.0.clone()))
@@ -1254,13 +1252,6 @@ impl Objects<'_> {
         let mut removed = 0u64;
 
         loop {
-            // `uri` comes back with the id so the per-URI counter can be brought
-            // down with the rows. `object_count` only ever went up:
-            // `record_success` adds to it and nothing subtracted, so on a feed
-            // with a 30-day retention window the ITEMS column in `rssa feed
-            // list` and in the TUI drifted upwards for ever, and the per-domain
-            // totals — which sum it — ended up larger than the real count the
-            // header meter shows.
             let mut res = self
                 .store
                 .db()
@@ -1275,8 +1266,18 @@ impl Objects<'_> {
                     // cannot serve from an index, so every batch would scan and
                     // sort every remaining matching row — turning a linear
                     // sweep of two million objects into a quadratic one.
-                    "SELECT id, <-found<-uri AS uris FROM object
+                    //
+                    // An object something still links to is HELD, whatever
+                    // its age: a person promoted sixty days ago and named in
+                    // yesterday's article. Pruning them by `fetched_at` left
+                    // the article with a byline and nobody behind it — the
+                    // state the cascades were written to prevent. Once the
+                    // last article naming them is pruned, the next sweep takes
+                    // them. The same rule as `repo::sweep_unheld`, on the
+                    // retention path.
+                    "SELECT VALUE id FROM object
                      WHERE fetched_at < $cutoff AND starred = false
+                       AND array::len(<-link) = 0
                      LIMIT $limit",
                 )
                 .bind(("cutoff", Datetime::from(cutoff)))
@@ -1284,69 +1285,27 @@ impl Objects<'_> {
                 .await
                 .map_err(|e| db_err("finding objects to prune", e))?;
 
-            #[derive(SurrealValue)]
-            struct Doomed {
-                id: RecordId,
-                uris: Vec<RecordId>,
-            }
-
-            let doomed: Vec<Doomed> = res
+            let ids: Vec<RecordId> = res
                 .take(0)
                 .map_err(|e| db_err("finding objects to prune", e))?;
-
-            if doomed.is_empty() {
+            if ids.is_empty() {
                 break;
             }
+            let found = ids.len();
 
-            let found = doomed.len();
-            // Every URI that found a doomed object has its counter brought
-            // down. An object two feeds found was counted by whichever stored
-            // it first and merged by the other, so the second decrement can
-            // overshoot — and clamps at zero, below. Keyed by the record's
-            // string form: `RecordId` has interior mutability and is not a
-            // sound map key.
-            let mut per_uri: std::collections::HashMap<String, (RecordId, i64)> =
-                std::collections::HashMap::new();
-            let mut ids: Vec<RecordId> = Vec::with_capacity(found);
-            for row in doomed {
-                for uri in row.uris {
-                    per_uri.entry(key_of(&uri)).or_insert((uri, 0)).1 += 1;
-                }
-                ids.push(row.id);
-            }
-
-            // One transaction for the batch's deletions AND every decrement.
-            // They used to be independent queries with the decrement's error
-            // merely logged: the delete committed, a write conflict with the
-            // ingest lane on the same row lost the decrement, `prune_before`
-            // still returned the full count, and `object_count` stayed
-            // permanently high with nothing anywhere to recompute it. The
-            // counter is only trustworthy if it moves with the rows.
-            //
-            // Clamped at zero: the counter is a cache of a count, and a cache
-            // that has drifted must not go negative when it is corrected.
-            let decrements: String = (0..per_uri.len())
-                .map(|i| {
-                    format!(
-                        "UPDATE $uri{i} SET object_count =
-                             IF object_count > $n{i} THEN object_count - $n{i} ELSE 0 END;
-"
-                    )
-                })
-                .collect();
-            let mut query = self.store.db().query(crate::repo::atomic(&format!(
-                "{edges}
-                 DELETE object WHERE id IN $ids;
-                 {decrements}",
-                edges = crate::repo::edges_touching("IN $ids"),
-            )));
-            query = query.bind(("ids", ids));
-            for (i, (_, (uri, n))) in per_uri.into_iter().enumerate() {
-                query = query
-                    .bind((format!("uri{i}"), uri))
-                    .bind((format!("n{i}"), n));
-            }
-            query
+            // The edges go with the objects — every `found` edge included, so
+            // each URI's derived `object_count` is right the moment the
+            // transaction commits. There used to be a decrement per URI here,
+            // for a counter column that three writers maintained and could
+            // not keep in agreement.
+            self.store
+                .db()
+                .query(crate::repo::atomic(&format!(
+                    "{edges}
+                     DELETE object WHERE id IN $ids;",
+                    edges = crate::repo::edges_touching_each("$ids"),
+                )))
+                .bind(("ids", ids))
                 .await
                 .map_err(|e| db_err("pruning objects", e))?
                 .check()

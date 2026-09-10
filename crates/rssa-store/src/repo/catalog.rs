@@ -250,7 +250,11 @@ impl CatalogRepo<'_> {
     /// Ids are derived from names — `entity_type:article` — so writing the same
     /// catalog twice is idempotent and a relation can name its endpoints before
     /// they are read back.
-    pub async fn write(&self, catalog: &Catalog) -> Result<()> {
+    ///
+    /// Crate-private: [`crate::Store::write_catalog`] is the door, and it
+    /// validates first and reloads the snapshot after. Seeding calls this
+    /// directly because `Store::connect` reloads once it has finished.
+    pub(crate) async fn write(&self, catalog: &Catalog) -> Result<()> {
         for t in catalog.types() {
             self.store
                 .db()

@@ -175,17 +175,8 @@ async fn record(
                 }
             }
 
-            if let Err(e) = record_outcome(
-                store,
-                backoff,
-                &source,
-                status,
-                stats.stored,
-                error,
-                fault,
-                transient,
-            )
-            .await
+            if let Err(e) =
+                record_outcome(store, backoff, &source, status, error, fault, transient).await
             {
                 tracing::warn!(%source, "could not record the run outcome: {e}");
             }
@@ -270,14 +261,15 @@ async fn abandon_open_runs(store: &Store, open: &mut HashMap<Uuid, String>, miss
     }
 }
 
-/// Update a URI's status, counters and backoff from one run's outcome.
-#[allow(clippy::too_many_arguments)]
+/// Update a URI's status and backoff from one run's outcome.
+///
+/// Not its object count: that is the number of `found` edges, read per read,
+/// and the store exporter writes those as it stores.
 async fn record_outcome(
     store: &Store,
     backoff: &BackoffConfig,
     source: &UriId,
     status: RunStatus,
-    new_items: u64,
     error: Option<String>,
     fault: Fault,
     transient: bool,
@@ -309,7 +301,7 @@ async fn record_outcome(
             // indistinguishable from a working one.
             store
                 .uris()
-                .record_success(source, new_items, error.as_deref())
+                .record_success(source, error.as_deref())
                 .await?;
         }
 

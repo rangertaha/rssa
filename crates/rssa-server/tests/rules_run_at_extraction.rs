@@ -304,8 +304,7 @@ async fn a_rule_on_a_property_declared_at_runtime_is_normalized_by_its_kind() {
     });
     let catalog = Catalog::with_shared(types, seed.relations().to_vec(), seed.shared().to_vec());
     catalog.validate().expect("valid");
-    store.catalog().write(&catalog).await.expect("writing");
-    store.reload_catalog().await.expect("reloading");
+    store.write_catalog(&catalog).await.expect("writing");
 
     let feed = uri_with_rules(
         &store,
