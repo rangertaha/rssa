@@ -109,8 +109,18 @@ sweep scanned the whole table, and the sweep is on by default.
 or a `person` *is*, and which of them may be connected. Definitions live in the
 database rather than a config file so an agent can declare a type over the API
 with the same idiom it uses to write the rules that fill it. Properties are
-**ordered** (`position`), because that order is what the rules pane lists, an
-object renders, and an identity key composes in.
+**ordered** (`order`), because that order is what the rules pane lists, an
+object renders, and an identity key composes in. A property also carries a
+`label`, a `plural`, a `description` and an optional `regex`; the pattern is
+enforced at the gate, so a value that does not match is refused at
+`Catalog::object`, never stored.
+
+A relationship (`reltype`) is **owned by one type and points at one type**:
+`reltype.type` is the owner and `reltype.object` the far end, and the name is
+unique only within its owner, so `article.mentions_person` and
+`article.mentions_place` are two relationships rather than one with a list of
+targets. That single far end is what lets a bare string in an item resolve to
+an object — see `docs/pipeline.md`.
 
 **`object`** — the actual extracted things. One table, not one per type: types
 are declared at runtime, so per-type tables would mean issuing `DEFINE TABLE`
@@ -136,8 +146,9 @@ The column is `kind`, not `type`, because `type::` is SurrealQL's function
 namespace and every query here already writes `type::thing(...)`.
 
 **`link`** — one native `RELATION` table for object-to-object edges. A
-relationship's name and permitted endpoints come from `reltype`, which is
-data, so a table per relationship would be DDL generated from data.
+relationship's name and its two endpoints (`reltype.type` and
+`reltype.object`) come from `reltype`, which is data, so a table per
+relationship would be DDL generated from data.
 
 **`tagged`** — `object -> topic`. Its own relation because `topic` is curated
 vocabulary rather than something the crawl finds, and `link` is declared
@@ -189,12 +200,12 @@ everything else — `TypedObject` and `ValidEdge` stay the only way in.
 
 It is allowed on the crawl's budget because its worst case is statable: one
 `CREATE` and one `RELATE` per promoting relationship per object, no network and
-no model call. Contrast `mentions`, which comes out of the article's text and is
-therefore a **job**, never something the engine waits on.
+no model call. Contrast `mentions_person`, which comes out of the article's
+text and is therefore a **job**, never something the engine waits on.
 
 **What it will not do.** It does not *merge*: two spellings of one byline stay
-two people, and `same_as` exists for claiming they are one, with a confidence
-and an asserter, reversibly. And it does not *split*: `"Josh Baker, Sara
+two people, and `same_as` (one per kind: `person.same_as` and so on) exists
+for claiming they are one, with a confidence and an asserter, reversibly. And it does not *split*: `"Josh Baker, Sara
 Obeidat"` becomes one person with a comma in their name, because rssa was given
 one string and cannot know whether that comma separates two people or sits
 inside one name — splitting on punctuation invents people.

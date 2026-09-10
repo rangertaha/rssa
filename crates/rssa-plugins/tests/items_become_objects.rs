@@ -207,3 +207,47 @@ fn the_object_carries_its_kind_and_where_it_came_from() {
         "identity is `fingerprint`'s to compute, later in the pipeline"
     );
 }
+
+#[test]
+fn a_relationship_with_one_target_resolves_from_a_bare_string() {
+    // The reason `RelType.object` is ONE type. `mentions` used to point at
+    // person, organization and place at once, so `mentions: "Springfield"`
+    // had no way to know which it was naming and `Catalog::resolution`
+    // refused it. Split three ways, each one resolves — and this is the path
+    // named entities will take into the graph.
+    let catalog = default_catalog();
+
+    let person = catalog
+        .resolution("article", "mentions_person")
+        .expect("a single target resolves");
+    assert_eq!(person.to_kind, "person");
+    assert_eq!(
+        person.to_property, "full_name",
+        "a bare string naming a person is its identity property"
+    );
+
+    let place = catalog.resolution("article", "mentions_place");
+    assert!(
+        place.is_none(),
+        "`place` identifies itself from two properties — there is a \
+         Springfield in most countries — so a bare string still cannot fill it, \
+         and saying so beats inventing a country"
+    );
+
+    // And the item transform files all three as links, not as unknown keys.
+    let (uri, domain) = origin();
+    let item = article()
+        .with("mentions_person", "Jane Smith")
+        .with("mentions_organization", "Acme")
+        .with("mentions_place", "Springfield");
+    let out = transform(
+        &item,
+        &catalog,
+        Origin {
+            uri: &uri,
+            domain: &domain,
+        },
+    );
+    assert_eq!(out.links.len(), 3);
+    assert!(out.unknown.is_empty(), "{:?}", out.unknown);
+}

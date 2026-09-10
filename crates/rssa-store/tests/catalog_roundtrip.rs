@@ -99,18 +99,22 @@ async fn relationship_endpoints_come_back_as_type_names() {
     let store = seeded().await;
     let loaded = store.catalog().load().await.expect("loading");
 
-    let mentions = loaded.relation("mentions").expect("mentions");
-    assert_eq!(mentions.from_types, vec!["article".to_string()]);
+    let mentions = loaded
+        .relation_of("article", "mentions_person")
+        .expect("mentions_person");
+    assert_eq!(mentions.from, "article");
     assert!(
-        mentions.to_types.contains(&"person".to_string()),
+        mentions.object == "person",
         "endpoints are stored as record links and must resolve back to names; \
          an empty list here would mean every edge is refused"
     );
 
     // Sameness has to be assertable both ways or resolution can only merge in
     // one direction.
-    let same_as = loaded.relation("same_as").expect("same_as");
-    assert_eq!(same_as.from_types, same_as.to_types);
+    let same_as = loaded
+        .relation_of("person", "same_as")
+        .expect("person.same_as");
+    assert_eq!(same_as.from, same_as.object, "same_as is per kind");
 }
 
 #[tokio::test]
@@ -144,5 +148,61 @@ async fn seeding_twice_does_not_duplicate_anything() {
             .len(),
         "properties are deleted and rewritten, so a second seed that ran would \
          double them"
+    );
+}
+
+#[tokio::test]
+async fn a_relationships_declaration_survives_the_round_trip() {
+    // `RelType` gained `order`, `plural`, `description`, `required`, and went
+    // from two lists of endpoints to one `from` and one `object`. Every one of
+    // those is a column with no `DEFINE FIELD` until it has one, and a
+    // SCHEMAFULL table drops an undefined field in silence — so "the write
+    // succeeded" says nothing about whether the value is there.
+    let store = Store::memory().await.expect("a store");
+    let loaded = store.types();
+
+    let works_for = loaded
+        .relation_of("person", "works_for")
+        .expect("person.works_for");
+    assert_eq!(works_for.from, "person");
+    assert_eq!(works_for.object, "organization");
+    assert_eq!(
+        works_for.cardinality,
+        rssa_core::entity::Cardinality::ManyToOne
+    );
+    assert_eq!(works_for.label.as_deref(), Some("works for"));
+    assert_eq!(
+        works_for
+            .properties
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["title"],
+        "a relationship's own properties are filed under the owner-qualified id"
+    );
+
+    // Order is per owning type, in declaration order.
+    let article_rels: Vec<(i32, &str)> = loaded
+        .relations()
+        .iter()
+        .filter(|r| r.from == "article")
+        .map(|r| (r.order, r.name.as_str()))
+        .collect();
+    let mut sorted = article_rels.clone();
+    sorted.sort();
+    assert_eq!(
+        article_rels, sorted,
+        "relationships come back in declared order"
+    );
+    assert_eq!(article_rels[0].1, "mentions_person");
+
+    // Same name, two owners, two rows — which the old name-unique index
+    // could not hold at all.
+    assert!(loaded.relation_of("person", "same_as").is_some());
+    assert!(loaded.relation_of("organization", "same_as").is_some());
+    assert!(loaded.relation_of("place", "same_as").is_some());
+    assert!(
+        loaded.relation_of("article", "same_as").is_none(),
+        "an article is not the same as anything"
     );
 }

@@ -1,0 +1,75 @@
+
+# Object Type model
+
+ObjType {
+	name        string
+	label       string
+	plural      string
+	description string
+
+	props []PropType
+	rels  []RelType
+}
+
+
+
+PropType {
+	order       int
+	name        string
+	label       string
+	plural      string
+	description string
+	required    bool
+	type        string
+	regex       string
+}
+
+
+RelType {
+	order       int
+	name        string
+	label       string
+	plural      string
+	description string
+	required    bool
+	props       []PropType
+	object      ObjType
+}
+
+
+Object {
+	uuid      string       
+	type      ObjType
+	created   datetime
+	updated   datetime
+	scraped   datetime
+	topics    []TopicFreq
+
+	# Scrapped data
+	props	[]Prop
+	rels	[]Rels
+}
+
+Prop {
+	type      PropType
+	created   datetime
+	updated   datetime
+	scraped   datetime
+	value     any
+}
+
+Rel {
+	type      RelType
+	created   datetime
+	updated   datetime
+	scraped   datetime
+	props     []Prop
+	value     Object
+}
+
+TopicFreq {
+	weight float
+	topic  Topic
+}
+
+	

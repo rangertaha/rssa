@@ -36,7 +36,7 @@
 //!
 //! # What this deliberately does not do
 //!
-//! It does not build a [`TypedObject`]. `Catalog::object` is the sole
+//! It does not build a [`rssa_core::entity::TypedObject`]. `Catalog::object` is the sole
 //! constructor and the gate is at the STORE, at the last point anything can be
 //! written — the pipeline is still rewriting properties after this, and
 //! validating a half-made object only checks a state nothing stores.
@@ -151,7 +151,7 @@ pub fn transform(item: &Item, catalog: &Catalog, origin: Origin<'_>) -> Transfor
                     continue;
                 }
 
-                if catalog.relation(key).is_some() {
+                if catalog.relation_of(&item.kind, key).is_some() {
                     for raw in strings(value) {
                         let trimmed = raw.trim();
                         if !trimmed.is_empty() {

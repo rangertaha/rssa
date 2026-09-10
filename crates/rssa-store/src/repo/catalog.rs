@@ -33,6 +33,7 @@ struct TypeRow {
     id: RecordId,
     name: String,
     label: Option<String>,
+    plural: Option<String>,
     description: Option<String>,
     identity: Vec<String>,
 }
@@ -40,10 +41,18 @@ struct TypeRow {
 #[derive(Debug, Clone, SurrealValue)]
 struct RelationRow {
     id: RecordId,
+    #[surreal(rename = "order")]
+    position: i64,
     name: String,
     label: Option<String>,
-    from_types: Vec<RecordId>,
-    to_types: Vec<RecordId>,
+    plural: Option<String>,
+    description: Option<String>,
+    /// The owning type. `type` is a Rust keyword, hence the rename — see the
+    /// same note on `PropertyRow::owner`.
+    #[surreal(rename = "type")]
+    owner: RecordId,
+    object: RecordId,
+    required: bool,
     from_property: Option<String>,
     cardinality: String,
 }
@@ -60,10 +69,16 @@ struct PropertyRow {
     #[surreal(rename = "type")]
     owner: RecordId,
     name: String,
+    #[surreal(rename = "datatype")]
     kind: String,
+    label: Option<String>,
+    plural: Option<String>,
+    description: Option<String>,
+    regex: Option<String>,
     required: bool,
     many: bool,
     column: Option<String>,
+    #[surreal(rename = "order")]
     position: i64,
     shared: bool,
 }
@@ -92,8 +107,8 @@ impl CatalogRepo<'_> {
             .store
             .db()
             .query("SELECT * FROM objtype ORDER BY name")
-            .query("SELECT * FROM reltype ORDER BY name")
-            .query("SELECT * FROM prop ORDER BY position")
+            .query("SELECT * FROM reltype ORDER BY type, order")
+            .query("SELECT * FROM prop ORDER BY order")
             .await
             .map_err(|e| db_err("loading the catalog", e))?;
 
@@ -103,7 +118,7 @@ impl CatalogRepo<'_> {
         let property_rows: Vec<PropertyRow> =
             res.take(2).map_err(|e| db_err("loading properties", e))?;
 
-        // Properties come back ordered by `position`, and that order is
+        // Properties come back ordered by `order`, and that order is
         // preserved into the Vec deliberately: it is the order the rules pane
         // lists, an object renders, and `identity` composes in.
         let properties_of = |owner: &RecordId| -> Vec<PropertyDef> {
@@ -119,6 +134,11 @@ impl CatalogRepo<'_> {
                         // refusing to start is a worse answer than running with
                         // the types this build understands.
                         kind: PropertyKind::parse(&p.kind)?,
+                        order: p.position as i32,
+                        label: p.label.clone(),
+                        plural: p.plural.clone(),
+                        description: p.description.clone(),
+                        regex: p.regex.clone(),
                         required: p.required,
                         many: p.many,
                         column: p.column.as_deref().and_then(Column::parse),
@@ -132,6 +152,7 @@ impl CatalogRepo<'_> {
             .map(|t| TypeDef {
                 name: t.name.clone(),
                 label: t.label.clone(),
+                plural: t.plural.clone(),
                 description: t.description.clone(),
                 identity: t.identity.clone(),
                 properties: properties_of(&t.id),
@@ -147,14 +168,23 @@ impl CatalogRepo<'_> {
 
         let relations: Vec<RelationDef> = relation_rows
             .iter()
-            .map(|r| RelationDef {
-                cardinality: Cardinality::parse(&r.cardinality).unwrap_or_default(),
-                name: r.name.clone(),
-                label: r.label.clone(),
-                from_types: r.from_types.iter().filter_map(name_of).collect(),
-                to_types: r.to_types.iter().filter_map(name_of).collect(),
-                from_property: r.from_property.clone(),
-                properties: properties_of(&r.id),
+            .filter_map(|r| {
+                Some(RelationDef {
+                    order: r.position as i32,
+                    cardinality: Cardinality::parse(&r.cardinality).unwrap_or_default(),
+                    name: r.name.clone(),
+                    label: r.label.clone(),
+                    plural: r.plural.clone(),
+                    description: r.description.clone(),
+                    // An endpoint naming a type that is gone drops the
+                    // relationship rather than failing the load — the same
+                    // forgiving rule the properties take.
+                    from: name_of(&r.owner)?,
+                    object: name_of(&r.object)?,
+                    required: r.required,
+                    from_property: r.from_property.clone(),
+                    properties: properties_of(&r.id),
+                })
             })
             .collect();
 
@@ -226,13 +256,14 @@ impl CatalogRepo<'_> {
                 .db()
                 .query(
                     "UPSERT type::record($tb, $id) SET
-                       name = $name, label = $label, description = $description,
-                       identity = $identity",
+                       name = $name, label = $label, plural = $plural,
+                       description = $description, identity = $identity",
                 )
                 .bind(("tb", table::ENTITY_TYPE))
                 .bind(("id", t.name.clone()))
                 .bind(("name", t.name.clone()))
                 .bind(("label", t.label.clone()))
+                .bind(("plural", t.plural.clone()))
                 .bind(("description", t.description.clone()))
                 .bind(("identity", t.identity.clone()))
                 .await
@@ -269,38 +300,43 @@ impl CatalogRepo<'_> {
                 .db()
                 .query(
                     "UPSERT type::record($tb, $id) SET
-                       name = $name, label = $label,
-                       from_types = $from, to_types = $to,
+                       name = $name, label = $label, plural = $plural,
+                       description = $description, order = $order,
+                       type = $from, object = $object, required = $required,
                        from_property = $from_property,
                        cardinality = $cardinality",
                 )
                 .bind(("tb", table::RELATION_TYPE))
-                .bind(("id", r.name.clone()))
+                // The id carries the owner, since the name alone is no longer
+                // unique: `person.same_as` and `organization.same_as` are two
+                // rows.
+                .bind(("id", format!("{}.{}", r.from, r.name)))
                 .bind(("name", r.name.clone()))
                 .bind(("label", r.label.clone()))
+                .bind(("plural", r.plural.clone()))
+                .bind(("description", r.description.clone()))
+                .bind(("order", r.order as i64))
+                .bind(("required", r.required))
                 .bind(("from_property", r.from_property.clone()))
                 .bind(("cardinality", r.cardinality.as_str().to_string()))
+                .bind(("from", RecordId::new(table::ENTITY_TYPE, r.from.as_str())))
                 .bind((
-                    "from",
-                    r.from_types
-                        .iter()
-                        .map(|n| RecordId::new(table::ENTITY_TYPE, n.as_str()))
-                        .collect::<Vec<_>>(),
-                ))
-                .bind((
-                    "to",
-                    r.to_types
-                        .iter()
-                        .map(|n| RecordId::new(table::ENTITY_TYPE, n.as_str()))
-                        .collect::<Vec<_>>(),
+                    "object",
+                    RecordId::new(table::ENTITY_TYPE, r.object.as_str()),
                 ))
                 .await
                 .map_err(|e| db_err("writing a relation", e))?
                 .check()
                 .map_err(|e| db_err("writing a relation", e))?;
 
-            self.write_properties(table::RELATION_TYPE, &r.name, &r.properties)
-                .await?;
+            // The row id carries the owner now — `person.same_as` — so the
+            // properties must be filed under the same key the UPSERT used.
+            self.write_properties(
+                table::RELATION_TYPE,
+                &format!("{}.{}", r.from, r.name),
+                &r.properties,
+            )
+            .await?;
         }
 
         Ok(())
@@ -343,18 +379,24 @@ impl CatalogRepo<'_> {
                 .db()
                 .query(
                     "CREATE prop SET
-                       type = type::record($tb, $oid), name = $name, kind = $kind,
+                       type = type::record($tb, $oid), name = $name,
+                       datatype = $datatype, label = $label, plural = $plural,
+                       description = $description, regex = $regex,
                        required = $required, many = $many, column = $column,
-                       position = $position, shared = $shared",
+                       order = $order, shared = $shared",
                 )
                 .bind(("tb", owner_table.to_string()))
                 .bind(("oid", owner.to_string()))
                 .bind(("name", p.name.clone()))
-                .bind(("kind", p.kind.as_str().to_string()))
+                .bind(("datatype", p.kind.as_str().to_string()))
+                .bind(("label", p.label.clone()))
+                .bind(("plural", p.plural.clone()))
+                .bind(("description", p.description.clone()))
+                .bind(("regex", p.regex.clone()))
                 .bind(("required", p.required))
                 .bind(("many", p.many))
                 .bind(("column", p.column.map(|c| c.as_str().to_string())))
-                .bind(("position", position as i64))
+                .bind(("order", position as i64))
                 .bind(("shared", p.shared))
                 .await
                 .map_err(|e| db_err("writing a property", e))?

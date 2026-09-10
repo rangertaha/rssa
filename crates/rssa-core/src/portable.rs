@@ -235,6 +235,9 @@ pub struct LinkRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TypeRecord {
     pub name: String,
+    /// What several of these are called.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plural: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -248,7 +251,19 @@ pub struct TypeRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PropertyRecord {
+    /// Declaration order, which is load-bearing — see `PropertyDef::order`.
+    #[serde(default)]
+    pub order: i32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plural: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A pattern every value must match, on top of its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regex: Option<String>,
     pub kind: PropertyKind,
     #[serde(default)]
     pub required: bool,
@@ -276,11 +291,20 @@ pub struct SharedPropertyRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RelationRecord {
+    #[serde(default)]
+    pub order: i32,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    pub from_types: Vec<String>,
-    pub to_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plural: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The type this hangs off, and the one type at the far end.
+    pub from: String,
+    pub object: String,
+    #[serde(default)]
+    pub required: bool,
     /// How many objects may sit at each end. Part of the relationship's
     /// definition, so an export that dropped it would restore a catalog that
     /// silently accepts five publishers on one article.

@@ -4571,6 +4571,7 @@ dependencies = [
  "figment",
  "humantime",
  "humantime-serde",
+ "regex",
  "schemars",
  "serde",
  "serde_json",

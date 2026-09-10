@@ -9,6 +9,7 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
+regex = "1.11"
 anyhow.workspace = true
 thiserror.workspace = true
 async-trait.workspace = true

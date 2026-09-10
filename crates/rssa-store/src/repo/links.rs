@@ -85,7 +85,7 @@ impl Links<'_> {
         to: &ObjectId,
     ) -> Result<Option<String>> {
         let catalog = self.store.types();
-        let Some(def) = catalog.relation(edge.kind()) else {
+        let Some(def) = catalog.relation_of(edge.from_kind(), edge.kind()) else {
             return Ok(None);
         };
 

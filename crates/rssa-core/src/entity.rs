@@ -187,8 +187,34 @@ pub struct SharedPropertyDef {
 /// One declared property of a type.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PropertyDef {
+    /// Declaration order. Load-bearing rather than cosmetic: it is the order a
+    /// form lists fields in, the order an object renders, and the order
+    /// `identity` composes in.
+    #[serde(default)]
+    pub order: i32,
     pub name: String,
+    /// What kind of value this holds.
+    ///
+    /// Named `datatype` in the database because `prop.type` is already the type
+    /// this property BELONGS to, and one table cannot have both. The model
+    /// sketch has no such collision because a `PropType` is nested inside its
+    /// `ObjType`; a row has to name its owner.
     pub kind: PropertyKind,
+    /// A human label for this property. `full_name` renders as "Full name".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// What several of these are called, for a `many` property.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plural: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// A pattern every value must match, on top of its kind.
+    ///
+    /// The kind says a value is text; this says it is a postcode. Checked in
+    /// `Catalog::object`, which is the sole constructor, so a value that does
+    /// not match cannot reach the database by any route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regex: Option<String>,
     /// An object of this type without this property is incomplete, and the
     /// catalog can say so without anyone reporting it.
     #[serde(default)]
@@ -219,6 +245,10 @@ pub struct TypeDef {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// What several of these are called: "Articles", "People". A renderer
+    /// needs it and cannot derive it — the plural of `person` is not `persons`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plural: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     /// Property names composing this type's key, in order. Empty means the
@@ -250,8 +280,8 @@ impl TypeDef {
 pub struct Promotion<'a> {
     /// The edge to create, e.g. `authored_by`.
     pub relation: &'a str,
-    /// Object kinds this applies to, e.g. `article`.
-    pub from_types: &'a [String],
+    /// The object kind this applies to, e.g. `article`.
+    pub from: &'a str,
     /// The property on the source object holding the value, e.g. `author`.
     pub from_property: &'a str,
     /// The type to create, e.g. `person`.
@@ -350,13 +380,32 @@ impl Cardinality {
 /// A declared kind of edge, and what it may connect.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RelationDef {
+    /// Declaration order among the owning type's relationships.
+    #[serde(default)]
+    pub order: i32,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
-    /// Type names this edge may start at. Empty means none — a relationship
-    /// with no endpoints connects nothing, which `validate` refuses.
-    pub from_types: Vec<String>,
-    pub to_types: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plural: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The type this relationship hangs off. `article.authored_by`, and the
+    /// name is unique only WITHIN that type: `person.same_as` and
+    /// `organization.same_as` are two relationships.
+    pub from: String,
+    /// The single type at the far end.
+    ///
+    /// One, not a list. A relationship that may point at three kinds cannot
+    /// resolve a bare string — `mentions: "Springfield"` has no way to know
+    /// whether that is a person, an organization or a place — so `mentions`
+    /// with three targets was a relationship nothing could build from an item.
+    /// Three relationships, one per target, can.
+    pub object: String,
+    /// An object of `from` must have at least one of these. Strong: an
+    /// article with no resolvable author is refused outright.
+    #[serde(default)]
+    pub required: bool,
     /// How many objects may sit at each end. See [`Cardinality`].
     #[serde(default)]
     pub cardinality: Cardinality,
@@ -413,6 +462,14 @@ pub struct Catalog {
 pub enum CatalogError {
     #[error("`{0}` is not a declared type. Declared: {1}")]
     NoSuchType(String, String),
+
+    #[error("`{property}` on `{owner}` must match `{pattern}`, and `{value}` does not")]
+    PatternMismatch {
+        owner: String,
+        property: String,
+        pattern: String,
+        value: String,
+    },
 
     #[error("`{property}` is not a property of `{type_name}`. Declared: {declared}")]
     NoSuchProperty {
@@ -626,8 +683,23 @@ impl Catalog {
         self.types.iter().find(|t| t.name == name)
     }
 
-    pub fn relation(&self, name: &str) -> Option<&RelationDef> {
-        self.relations.iter().find(|r| r.name == name)
+    /// A relationship by the type it hangs off and its name.
+    ///
+    /// Both, because a name is only unique within its type: `person.same_as`
+    /// and `organization.same_as` are two relationships that happen to share
+    /// a word.
+    pub fn relation_of(&self, from: &str, name: &str) -> Option<&RelationDef> {
+        self.relations
+            .iter()
+            .find(|r| r.from == from && r.name == name)
+    }
+
+    /// Every relationship called `name`, whatever it hangs off.
+    pub fn relations_named<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> impl Iterator<Item = &'a RelationDef> + 'a {
+        self.relations.iter().filter(move |r| r.name == name)
     }
 
     fn type_names(&self) -> String {
@@ -716,18 +788,22 @@ impl Catalog {
             }
         }
 
+        // A name is unique only within its owning type — that is what lets
+        // `person.same_as` and `organization.same_as` both exist — so the
+        // duplicate check is on the pair.
+        let mut seen: std::collections::HashSet<(&str, &str)> = std::collections::HashSet::new();
         for r in &self.relations {
-            if r.from_types.is_empty() || r.to_types.is_empty() {
+            if !seen.insert((&r.from, &r.name)) {
                 return Err(CatalogError::Invalid(format!(
-                    "`{}` has no endpoints on one side, so it connects nothing",
-                    r.name
+                    "`{}.{}` is declared twice",
+                    r.from, r.name
                 )));
             }
-            for name in r.from_types.iter().chain(&r.to_types) {
+            for name in [&r.from, &r.object] {
                 if self.get_type(name).is_none() {
                     return Err(CatalogError::Invalid(format!(
-                        "`{}` names the type `{name}`, which is not declared",
-                        r.name
+                        "`{}.{}` names the type `{name}`, which is not declared",
+                        r.from, r.name
                     )));
                 }
             }
@@ -736,8 +812,8 @@ impl Catalog {
             // in silence.
             if let Some(p) = r.properties.iter().find(|p| p.column.is_some()) {
                 return Err(CatalogError::Invalid(format!(
-                    "`{}.{}` binds to a column, but only an entity type has columns",
-                    r.name, p.name
+                    "`{}.{}.{}` binds to a column, but only an entity type has columns",
+                    r.from, r.name, p.name
                 )));
             }
 
@@ -745,40 +821,31 @@ impl Catalog {
             // act on for every object it stores, so it is checked here rather
             // than discovered as an edge that never appears.
             if let Some(from_property) = &r.from_property {
-                for name in &r.from_types {
-                    let Some(t) = self.get_type(name) else {
-                        continue;
-                    };
+                if let Some(t) = self.get_type(&r.from) {
                     if t.property(from_property).is_none() {
                         return Err(CatalogError::Invalid(format!(
-                            "`{}` promotes from `{name}.{from_property}`, which \
-                             `{name}` does not declare",
-                            r.name
+                            "`{}.{}` promotes from `{}.{from_property}`, which \
+                             `{}` does not declare",
+                            r.from, r.name, r.from, r.from
                         )));
                     }
                 }
 
-                if r.to_types.len() != 1 {
-                    return Err(CatalogError::Invalid(format!(
-                        "`{}` promotes from `{from_property}` but may end at {} \
-                         types ({}). Promotion has one string to work with and \
-                         no way to choose, so the target must be unambiguous",
-                        r.name,
-                        r.to_types.len(),
-                        r.to_types.join(", ")
-                    )));
-                }
-
-                let target = &r.to_types[0];
-                let Some(t) = self.get_type(target) else {
+                // The far end must identify itself from ONE property, because
+                // a source property is one string and cannot fill more. With
+                // a single `object` there is no longer an ambiguity to refuse;
+                // this is the check that remains.
+                let Some(t) = self.get_type(&r.object) else {
                     continue;
                 };
                 if t.identity.len() != 1 {
                     return Err(CatalogError::Invalid(format!(
-                        "`{}` promotes into `{target}`, which identifies itself \
+                        "`{}.{}` promotes into `{}`, which identifies itself \
                          from {} properties ({}). A source property is one \
                          string and cannot fill more than one",
+                        r.from,
                         r.name,
+                        r.object,
                         t.identity.len(),
                         if t.identity.is_empty() {
                             "none".to_string()
@@ -810,10 +877,10 @@ impl Catalog {
             .iter()
             .filter_map(|r| {
                 let from_property = r.from_property.as_deref()?;
-                let resolved = self.resolution(&r.name)?;
+                let resolved = self.resolution(&r.from, &r.name)?;
                 Some(Promotion {
                     relation: resolved.relation,
-                    from_types: &r.from_types,
+                    from: &r.from,
                     from_property,
                     to_kind: resolved.to_kind,
                     to_property: resolved.to_property,
@@ -833,13 +900,19 @@ impl Catalog {
     /// an article's byline into a person, and the item transform resolving a
     /// key that names a relationship. Two implementations of "which property is
     /// a string a value of" would be two answers.
-    pub fn resolution(&self, relation: &str) -> Option<Resolution<'_>> {
-        let r = self.relation(relation)?;
-        let to_kind = (r.to_types.len() == 1).then(|| r.to_types[0].as_str())?;
-        let identity = self.get_type(to_kind)?.identity.first()?;
+    pub fn resolution(&self, from: &str, relation: &str) -> Option<Resolution<'_>> {
+        let r = self.relation_of(from, relation)?;
+        // Exactly one, not the first of several. `place` identifies itself
+        // from `name` AND `country`, and taking `name` alone would resolve
+        // "Springfield" to whichever one was stored first — inventing a
+        // country by accident. This used to `first()`, which did exactly that
+        // while the doc above promised it would not.
+        let [identity] = self.get_type(&r.object)?.identity.as_slice() else {
+            return None;
+        };
         Some(Resolution {
             relation: &r.name,
-            to_kind,
+            to_kind: &r.object,
             to_property: identity,
         })
     }
@@ -888,25 +961,23 @@ impl Catalog {
         to_kind: &str,
         properties: BTreeMap<String, PropertyValue>,
     ) -> Result<ValidEdge, CatalogError> {
-        let def = self.relation(kind).ok_or_else(|| {
+        let def = self.relation_of(from_kind, kind).ok_or_else(|| {
             let declared = self
                 .relations
                 .iter()
-                .map(|r| r.name.as_str())
+                .map(|r| format!("{}.{}", r.from, r.name))
                 .collect::<Vec<_>>()
                 .join(", ");
-            CatalogError::NoSuchRelation(kind.into(), declared)
+            CatalogError::NoSuchRelation(format!("{from_kind}.{kind}"), declared)
         })?;
 
-        let permitted = def.from_types.iter().any(|t| t == from_kind)
-            && def.to_types.iter().any(|t| t == to_kind);
-        if !permitted {
+        if def.object != to_kind {
             return Err(CatalogError::EndpointsRefused {
                 relation: kind.into(),
                 from: from_kind.into(),
                 to: to_kind.into(),
-                from_types: def.from_types.join(", "),
-                to_types: def.to_types.join(", "),
+                from_types: def.from.clone(),
+                to_types: def.object.clone(),
             });
         }
 
@@ -969,7 +1040,42 @@ fn check(owner: &str, p: &PropertyDef, value: &PropertyValue) -> Result<(), Cata
 
     scalar_matches(p.kind, value)
         .then_some(())
-        .ok_or_else(|| wrong(value))
+        .ok_or_else(|| wrong(value))?;
+    matches_pattern(owner, p, value)
+}
+
+/// A property's `regex`, when it declares one.
+///
+/// The kind says a value is text; the pattern says it is a postcode. Checked
+/// here because `Catalog::object` is the sole constructor, so a value that does
+/// not match cannot reach the database by any route — not from a rule, not from
+/// a downloader, not from an agent POSTing an object.
+///
+/// A pattern that does not COMPILE is treated as no pattern rather than as a
+/// failure. A type carrying a bad regex would otherwise refuse every object of
+/// that type, turning one typo in a declaration into a silent outage for a
+/// whole kind; the write path validates the pattern when the type is saved,
+/// which is where an author can act on it.
+fn matches_pattern(
+    owner: &str,
+    p: &PropertyDef,
+    value: &PropertyValue,
+) -> Result<(), CatalogError> {
+    let (Some(pattern), PropertyValue::Text(text)) = (p.regex.as_deref(), value) else {
+        return Ok(());
+    };
+    let Ok(re) = regex::Regex::new(pattern) else {
+        return Ok(());
+    };
+    if re.is_match(text) {
+        return Ok(());
+    }
+    Err(CatalogError::PatternMismatch {
+        owner: owner.into(),
+        property: p.name.clone(),
+        pattern: pattern.to_string(),
+        value: text.clone(),
+    })
 }
 
 /// Does one scalar match a declared kind?
@@ -1036,13 +1142,29 @@ pub const ARTICLE: &str = "article";
 pub fn default_catalog() -> Catalog {
     fn prop(name: &str, kind: PropertyKind, column: Option<Column>) -> PropertyDef {
         PropertyDef {
+            // Set by `ordered` once the list is known, so the seed does not
+            // carry a hand-numbered sequence that drifts the first time
+            // somebody inserts a property in the middle.
+            order: 0,
             name: name.into(),
             kind,
+            label: None,
+            plural: None,
+            description: None,
+            regex: None,
             required: false,
             many: false,
             column,
             shared: false,
         }
+    }
+
+    /// Number a type's properties by the order they are written in.
+    fn ordered(mut properties: Vec<PropertyDef>) -> Vec<PropertyDef> {
+        for (i, p) in properties.iter_mut().enumerate() {
+            p.order = i as i32;
+        }
+        properties
     }
     fn required(name: &str, kind: PropertyKind, column: Option<Column>) -> PropertyDef {
         PropertyDef {
@@ -1072,12 +1194,13 @@ pub fn default_catalog() -> Catalog {
         TypeDef {
             name: "article".into(),
             label: Some("Article".into()),
+            plural: Some("Articles".into()),
             description: Some("A news story — what a crawl of a news site produces.".into()),
             // An article's key is a content fingerprint rather than a
             // composition of properties: the rules for it (guid scoping, URL
             // normalisation) are more than "concatenate these".
             identity: vec![],
-            properties: vec![
+            properties: ordered(vec![
                 required("title", K::Text, Some(C::Title)),
                 required("url", K::Url, Some(C::Url)),
                 prop("summary", K::Text, Some(C::Summary)),
@@ -1122,14 +1245,15 @@ pub fn default_catalog() -> Catalog {
                     many: true,
                     ..prop("categories", K::String, Some(C::Categories))
                 },
-            ],
+            ]),
         },
         TypeDef {
             name: "person".into(),
             label: Some("Person".into()),
+            plural: Some("People".into()),
             description: Some("A named individual — most often an article's author.".into()),
             identity: vec!["full_name".into()],
-            properties: vec![
+            properties: ordered(vec![
                 required("full_name", K::String, Some(C::Title)),
                 // The biography is the point of this type, not decoration: a
                 // name embeds to noise, and a bio is what makes two people from
@@ -1137,97 +1261,117 @@ pub fn default_catalog() -> Catalog {
                 prop("bio", K::Text, Some(C::Summary)),
                 prop("role", K::String, None),
                 uses("homepage"),
-            ],
+            ]),
         },
         TypeDef {
             name: "organization".into(),
             label: Some("Organization".into()),
+            plural: Some("Organizations".into()),
             description: Some("A company, agency, publisher or other named body.".into()),
             identity: vec!["name".into()],
-            properties: vec![
+            properties: ordered(vec![
                 uses_required("name"),
                 prop("kind", K::String, None),
                 uses("homepage"),
-            ],
+            ]),
         },
         TypeDef {
             name: "place".into(),
             label: Some("Place".into()),
+            plural: Some("Places".into()),
             description: Some("A location an article is about or datelined from.".into()),
             // Name alone is not an identity for a place: there is a Springfield
             // in most countries.
             identity: vec!["name".into(), "country".into()],
-            properties: vec![uses_required("name"), prop("country", K::String, None)],
+            properties: ordered(vec![
+                uses_required("name"),
+                prop("country", K::String, None),
+            ]),
         },
     ];
 
-    let relations = vec![
+    fn rel(from: &str, name: &str, label: &str, object: &str) -> RelationDef {
         RelationDef {
-            name: "mentions".into(),
-            label: Some("mentions".into()),
-            from_types: vec!["article".into()],
-            to_types: vec!["person".into(), "organization".into(), "place".into()],
+            order: 0,
+            name: name.into(),
+            label: Some(label.into()),
+            plural: None,
+            description: None,
+            from: from.into(),
+            object: object.into(),
+            required: false,
             cardinality: Cardinality::ManyToMany,
-            // Not promoted. Who an article MENTIONS is not on the page as a
-            // field; it comes out of the text, which is a model call and
-            // therefore a job rather than anything the pipeline may wait on.
             from_property: None,
-            properties: vec![prop("confidence", K::Float, None)],
+            properties: ordered(vec![]),
+        }
+    }
+    let confidence = || ordered(vec![prop("confidence", K::Float, None)]);
+    let same_as_props = || {
+        ordered(vec![
+            prop("confidence", K::Float, None),
+            prop("asserted_by", K::String, None),
+            prop("method", K::String, None),
+        ])
+    };
+
+    let mut relations = vec![
+        // One `mentions` per target kind, not one with three. A relationship
+        // that may point at three kinds cannot resolve a bare string, so the
+        // old `mentions` was one nothing could build from an item key.
+        RelationDef {
+            properties: confidence(),
+            ..rel("article", "mentions_person", "mentions", "person")
         },
         RelationDef {
-            name: "authored_by".into(),
-            label: Some("authored by".into()),
-            from_types: vec!["article".into()],
-            to_types: vec!["person".into()],
-            cardinality: Cardinality::ManyToMany,
-            // The byline. An article's `author` is a string until this edge
-            // exists, and a string is not in the graph: "everything by Paul
-            // Adams" is a text search over a column rather than a traversal,
-            // and two spellings of one byline are two unrelated searches.
+            properties: confidence(),
+            ..rel(
+                "article",
+                "mentions_organization",
+                "mentions",
+                "organization",
+            )
+        },
+        RelationDef {
+            properties: confidence(),
+            ..rel("article", "mentions_place", "mentions", "place")
+        },
+        RelationDef {
             from_property: Some("author".into()),
-            properties: vec![],
+            ..rel("article", "authored_by", "authored by", "person")
         },
         RelationDef {
-            name: "published_by".into(),
-            label: Some("published by".into()),
-            from_types: vec!["article".into()],
-            to_types: vec!["organization".into()],
             cardinality: Cardinality::ManyToOne,
-            // Distinct from the article's DOMAIN, which is a host. A publisher
-            // spans hosts — bbc.co.uk and bbc.com — and a host carries several
-            // publishers, so "who published this" and "where was it fetched"
-            // are two different questions that a domain can only answer one of.
             from_property: Some("publisher".into()),
-            properties: vec![],
+            ..rel("article", "published_by", "published by", "organization")
         },
         RelationDef {
-            name: "works_for".into(),
-            label: Some("works for".into()),
-            from_types: vec!["person".into()],
-            to_types: vec!["organization".into()],
             cardinality: Cardinality::ManyToOne,
-            // A person's employer is not a property of a person as extracted;
-            // it is an inference across articles. A job, not the pipeline.
-            from_property: None,
-            properties: vec![prop("title", K::String, None)],
+            properties: ordered(vec![prop("title", K::String, None)]),
+            ..rel("person", "works_for", "works for", "organization")
         },
-        // Sameness is an edge, never a merge. Two extractions of one author stay
-        // two objects; this claims they are one, says how confident that claim
-        // is and who made it, and can be deleted without unpicking anything.
+        // `same_as` per kind. A person is never the same as an organization,
+        // so the cross-kind pairs the old single relationship permitted were
+        // edges nothing should ever have built.
         RelationDef {
-            name: "same_as".into(),
-            label: Some("same as".into()),
-            from_types: vec!["person".into(), "organization".into(), "place".into()],
-            to_types: vec!["person".into(), "organization".into(), "place".into()],
-            cardinality: Cardinality::ManyToMany,
-            from_property: None,
-            properties: vec![
-                prop("confidence", K::Float, None),
-                prop("asserted_by", K::String, None),
-                prop("method", K::String, None),
-            ],
+            properties: same_as_props(),
+            ..rel("person", "same_as", "same as", "person")
+        },
+        RelationDef {
+            properties: same_as_props(),
+            ..rel("organization", "same_as", "same as", "organization")
+        },
+        RelationDef {
+            properties: same_as_props(),
+            ..rel("place", "same_as", "same as", "place")
         },
     ];
+    // Numbered within each owning type, in the order written.
+    let mut seen: std::collections::HashMap<String, i32> = std::collections::HashMap::new();
+    for r in &mut relations {
+        let n = seen.entry(r.from.clone()).or_insert(0);
+        r.order = *n;
+        *n += 1;
+    }
 
     // Declared once, used by several types. `organization.name` and
     // `place.name` were the same three lines written twice, and nothing said
@@ -1260,14 +1404,21 @@ mod identity_keys {
         TypeDef {
             name: name.into(),
             label: None,
+            plural: None,
             description: None,
             identity: identity.iter().map(|s| s.to_string()).collect(),
             properties: properties
                 .iter()
-                .map(|p| PropertyDef {
+                .enumerate()
+                .map(|(i, p)| PropertyDef {
                     shared: false,
+                    order: i as i32,
                     name: p.to_string(),
                     kind: PropertyKind::String,
+                    label: None,
+                    plural: None,
+                    description: None,
+                    regex: None,
                     required: false,
                     many: false,
                     column: None,

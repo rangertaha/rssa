@@ -77,6 +77,7 @@ impl Store {
                 emit(Record::Type(TypeRecord {
                     name: t.name.clone(),
                     label: t.label.clone(),
+                    plural: t.plural.clone(),
                     description: t.description.clone(),
                     identity: t.identity.clone(),
                     properties: t.properties.iter().map(property_record).collect(),
@@ -85,9 +86,13 @@ impl Store {
             for r in catalog.relations() {
                 emit(Record::Relation(RelationRecord {
                     name: r.name.clone(),
+                    order: r.order,
                     label: r.label.clone(),
-                    from_types: r.from_types.clone(),
-                    to_types: r.to_types.clone(),
+                    plural: r.plural.clone(),
+                    description: r.description.clone(),
+                    from: r.from.clone(),
+                    object: r.object.clone(),
+                    required: r.required,
                     from_property: r.from_property.clone(),
                     cardinality: Some(r.cardinality.as_str().to_string()),
                     properties: r.properties.iter().map(property_record).collect(),
@@ -392,12 +397,16 @@ impl Store {
                     // Counted before the catalog is rebuilt, or every relation
                     // reads as new: the write is an upsert, so a re-import
                     // changes nothing but was reporting five creations.
-                    let existed = catalog.relation(&r.name).is_some();
+                    let existed = catalog.relation_of(&r.from, &r.name).is_some();
                     let def = rssa_core::entity::RelationDef {
                         name: r.name.clone(),
+                        order: r.order,
                         label: r.label.clone(),
-                        from_types: r.from_types.clone(),
-                        to_types: r.to_types.clone(),
+                        plural: r.plural.clone(),
+                        description: r.description.clone(),
+                        from: r.from.clone(),
+                        object: r.object.clone(),
+                        required: r.required,
                         from_property: r.from_property.clone(),
                         cardinality: r
                             .cardinality
@@ -413,7 +422,10 @@ impl Store {
                     let mut relations: Vec<_> = catalog
                         .relations()
                         .iter()
-                        .filter(|x| x.name != def.name)
+                        // By owner AND name: a relationship's name is unique
+                        // only within its owner, so `person.same_as` must not
+                        // displace `organization.same_as`.
+                        .filter(|x| !(x.from == def.from && x.name == def.name))
                         .cloned()
                         .collect();
                     relations.push(def);
@@ -884,6 +896,11 @@ fn property_record(p: &rssa_core::entity::PropertyDef) -> PropertyRecord {
     PropertyRecord {
         name: p.name.clone(),
         kind: p.kind,
+        order: p.order,
+        label: p.label.clone(),
+        plural: p.plural.clone(),
+        description: p.description.clone(),
+        regex: p.regex.clone(),
         required: p.required,
         many: p.many,
         column: p.column.map(|c| c.as_str().to_string()),
@@ -894,7 +911,12 @@ fn property_record(p: &rssa_core::entity::PropertyDef) -> PropertyRecord {
 fn property_def(p: &PropertyRecord) -> std::result::Result<rssa_core::entity::PropertyDef, String> {
     Ok(rssa_core::entity::PropertyDef {
         shared: p.shared,
+        order: p.order,
         name: p.name.clone(),
+        label: p.label.clone(),
+        plural: p.plural.clone(),
+        description: p.description.clone(),
+        regex: p.regex.clone(),
         kind: p.kind,
         required: p.required,
         many: p.many,
@@ -912,6 +934,7 @@ fn type_def(t: &TypeRecord) -> std::result::Result<rssa_core::entity::TypeDef, S
     Ok(rssa_core::entity::TypeDef {
         name: t.name.clone(),
         label: t.label.clone(),
+        plural: t.plural.clone(),
         description: t.description.clone(),
         identity: t.identity.clone(),
         properties: t

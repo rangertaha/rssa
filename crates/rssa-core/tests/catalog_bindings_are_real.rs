@@ -143,18 +143,32 @@ fn the_default_catalog_declares_what_a_news_crawler_needs() {
             "the shipped catalog is missing `{kind}`"
         );
     }
-    for relation in ["mentions", "authored_by", "same_as"] {
+    // Owner-qualified, because a name is only unique within its type. And
+    // `mentions` is three relationships now — one per target kind — so that a
+    // bare string can resolve to an object; a single one pointing at three
+    // kinds never could.
+    for (from, relation) in [
+        ("article", "mentions_person"),
+        ("article", "mentions_organization"),
+        ("article", "mentions_place"),
+        ("article", "authored_by"),
+        ("person", "same_as"),
+        ("organization", "same_as"),
+        ("place", "same_as"),
+    ] {
         assert!(
-            catalog.relation(relation).is_some(),
-            "the shipped catalog is missing the `{relation}` relationship"
+            catalog.relation_of(from, relation).is_some(),
+            "the shipped catalog is missing the `{from}.{relation}` relationship"
         );
     }
 
     // Sameness must be assertable in both directions between the same kinds,
     // or resolution can only ever merge one way.
-    let same_as = catalog.relation("same_as").expect("same_as");
+    let same_as = catalog
+        .relation_of("person", "same_as")
+        .expect("person.same_as");
     assert_eq!(
-        same_as.from_types, same_as.to_types,
+        same_as.from, same_as.object,
         "`same_as` must permit the same types at both ends"
     );
 }
@@ -223,4 +237,96 @@ fn a_datetime_property_refuses_a_date_in_any_other_shape() {
     );
     assert!(article("last Tuesday").is_err());
     assert!(article("2026-03-04").is_err());
+}
+
+#[test]
+fn a_property_pattern_is_enforced_at_the_gate() {
+    // `regex` on a property: the kind says a value is text, the pattern says
+    // it is a postcode. Checked in `Catalog::object`, the sole constructor, so
+    // a value that does not match cannot reach the database by any route —
+    // not from a rule, not from a downloader, not from an agent POSTing.
+    use rssa_core::entity::{Catalog, PropertyDef, PropertyKind, PropertyValue, TypeDef};
+    use std::collections::BTreeMap;
+
+    let catalog = Catalog::new(
+        vec![TypeDef {
+            name: "letter".into(),
+            label: None,
+            plural: None,
+            description: None,
+            identity: vec![],
+            properties: vec![PropertyDef {
+                order: 0,
+                name: "postcode".into(),
+                kind: PropertyKind::String,
+                label: None,
+                plural: None,
+                description: None,
+                regex: Some(r"^[A-Z]{1,2}\d[A-Z\d]? ?\d[A-Z]{2}$".into()),
+                required: false,
+                many: false,
+                column: None,
+                shared: false,
+            }],
+        }],
+        vec![],
+    );
+
+    let letter = |postcode: &str| {
+        catalog.object(
+            "letter",
+            BTreeMap::from([("postcode".to_string(), PropertyValue::Text(postcode.into()))]),
+        )
+    };
+
+    assert!(letter("SW1A 1AA").is_ok());
+    assert!(
+        letter("not a postcode").is_err(),
+        "a value that is the right KIND but the wrong SHAPE must be refused"
+    );
+    let err = letter("12345").expect_err("refused").to_string();
+    assert!(
+        err.contains("postcode") && err.contains("12345"),
+        "the refusal names the property and the value: {err}"
+    );
+}
+
+#[test]
+fn a_pattern_that_does_not_compile_is_not_a_wall() {
+    // A type carrying a bad regex would otherwise refuse every object of that
+    // type — one typo in a declaration becoming a silent outage for a whole
+    // kind. The write path is where an author can act on it; the gate treats
+    // it as no pattern.
+    use rssa_core::entity::{Catalog, PropertyDef, PropertyKind, PropertyValue, TypeDef};
+    use std::collections::BTreeMap;
+
+    let catalog = Catalog::new(
+        vec![TypeDef {
+            name: "t".into(),
+            label: None,
+            plural: None,
+            description: None,
+            identity: vec![],
+            properties: vec![PropertyDef {
+                order: 0,
+                name: "p".into(),
+                kind: PropertyKind::String,
+                label: None,
+                plural: None,
+                description: None,
+                regex: Some("(unclosed".into()),
+                required: false,
+                many: false,
+                column: None,
+                shared: false,
+            }],
+        }],
+        vec![],
+    );
+    assert!(catalog
+        .object(
+            "t",
+            BTreeMap::from([("p".to_string(), PropertyValue::Text("x".into()))])
+        )
+        .is_ok());
 }

@@ -66,30 +66,43 @@ DEFINE FIELD created_at ON objtype TYPE datetime DEFAULT time::now();
 DEFINE FIELD description ON objtype TYPE none | string;
 DEFINE FIELD identity ON objtype TYPE array<string> DEFAULT [];
 DEFINE FIELD label ON objtype TYPE none | string;
+DEFINE FIELD plural ON objtype TYPE none | string;
 DEFINE FIELD name ON objtype TYPE string ASSERT $value != '';
 DEFINE INDEX objtype_name ON objtype FIELDS name UNIQUE;
 
 DEFINE TABLE prop SCHEMAFULL;
 DEFINE FIELD column ON prop TYPE none | string;
-DEFINE FIELD kind ON prop TYPE string ASSERT $value != '';
+DEFINE FIELD datatype ON prop TYPE string ASSERT $value != '';
+DEFINE FIELD label ON prop TYPE none | string;
+DEFINE FIELD plural ON prop TYPE none | string;
+DEFINE FIELD description ON prop TYPE none | string;
+DEFINE FIELD regex ON prop TYPE none | string;
 DEFINE FIELD many ON prop TYPE bool DEFAULT false;
 DEFINE FIELD name ON prop TYPE string ASSERT $value != '';
 DEFINE FIELD type ON prop TYPE record<objtype | reltype>;
-DEFINE FIELD position ON prop TYPE int DEFAULT 0;
+DEFINE FIELD order ON prop TYPE int DEFAULT 0;
 DEFINE FIELD required ON prop TYPE bool DEFAULT false;
 DEFINE FIELD shared ON prop TYPE bool DEFAULT false;
-DEFINE INDEX prop_order ON prop FIELDS type, position;
+DEFINE INDEX prop_order ON prop FIELDS type, order;
 DEFINE INDEX prop_unique ON prop FIELDS type, name UNIQUE;
 
 DEFINE TABLE reltype SCHEMAFULL;
 DEFINE FIELD cardinality ON reltype TYPE string DEFAULT 'many_to_many';
 DEFINE FIELD created_at ON reltype TYPE datetime DEFAULT time::now();
+DEFINE FIELD description ON reltype TYPE none | string;
 DEFINE FIELD from_property ON reltype TYPE none | string;
-DEFINE FIELD from_types ON reltype TYPE array<record<objtype>> DEFAULT [];
 DEFINE FIELD label ON reltype TYPE none | string;
 DEFINE FIELD name ON reltype TYPE string ASSERT $value != '';
-DEFINE FIELD to_types ON reltype TYPE array<record<objtype>> DEFAULT [];
-DEFINE INDEX reltype_name ON reltype FIELDS name UNIQUE;
+-- The far end. ONE type, not a list: a relationship that may point at three
+-- kinds cannot resolve a bare string to an object.
+DEFINE FIELD object ON reltype TYPE record<objtype>;
+DEFINE FIELD order ON reltype TYPE int DEFAULT 0;
+DEFINE FIELD plural ON reltype TYPE none | string;
+DEFINE FIELD required ON reltype TYPE bool DEFAULT false;
+-- The type this relationship hangs off. A name is unique only within it.
+DEFINE FIELD type ON reltype TYPE record<objtype>;
+DEFINE INDEX reltype_order ON reltype FIELDS type, order;
+DEFINE INDEX reltype_unique ON reltype FIELDS type, name UNIQUE;
 
 -- ==========================================================================
 -- THE GRAPH

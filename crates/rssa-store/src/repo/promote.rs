@@ -92,7 +92,7 @@ impl Promotions<'_> {
         let mut report = Promoted::default();
 
         for promotion in catalog.promotions() {
-            if !promotion.from_types.iter().any(|t| t == kind) {
+            if promotion.from != kind {
                 continue;
             }
             let Some(PropertyValue::Text(value)) = properties.get(promotion.from_property) else {

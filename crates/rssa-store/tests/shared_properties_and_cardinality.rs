@@ -70,11 +70,17 @@ fn a_use_naming_no_shared_declaration_is_refused() {
         vec![TypeDef {
             name: "thing".into(),
             label: None,
+            plural: None,
             description: None,
             identity: vec![],
             properties: vec![PropertyDef {
+                order: 0,
                 name: "nickname".into(),
                 kind: PropertyKind::String,
+                label: None,
+                plural: None,
+                description: None,
+                regex: None,
                 required: false,
                 many: false,
                 column: None,
@@ -95,7 +101,9 @@ fn the_default_catalog_declares_cardinality_that_means_something() {
     let catalog = default_catalog();
 
     // An article has one publisher; a publisher has many articles.
-    let published_by = catalog.relation("published_by").expect("declared");
+    let published_by = catalog
+        .relation_of("article", "published_by")
+        .expect("declared");
     assert_eq!(published_by.cardinality, Cardinality::ManyToOne);
     assert!(!published_by.cardinality.many_out());
     assert!(published_by.cardinality.many_in());
@@ -103,13 +111,16 @@ fn the_default_catalog_declares_cardinality_that_means_something() {
     // An article has several authors and a writer has many articles.
     assert_eq!(
         catalog
-            .relation("authored_by")
+            .relation_of("article", "authored_by")
             .expect("declared")
             .cardinality,
         Cardinality::ManyToMany
     );
     assert_eq!(
-        catalog.relation("mentions").expect("declared").cardinality,
+        catalog
+            .relation_of("article", "mentions_person")
+            .expect("declared")
+            .cardinality,
         Cardinality::ManyToMany
     );
 }
@@ -156,7 +167,7 @@ async fn both_survive_a_restart() {
     );
     assert_eq!(
         catalog
-            .relation("published_by")
+            .relation_of("article", "published_by")
             .expect("declared")
             .cardinality,
         Cardinality::ManyToOne,
