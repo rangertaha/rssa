@@ -12,9 +12,9 @@
 //! value, and the caller is told the field cannot be cleared only by noticing
 //! that it wasn't.
 //!
-//! This has now been forgotten twice. `some_option` was written because topics
-//! had the deserializer and feeds did not, so a feed's title could be set and
-//! never cleared; its own doc comment ends "Use this for every nullable field a
+//! This has now been forgotten twice. `some_option` was written because one
+//! resource had the deserializer and feeds did not, so a feed's title could be
+//! set and never cleared; its own doc comment ends "Use this for every nullable field a
 //! PATCH accepts". `domains::UpdateRequest::lang` was then added without it,
 //! with a doc comment promising `null` clears the language and `docs/api.md`
 //! saying the same — while the code could not do it.

@@ -34,8 +34,7 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
-use rssa_core::entity::{Catalog, PropertyValue};
-use rssa_core::model::{ExtractRule, Object, RuleKind, DEFAULT_PRIORITY};
+use rssa_core::model::{Event, ExtractRule, RuleKind, DEFAULT_PRIORITY};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
 };
@@ -69,14 +68,8 @@ impl Stage for Fields {
         &META
     }
 
-    /// Articles. Rules target an article's properties, and the document a rule
-    /// reads is this stage's `content` or `summary`.
-    fn types(&self) -> &'static [&'static str] {
-        &["article"]
-    }
-
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        if batch.objects.is_empty() {
+        if batch.events.is_empty() {
             return Ok(batch);
         }
 
@@ -85,55 +78,33 @@ impl Stage for Fields {
         let Some(source) = self.store.uris().get(&batch.uri).await? else {
             return Ok(batch);
         };
-        // The store's catalog, not the default one: a property declared at
-        // runtime has a kind and a `many` the defaults have never heard of.
-        let catalog = self.store.types();
-        // Taken out before the loop, because the loop borrows the objects
+        // Taken out before the loop, because the loop borrows the events
         // mutably and the markup lives beside them on the batch.
         let markup = std::mem::take(&mut batch.markup);
 
-        for object in &mut batch.objects {
+        for event in &mut batch.events {
             // ONLY a page a stage before this one fetched and kept the markup
-            // of. The feed's own document was handled at extraction, before
-            // the item was keyed — see `runs::to_item` — and by the time an
-            // object is here its `content` is prose: `normalize` and
-            // `extract` both keep readable TEXT, so a rule run against it
-            // would find no `<meta>`, no `link[rel=canonical]`, no JSON-LD,
-            // and a regex rule would match the wrong thing in the prose.
-            let Some(document) = markup.get(Batch::markup_key(object)) else {
+            // of. The feed's own document was handled at extraction — see
+            // the assembly — and by the time an event is here its content is
+            // prose: `extract` keeps readable TEXT, so a rule run against it
+            // would find no `<meta>`, no `link[rel=canonical]`, no JSON-LD.
+            let Some(document) = markup.get(Batch::markup_key(event)) else {
                 continue;
             };
             if document.trim().is_empty() {
                 continue;
             }
-            // Identity was settled at extraction, from the URL the item had
-            // then; the key is fixed and the markup is filed under that URL.
-            // A canonical-URL rule on the fetched page cannot re-key the
-            // object, so it must not rewrite what the key was made from
-            // either — that was the AMP-versus-canonical duplication, moved
-            // one stage later.
-            let url = object.text("url").map(str::to_string);
-            let url_source = object.property_source.get("url").cloned();
-            apply_rules_in(&catalog, &source.extract_rules, document, object);
-            if let Some(url) = url {
-                if object.text("url") != Some(url.as_str()) {
-                    tracing::debug!(
-                        %url,
-                        "a rule on the fetched page changed `url`; kept the one the \
-                         key was made from"
-                    );
-                    object.set_text("url", url);
-                    // And whichever rule wrote THAT one at extraction, if any:
-                    // the value is restored, so its provenance is too.
-                    match url_source {
-                        Some(source) => {
-                            object.property_source.insert("url".into(), source);
-                        }
-                        None => {
-                            object.property_source.remove("url");
-                        }
-                    }
-                }
+            // Identity was settled at extraction. A canonical-URL rule on the
+            // fetched page cannot re-key the event, so it must not rewrite
+            // the URL either.
+            let url = event.url.clone();
+            apply_rules(&source.extract_rules, document, event);
+            if event.url != url {
+                tracing::debug!(
+                    %url,
+                    "a rule on the fetched page changed `url`; kept the one the event is keyed by"
+                );
+                event.url = url;
             }
         }
 
@@ -159,61 +130,32 @@ impl Stage for Fields {
 /// page whose byline is where you expect never pays for the four fallbacks
 /// behind it. Under a crawl, where every rule is a document parse repeated
 /// across fifty pages, that is most of the work.
-/// Everything the `fields` stage does to one object: the site's own rules,
+/// Everything the `fields` stage does to one event: the site's own rules,
 /// then the shipped defaults beneath them.
 ///
 /// **The stage calls this and so does the test helper**, so there is one
 /// description of the layering rather than a second one that drifts. It was
 /// nearly two: the obvious shape is for the stage to make both calls itself and
 /// for a test to imitate it, and then the thing under test is the imitation.
-pub fn apply_rules(site_rules: &[ExtractRule], document: &str, object: &mut Object) {
-    apply_rules_in(
-        &rssa_core::entity::default_catalog(),
-        site_rules,
-        document,
-        object,
-    )
-}
-
-/// [`apply_rules`] against a given catalog.
-///
-/// The catalog decides a property's kind — which normalizer a value gets when
-/// the rule names none — and whether it is `many`. Read from the DEFAULT
-/// catalog, a property declared at runtime was one the rules had never heard
-/// of: a `datetime` it wrote reached the gate raw and the whole article was
-/// refused. The stage and the assembly pass the store's; the test helper and
-/// the corpus analyser pass the default, which is all they have.
-pub fn apply_rules_in(
-    catalog: &Catalog,
-    site_rules: &[ExtractRule],
-    document: &str,
-    object: &mut Object,
-) {
+pub fn apply_rules(site_rules: &[ExtractRule], document: &str, event: &mut Event) {
     // The site's own rules overwrite: a rule written for a site exists
     // precisely to correct what the feed said.
-    apply(catalog, site_rules, document, object, Overwrite::Yes);
+    apply(site_rules, document, event, Overwrite::Yes);
     // The defaults fill only what is still missing. Allowed to overwrite, `h1`
     // would silently replace a good feed title with a subheading from inside
     // `<content:encoded>` — see `rssa_data`’s `rulesets/microdata.toml`.
     apply(
-        catalog,
         &rssa_data::microdata(),
         document,
-        object,
+        event,
         Overwrite::OnlyIfUnset,
     );
 }
 
 /// One rule set, overwriting whatever it matches. The narrow entry point, for
 /// tests that are about the priority chain rather than the layering.
-fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
-    apply(
-        &rssa_core::entity::default_catalog(),
-        rules,
-        document,
-        object,
-        Overwrite::Yes,
-    )
+fn apply_all(rules: &[ExtractRule], document: &str, event: &mut Event) {
+    apply(rules, document, event, Overwrite::Yes)
 }
 
 /// Whether a rule set may replace a property that already has a value.
@@ -228,13 +170,7 @@ enum Overwrite {
     OnlyIfUnset,
 }
 
-fn apply(
-    catalog: &Catalog,
-    rules: &[ExtractRule],
-    document: &str,
-    object: &mut Object,
-    overwrite: Overwrite,
-) {
+fn apply(rules: &[ExtractRule], document: &str, event: &mut Event, overwrite: Overwrite) {
     // Narrowing rules are evaluated first and once. A parent exists to give its
     // children a smaller document, and that document is shared by all of them,
     // so there is nothing to short-circuit at this level — and evaluating a
@@ -257,7 +193,7 @@ fn apply(
     // which field goes first is the hash seed's choice — changed the base
     // for the `img@src` after it, and the same page resolved its image
     // differently from one run to the next.
-    let base = object.text("url").and_then(|u| url::Url::parse(u).ok());
+    let base = url::Url::parse(&event.url).ok();
 
     for (property, mut chain) in by_field {
         // A list COLLECTS, so every rule in its chain runs and there is nothing
@@ -271,12 +207,12 @@ fn apply(
         // union, not replacement — where for a single value they would step
         // aside. That falls out of the check below reading `text()`, which is
         // `None` for a list, but it is intentional and not an accident of it.
-        let collects = is_many(catalog, &object.kind, property);
+        let collects = is_many(event, property);
 
         // Asked before any rule in the chain runs, not after one matches: a
         // fallback that cannot assign should not be evaluated at all, and on a
         // full-content feed that is most of them.
-        if overwrite == Overwrite::OnlyIfUnset && object.text(property).is_some() {
+        if overwrite == Overwrite::OnlyIfUnset && field_text(event, property).is_some() {
             continue;
         }
 
@@ -295,21 +231,10 @@ fn apply(
                 // property's declared kind chooses one. Either way what leaves
                 // this stage is clean, so nothing downstream has to know that
                 // an article's prose is called `content`.
-                let Some(value) =
-                    normalized(catalog, rule, property, &object.kind, value, base.as_ref())
-                else {
+                let Some(value) = normalized(rule, property, value, base.as_ref()) else {
                     continue;
                 };
-                assign(catalog, object, property, value);
-                // Which rule wrote it, as `kind:value` — the selector, which
-                // is what "the author is wrong" has to resolve to before
-                // anybody can act on it. `Object::property_source` was
-                // declared, stored and read back for this, and nothing wrote
-                // it until now.
-                object.property_source.insert(
-                    property.to_string(),
-                    format!("{}:{}", rule.kind.as_str(), rule.value),
-                );
+                assign(event, property, value);
                 if !collects {
                     // Won. Everything below it in the chain is a fallback that
                     // is now not needed, and is never run.
@@ -323,8 +248,8 @@ fn apply(
 /// Run a rule set against a document and return what each field settled on.
 ///
 /// Exposed so the priority chain can be tested for the thing that matters —
-/// which rule wins, and which are never run — without building an `Object`, a
-/// `Batch` and a store around it. The stage itself goes through the same
+/// which rule wins, and which are never run — without building a `Batch` and
+/// a store around it. The stage itself goes through the same
 /// `apply_all`, so this is the real path and not a parallel one.
 pub fn extract_for_test(rules: &[ExtractRule], document: &str) -> HashMap<String, String> {
     run_for_test(rules, document, false)
@@ -340,20 +265,49 @@ pub fn extract_layered_for_test(
 }
 
 fn run_for_test(rules: &[ExtractRule], document: &str, layered: bool) -> HashMap<String, String> {
-    let mut object = Object::empty("article");
+    let mut event = Event::new(
+        rssa_core::model::UriId::new("test"),
+        rssa_core::model::DomainId::new("test"),
+        chrono::Utc::now(),
+    );
     if layered {
-        apply_rules(rules, document, &mut object);
+        apply_rules(rules, document, &mut event);
     } else {
-        apply_all(rules, document, &mut object);
+        apply_all(rules, document, &mut event);
     }
 
     let mut out = HashMap::new();
-    for (name, value) in &object.properties {
-        if let rssa_core::entity::PropertyValue::Text(text) = value {
-            out.insert(name.clone(), text.clone());
+    for name in ["title", "summary", "url", "published"] {
+        if let Some(text) = field_text(&event, name) {
+            out.insert(name.to_string(), text);
+        }
+    }
+    for (name, value) in &event.extra {
+        if let Some(text) = value.as_str() {
+            out.insert(name.clone(), text.to_string());
         }
     }
     out
+}
+
+/// The fixed fields of an event, by the name a rule uses for them. Anything
+/// else a rule names goes to `extra` under that name.
+pub const FIXED_FIELDS: &[&str] = &["title", "summary", "url", "published", "modified"];
+
+/// A field's value as text, fixed or extra.
+pub fn field_text(event: &Event, name: &str) -> Option<String> {
+    match name {
+        "title" => (!event.title.trim().is_empty()).then(|| event.title.clone()),
+        "summary" => event.summary.clone().filter(|s| !s.trim().is_empty()),
+        "url" => (!event.url.trim().is_empty()).then(|| event.url.clone()),
+        "published" => event
+            .published
+            .map(|p| p.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
+        "modified" => event
+            .modified
+            .map(|p| p.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)),
+        other => event.text(other).map(str::to_string),
+    }
 }
 
 /// One rule that assigns a property, with the document it applies to.
@@ -653,59 +607,63 @@ fn lookup(node: &serde_json::Value, path: &str) -> Option<String> {
     }
 }
 
-/// Write a matched value onto the object.
+/// Put a value where a rule says: a fixed field of the event, or `extra`
+/// under the rule's own name.
 ///
-/// The field enum still names WHICH property, because rules are not yet keyed
-/// by property name — that is the next step. What changed is where the value
-/// lands: a declared property rather than a struct field, so a rule can fill
-/// something the article type gained without this function knowing about it.
-///
-/// # A `many` property collects rather than replaces
-///
-/// `categories` is declared `many`, and a rule filling it with a single string
-/// stored `PropertyValue::Text` where every reader expects a `List` — so the
-/// category was written, and then invisible to the topics code, to the
-/// exporters and to `normalize`'s cleaning pass, all of which match on `List`
-/// and fall through anything else. Nothing errored.
-///
-/// It also means several rules can contribute: `article:section` gives the
-/// section and `article:tag` the tags, and an article that emits both should
-/// end up with both rather than whichever rule ran last. That is why this is a
-/// union and not an overwrite, and why the `many` case does not participate in
-/// the first-match short-circuit the same way — see [`collect`].
-fn assign(catalog: &Catalog, object: &mut Object, property: &str, value: String) {
-    let trimmed = value.trim().to_string();
-    if trimmed.is_empty() {
-        return;
-    }
-    if is_many(catalog, &object.kind, property) {
-        let mut values: Vec<PropertyValue> = match object.properties.get(property) {
-            Some(PropertyValue::List(existing)) => existing.clone(),
-            // A `Text` already there is what this function used to write. Keep
-            // it as the first element rather than discarding somebody's value.
-            Some(PropertyValue::Text(one)) => vec![PropertyValue::Text(one.clone())],
-            _ => Vec::new(),
-        };
-        let already = values
-            .iter()
-            .any(|v| matches!(v, PropertyValue::Text(t) if t == &trimmed));
-        if !already {
-            values.push(PropertyValue::Text(trimmed));
+/// A value already held as a LIST in `extra` collects rather than replaces:
+/// `article:section` gives the section and `article:tag` the tags, and a
+/// page emitting both should end with both rather than whichever rule sorted
+/// first. That is why a list does not take part in the first-match
+/// short-circuit — see [`is_many`].
+fn assign(event: &mut Event, field: &str, value: serde_json::Value) {
+    match field {
+        "title" => {
+            if let Some(s) = value.as_str() {
+                event.title = s.trim().to_string();
+            }
         }
-        object
-            .properties
-            .insert(property.to_string(), PropertyValue::List(values));
-        return;
+        "summary" => {
+            event.summary = value
+                .as_str()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        "url" => {
+            if let Some(s) = value.as_str().filter(|s| !s.trim().is_empty()) {
+                event.url = s.trim().to_string();
+            }
+        }
+        "published" => {
+            event.published = value
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&chrono::Utc));
+        }
+        "modified" => {
+            event.modified = value
+                .as_str()
+                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                .map(|d| d.with_timezone(&chrono::Utc));
+        }
+        other => {
+            if let Some(serde_json::Value::Array(existing)) = event.extra.get_mut(other) {
+                if !existing.contains(&value) {
+                    existing.push(value);
+                }
+                return;
+            }
+            if value.as_str().is_some_and(|s| s.trim().is_empty()) {
+                return;
+            }
+            event.extra.insert(other.to_string(), value);
+        }
     }
-    object.set_text(property, trimmed);
 }
 
-/// Whether `property` of `kind` holds a list, by the catalog in hand.
-fn is_many(catalog: &Catalog, kind: &str, property: &str) -> bool {
-    catalog
-        .get_type(kind)
-        .and_then(|t| t.properties.iter().find(|p| p.name == property))
-        .is_some_and(|p| p.many)
+/// Whether the field collects values: an `extra` entry that already holds a
+/// list, which is what a feed's categories arrive as.
+fn is_many(event: &Event, field: &str) -> bool {
+    matches!(event.extra.get(field), Some(serde_json::Value::Array(_)))
 }
 
 /// The one place a pattern is turned into a `Regex`.
@@ -918,52 +876,41 @@ impl StageFactory for FieldsFactory {
 /// Normalize what a rule matched.
 ///
 /// The rule's own `normalizer` when it names one — it read the page and may
-/// know something the property cannot — otherwise the one for the target
-/// property's declared kind, which is right almost always.
+/// know something the field cannot — otherwise the one for the fixed field
+/// (`title` and `summary` are text, `url` is url, `published` is datetime),
+/// and for an `extra` entry the value as the page gave it, whitespace
+/// collapsed.
 ///
 /// `None` drops the match and lets the next rule in the chain try, which is the
 /// same treatment a failed `validation` gets: a value that normalizes to
 /// nothing did not really match.
 fn normalized(
-    catalog: &Catalog,
     rule: &ExtractRule,
-    property: &str,
-    kind: &str,
+    field: &str,
     value: String,
     base: Option<&url::Url>,
-) -> Option<String> {
+) -> Option<serde_json::Value> {
+    use crate::normalizers::Kind;
     let by_rule = rule
         .normalizer
         .as_deref()
         .and_then(crate::normalizers::by_name);
-
-    let by_property = || {
-        catalog
-            .get_type(kind)
-            .and_then(|t| t.properties.iter().find(|p| p.name == property))
-            .map(|p| p.kind)
+    let by_field = match field {
+        "title" | "summary" => Some(Kind::Text),
+        "url" => Some(Kind::Url),
+        "published" | "modified" => Some(Kind::Datetime),
+        _ => None,
     };
-
-    let Some(with) = by_rule.or_else(by_property) else {
-        // Nothing says how to treat it. Leave it as the page gave it rather
-        // than guessing at a kind.
-        return Some(value);
-    };
-
     let ctx = crate::normalizers::Context {
         base: base.cloned(),
         now: chrono::Utc::now(),
     };
-    match crate::normalizers::normalize(with, &value, &ctx) {
-        Some(rssa_core::entity::PropertyValue::Text(s)) => Some(s),
-        Some(other) => Some(match other {
-            rssa_core::entity::PropertyValue::Int(i) => i.to_string(),
-            rssa_core::entity::PropertyValue::Float(f) => f.to_string(),
-            rssa_core::entity::PropertyValue::Bool(b) => b.to_string(),
-            rssa_core::entity::PropertyValue::Text(s) => s,
-            rssa_core::entity::PropertyValue::List(_) => return None,
-        }),
-        None => None,
+    match by_rule.or(by_field) {
+        Some(kind) => crate::normalizers::normalize(kind, &value, &ctx),
+        None => {
+            let trimmed = value.split_whitespace().collect::<Vec<_>>().join(" ");
+            (!trimmed.is_empty()).then_some(serde_json::Value::String(trimmed))
+        }
     }
 }
 

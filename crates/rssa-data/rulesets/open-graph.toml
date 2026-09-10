@@ -61,6 +61,7 @@ field = "image"
 type = "attr"
 value = 'meta[property="og:image"]@content'
 priority = 30
+normalizer = "url"
 
 # --------------------------------------------------------------- article type
 #
@@ -70,14 +71,14 @@ priority = 30
 # beyond the basic four tags on purpose.
 
 [[rules]]
-field = "published_at"
+field = "published"
 type = "attr"
 value = 'meta[property="article:published_time"]@content'
 priority = 30
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "modified_at"
+field = "modified"
 type = "attr"
 value = 'meta[property="article:modified_time"]@content'
 priority = 30
@@ -114,6 +115,7 @@ field = "image"
 type = "attr"
 value = 'meta[property="og:image:secure_url"]@content'
 priority = 25
+normalizer = "url"
 
 # ------------------------------------------------------- sections and tags
 #
@@ -146,10 +148,8 @@ priority = 30
 # `og:site_name` is "the name which should be displayed for the overall site" —
 # on 55% of the sample, which is more than any author tag by a wide margin.
 #
-# It is worth extracting because of what happens to it afterwards: `publisher`
-# is promoted into an `organization` object and a `published_by` edge, so it
-# stops being a string that repeats on every article and becomes the thing a
-# publisher's whole output hangs off. Distinct from the article's DOMAIN, which
+# Worth extracting because it names who published the story, which a reader
+# groups by. Distinct from the article's DOMAIN, which
 # is a host — a publisher spans hosts (bbc.co.uk and bbc.com) and a host carries
 # several publishers.
 [[rules]]

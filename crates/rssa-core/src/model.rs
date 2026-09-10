@@ -6,9 +6,8 @@
 //! The shape follows the diagram: a [`Domain`] owns a tree of [`Uri`]s
 //! (the `DOMAIN -> URI -> URI` chain, via [`Uri::parent`]), each URI is
 //! fetched by one or more downloaders, and each fetch yields [`RawItem`]s that
-//! the pipeline turns into [`Object`]s.
+//! the engine turns into [`Event`]s.
 
-use crate::entity::PropertyValue;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -41,14 +40,8 @@ id_type!(/// Identifier of a [`Domain`] record.
     DomainId);
 id_type!(/// Identifier of a [`Uri`] record.
     UriId);
-id_type!(/// Identifier of a [`Topic`] record.
-    TopicId);
 id_type!(/// Identifier of a [`Subscription`] record.
     SubscriptionId);
-id_type!(/// Identifier of an [`Object`] record.
-    ObjectId);
-id_type!(/// Identifier of a [`Mapping`] record.
-    MappingId);
 
 /// A site items are collected from — the root of a `DOMAIN -> URI` tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -59,11 +52,10 @@ pub struct Domain {
     pub title: Option<String>,
     pub enabled: bool,
     pub tags: Vec<String>,
-    /// How many distinct objects this site's URIs found. Derived per read from
-    /// the `found` edges, never stored: summing the URIs' own counts counted a
-    /// story every section feed carries once per feed.
+    /// How many events this site's URIs collected. Derived per read, never
+    /// stored.
     #[serde(default)]
-    pub object_count: u64,
+    pub event_count: u64,
     /// The language this site publishes in, as a BCP-47 tag: `en`, `fr`,
     /// `pt-BR`.
     ///
@@ -74,7 +66,7 @@ pub struct Domain {
     /// assumes English".
     ///
     /// `None` means unknown, not English. The `language` stage still detects
-    /// per object, because a site can carry a wire story in another language and
+    /// per event, because a site can carry a wire story in another language and
     /// the article is the thing being searched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
@@ -181,7 +173,7 @@ pub struct Uri {
     pub last_error: Option<String>,
     pub failure_count: u32,
     pub backoff_until: Option<DateTime<Utc>>,
-    pub object_count: u64,
+    pub event_count: u64,
     /// Whether a live WebSub subscription is delivering this feed.
     ///
     /// **Derived on every read**, not a column: a cached copy of it is the
@@ -282,20 +274,16 @@ impl Uri {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct ExtractRule {
-    /// Which **property** to assign the match to — `title`, `published_at`,
-    /// `full_name`. Absent on a rule that only narrows, that is, one with
-    /// children.
+    /// Which field of the event to assign the match to.
     ///
-    /// A name rather than a closed enum, because a rule targets a property of a
-    /// TYPE and types are declared at runtime. The enum it replaced held six
-    /// variants fixed at compile time, so a rule could not name `published_at`
-    /// — which the article type has declared all along — and could never name
-    /// anything on a type an agent added. A variant per property would have
-    /// meant a release for every type somebody declares.
+    /// `title`, `summary`, `url`, `published` and `modified` are the event's
+    /// own fields and are normalized by their kind. Any other name lands in
+    /// the event's `extra` under that name, normalized by [`normalizer`] when
+    /// the rule names one and trimmed otherwise — so a rule can extract
+    /// whatever a site has without anything being declared first. Absent on a
+    /// rule that only narrows, that is, one with children.
     ///
-    /// Checked against the type when rules are WRITTEN, not here: an
-    /// unrecognised property is a `400` listing the declared names, rather than
-    /// a rule that stores fine and silently assigns nothing.
+    /// [`normalizer`]: ExtractRule::normalizer
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
     /// How `value` is interpreted.
@@ -332,18 +320,6 @@ pub struct ExtractRule {
     /// tried in turn.
     #[serde(default, alias = "weight")]
     pub priority: i32,
-    /// What the values this rule extracts NAME, if the site's author knows.
-    ///
-    /// A declaration on the rule, not a fact in the code: `.byline` on this
-    /// site yields people, linked by `authored_by`. The classifier that maps
-    /// values to objects (see `rssa_core::classify`) treats it as a strong
-    /// prior — a candidate of the declared kind scores higher, and a value
-    /// that matches nothing may be created as that kind once the classifier
-    /// has learned to trust the declaration — and a reviewer can still say it
-    /// is wrong. Checked when rules are written: the relation must exist on
-    /// the URI's type and point at `kind`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<RuleTarget>,
     /// A regex the extracted value must match to count as meaningful.
     ///
     /// This is what makes a priority chain more than a list of guesses. A
@@ -542,40 +518,10 @@ impl std::fmt::Display for FetchableUrl {
     }
 }
 
-/// A tag applied to items by hand.
-///
-/// Nothing derives a topic. It is a label a person puts on an item and takes
-/// off again — `rssa item tag <id> <topic>`. There was a rule engine here once,
-/// matching substrings and regexes against an item's fields to tag it
-/// automatically; it is gone, and a topic is now exactly what its name says.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Topic {
-    pub id: TopicId,
-    pub name: String,
-    /// The name, lowercased and hyphenated. Stable across a rename of the
-    /// display name only in the sense that the id is — the slug follows the
-    /// name, and both address the topic.
-    pub slug: String,
-    /// What the topic is for, in the tagger's own words.
-    ///
-    /// Optional, because a tag called `rust` explains itself and one called
-    /// `wip` does not.
-    pub description: Option<String>,
-    pub created_at: DateTime<Utc>,
-    /// How many objects carry this tag.
-    ///
-    /// Derived from the `tagged` edges on every read rather than kept as a
-    /// counter, because a counter would have to be maintained by every writer
-    /// and would be wrong the first time one of them was forgotten. It is also
-    /// the only thing that would notice an edge left behind by a delete.
-    #[serde(default)]
-    pub usage: u64,
-}
-
 /// What a downloader produces, before the pipeline has touched it.
 ///
 /// Everything is optional because feeds lie, are truncated, or omit fields; it
-/// is the `normalize` stage's job to turn this into a well-formed [`Object`].
+/// is the assembly's job to turn this into a well-formed [`Event`].
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RawItem {
     pub url: Option<String>,
@@ -731,193 +677,6 @@ impl SubscriptionState {
     }
 }
 
-/// An extracted thing: an article, a person, a place.
-///
-/// # Why this replaced `Item`
-///
-/// `Item` was a fixed struct of six fields, which is the right shape for an RSS
-/// reader and the wrong one for a service that extracts whatever a type
-/// declares. An `Object` carries its type's properties instead, so adding a
-/// property is a write to the catalog rather than a change to this file, a
-/// migration, and an edit to every consumer.
-///
-/// # Properties are one map here and two columns in the database
-///
-/// The store splits them by the type's column bindings — bound ones land in the
-/// indexed spine, the rest in a flexible bag — and reassembles them on the way
-/// out. That split is a storage decision, and nothing above the store should
-/// know about it: a reader asks for `title` and gets it whether or not it
-/// happens to be indexed.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Object {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub id: Option<ObjectId>,
-    /// The entity type's name. `kind`, not `type`, matching the column — see
-    /// the object migration for why that name was chosen.
-    pub kind: String,
-    /// Natural identity, unique across the table. For an article this is the
-    /// item's key — `rssa_plugins::item::key`, computed from the normalized
-    /// item before the pipeline — and for a promoted object the identity its
-    /// type composes.
-    pub key: String,
-    /// Every declared property, bound and unbound alike.
-    #[serde(default)]
-    pub properties: BTreeMap<String, PropertyValue>,
-    /// Which rule produced each property, as `kind:selector` — the rule's
-    /// kind and its value, e.g. `attr:link[rel="canonical"]@href`.
-    ///
-    /// Written at extraction time because it cannot be recovered afterwards:
-    /// "the author is wrong" is only actionable if it resolves to a selector.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub property_source: BTreeMap<String, String>,
-    pub fetched_at: DateTime<Utc>,
-    /// What the object is called: the value of its type's identity, the
-    /// first property. Derived by the store on every read from the indexed
-    /// `name` column, and empty on an object that has not been stored yet.
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub name: String,
-    /// Topics this object carries.
-    ///
-    /// An **edge**, not a column: `object -tagged-> topic`. It reads back as a
-    /// list here because that is what every front end wants, but it is written
-    /// with `RELATE` and a tag is therefore a row of its own — which is what
-    /// lets a tag record who applied it and whether a rule did.
-    #[serde(default)]
-    pub topics: Vec<TopicId>,
-    /// The URIs whose crawls found this object.
-    ///
-    /// An **edge**, `uri -found-> object`, read back as a list the same way
-    /// `topics` is. Not a column, and not one URI: an object is not specific
-    /// to a website. The same story is carried by a publisher's main feed and
-    /// its section feed, the same person is named in bylines on three sites,
-    /// and a single `uri` on the object could hold one of those and lose the
-    /// rest. Empty for an object that was never crawled — one an agent
-    /// asserted, or one imported from an installation whose sites this one
-    /// does not track.
-    #[serde(default)]
-    pub sources: Vec<UriId>,
-    /// Which downloaders contributed, after the merge.
-    #[serde(default)]
-    pub provenance: Vec<String>,
-    #[serde(default)]
-    pub read: bool,
-    #[serde(default)]
-    pub starred: bool,
-    /// Untyped plugin scratch. Distinct from `properties`, which is the
-    /// declared and validated surface.
-    #[serde(default)]
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
-
-impl Object {
-    /// An object of `kind` with nothing in it.
-    ///
-    /// For the callers that build an object to see what rules put in it, rather
-    /// than to store it: the curated-site tests, and `POST /rulesets/preview`.
-    /// They must not have to write out every field — the two tests that
-    /// predate this each did, and the interesting one was `properties`.
-    ///
-    /// Not a path to a stored object. A real object comes from the assembly
-    /// with a key, and `Objects::insert` takes a `TypedObject` that only
-    /// `Catalog::object` can make.
-    pub fn empty(kind: &str) -> Self {
-        Object {
-            id: None,
-            kind: kind.to_string(),
-            key: String::new(),
-            properties: std::collections::BTreeMap::new(),
-            property_source: Default::default(),
-            fetched_at: chrono::Utc::now(),
-            name: String::new(),
-            topics: Vec::new(),
-            sources: Vec::new(),
-            provenance: Vec::new(),
-            read: false,
-            starred: false,
-            extra: Default::default(),
-        }
-    }
-
-    /// A property as a string, for the many callers that only want text.
-    pub fn text(&self, name: &str) -> Option<&str> {
-        match self.properties.get(name) {
-            Some(PropertyValue::Text(s)) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    /// Set a text property.
-    pub fn set_text(&mut self, name: &str, value: impl Into<String>) {
-        self.properties
-            .insert(name.to_string(), PropertyValue::Text(value.into()));
-    }
-
-    /// The title, which every kind of object has somewhere.
-    ///
-    /// Named rather than looked up ad hoc because every front end needs it and
-    /// a string literal repeated in six places is a typo waiting to be silent.
-    pub fn title(&self) -> &str {
-        if !self.name.is_empty() {
-            return &self.name;
-        }
-        self.text("title")
-            .or_else(|| self.text("full_name"))
-            .or_else(|| self.text("name"))
-            .unwrap_or("")
-    }
-
-    /// Where this object came from — an article's link, a person's homepage.
-    pub fn url(&self) -> &str {
-        self.text("url")
-            .or_else(|| self.text("homepage"))
-            .unwrap_or("")
-    }
-
-    pub fn summary(&self) -> Option<&str> {
-        self.text("summary")
-    }
-
-    pub fn content(&self) -> Option<&str> {
-        self.text("content")
-    }
-
-    pub fn author(&self) -> Option<&str> {
-        self.text("author")
-    }
-
-    pub fn lang(&self) -> Option<&str> {
-        self.text("lang")
-    }
-
-    /// When the object says it was published.
-    ///
-    /// Parsed on read rather than stored as a `DateTime`, because a property is
-    /// a `PropertyValue` and the catalog's `datetime` kind is carried as its
-    /// RFC 3339 text. A property that does not parse reads as absent, which is
-    /// the same answer a front end gives an article with no date at all.
-    pub fn published_at(&self) -> Option<DateTime<Utc>> {
-        let raw = self.text("published_at")?;
-        DateTime::parse_from_rfc3339(raw)
-            .ok()
-            .map(|d| d.with_timezone(&Utc))
-    }
-
-    /// The categories a feed declared, in order.
-    pub fn categories(&self) -> Vec<&str> {
-        match self.properties.get("categories") {
-            Some(PropertyValue::List(items)) => items
-                .iter()
-                .filter_map(|i| match i {
-                    PropertyValue::Text(s) => Some(s.as_str()),
-                    _ => None,
-                })
-                .collect(),
-            Some(PropertyValue::Text(s)) => vec![s.as_str()],
-            _ => Vec::new(),
-        }
-    }
-}
-
 /// One execution of one URI, for history and for the TUI's activity view.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Run {
@@ -927,8 +686,8 @@ pub struct Run {
     pub started_at: DateTime<Utc>,
     pub finished_at: Option<DateTime<Utc>>,
     pub status: RunStatus,
-    pub objects_found: u64,
-    pub objects_new: u64,
+    pub events_found: u64,
+    pub events_new: u64,
     pub error: Option<String>,
 }
 
@@ -958,235 +717,124 @@ pub enum RunStatus {
     Skipped,
 }
 
-/// What an extraction rule says its values name. See [`ExtractRule::target`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct RuleTarget {
-    /// The entity type the values are of.
-    pub kind: String,
-    /// The relationship, on the URI's type, that links an object to them.
-    pub relation: String,
-}
+// -------------------------------------------------------------------- events
 
-// ------------------------------------------------------------------ mappings
-
-/// One value an item carried, and what the classifier made of it.
+/// One story as a crawl collected it — the only thing a crawl produces.
 ///
-/// This is the review queue and the training set in one table: a row is
-/// written when a value is first seen on a URI, decided by the classifier or
-/// left as a proposal, and a reviewer — a person, or an agent over MCP —
-/// marks it `valid` or not, naming the target it should have had. Reviewed
-/// rows are what the classifier is trained on. See `rssa_core::classify`.
+/// A fixed shape, kept small on purpose: the URL, the headline, the summary,
+/// the publisher's date, when it was collected and last changed, and `extra`
+/// for everything else a downloader or an extraction rule adds — the body,
+/// the byline, the language, the categories, the enclosures. Nothing here is
+/// declared anywhere but here.
+///
+/// **The URL is the identity.** Canonicalized — tracking parameters off,
+/// host lowercased, fragment and trailing slash dropped — and unique across
+/// the table, so the same story from two polls, or from two feeds, is one
+/// event. A story with no URL is not an event.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Mapping {
-    pub id: MappingId,
-    /// The property of the source object the value came from.
-    pub property: String,
-    /// The value as extracted.
-    pub input: String,
-    /// The kind of the objects the value was seen on.
-    pub source_kind: String,
-    /// The objects the value was seen on, most recent last.
+pub struct Event {
+    /// The URI whose crawl collected it, most recently.
+    pub uri: UriId,
+    pub domain: DomainId,
+    pub url: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<String>,
+    /// When the site says it was published.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<DateTime<Utc>>,
+    /// When a crawl last collected it — our clock.
+    pub collected: DateTime<Utc>,
+    /// When the site says it was last modified. Only when the site says so,
+    /// and only when that differs from `published`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<DateTime<Utc>>,
+    /// Everything else, as JSON, nested where it needs to be: what a
+    /// downloader knew (`content`, `author`, `guid`, `categories`, `media`),
+    /// what a stage found (`lang`), and what an extraction rule pulled out of
+    /// the page, under the name the rule gave it.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
+    /// Which downloaders contributed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provenance: Vec<String>,
     #[serde(default)]
-    pub sources: Vec<ObjectId>,
-    /// How many times the value was seen on this URI.
-    pub count: u64,
-    /// Where it was seen. Cleared, not deleted, when the site or URI goes:
-    /// the review is still a lesson.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub domain: Option<DomainId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uri: Option<UriId>,
-    /// The topics the value was seen with, counted.
+    pub read: bool,
     #[serde(default)]
-    pub topics: Vec<TopicFreq>,
-    /// What the classifier did.
-    pub decision: MappingDecision,
-    /// The nearest stored objects when the row was written, best first, for
-    /// a reviewer to pick from.
-    #[serde(default)]
-    pub candidates: Vec<Candidate>,
-    /// The object the value maps to: chosen by the classifier, or by the
-    /// reviewer. Absent on a proposal and on a value that names nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<ObjectId>,
-    /// The target's kind. On a proposal, the kind the classifier predicts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    /// The relationship from the source object to the target. On a proposal,
-    /// the one the classifier predicts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relation: Option<String>,
-    /// The classifier's probability for its decision, 0 to 1.
-    pub score: f32,
-    /// The reviewer's verdict. `None` is unreviewed.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub valid: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reviewed_at: Option<DateTime<Utc>>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub starred: bool,
+    /// Whether this event is good. True unless a stage or a reviewer says
+    /// otherwise — the `validate` stage marks what fails a URI's checks, and
+    /// a person can overrule either way.
+    #[serde(default = "yes")]
+    pub valid: bool,
 }
 
-/// A topic and how often a value was seen with it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TopicFreq {
-    pub name: String,
-    pub freq: u32,
+fn yes() -> bool {
+    true
 }
 
-/// A stored object the classifier considered, with its similarity.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Candidate {
-    pub object: ObjectId,
-    pub kind: String,
-    /// Cosine similarity, 0 to 1.
-    pub score: f32,
-}
-
-/// What the classifier did with a value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum MappingDecision {
-    /// Left for a reviewer. Nothing was written to the objects.
-    Proposed,
-    /// Linked to an existing object.
-    Mapped,
-    /// A new object was made for it and linked.
-    Created,
-    /// The value names nothing — a reviewer said so.
-    None,
-}
-
-impl MappingDecision {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Proposed => "proposed",
-            Self::Mapped => "mapped",
-            Self::Created => "created",
-            Self::None => "none",
+impl Event {
+    /// An event with nothing but its coordinates, for the assembly and for
+    /// tests to fill.
+    pub fn new(uri: UriId, domain: DomainId, now: DateTime<Utc>) -> Self {
+        Event {
+            uri,
+            domain,
+            url: String::new(),
+            title: String::new(),
+            summary: None,
+            published: None,
+            collected: now,
+            modified: None,
+            extra: BTreeMap::new(),
+            provenance: Vec::new(),
+            read: false,
+            starred: false,
+            valid: true,
         }
     }
 
-    pub fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "proposed" => Self::Proposed,
-            "mapped" => Self::Mapped,
-            "created" => Self::Created,
-            "none" => Self::None,
-            _ => return None,
-        })
+    /// An `extra` value as text, for the many readers that only want text.
+    pub fn text(&self, name: &str) -> Option<&str> {
+        self.extra.get(name).and_then(|v| v.as_str())
     }
-}
 
-/// A reviewer's verdict on a [`Mapping`].
-///
-/// `valid: true` needs to say what the value means: an existing `target`, or
-/// a `kind` and `relation` to create one of. Naming a target whose kind the
-/// catalog allows no relationship to is refused, not stored — a row that
-/// cannot be applied would only teach the classifier to propose it again.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Review {
-    pub valid: bool,
-    /// The object the value names.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub target: Option<ObjectId>,
-    /// The kind to create, when no object exists yet.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    /// The relationship from the source object. Optional when the catalog
-    /// has exactly one from the source's kind to the target's.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relation: Option<String>,
-}
+    /// Set an `extra` value as text. An empty value removes it, so a stage
+    /// that found nothing leaves nothing.
+    pub fn set_text(&mut self, name: &str, value: impl Into<String>) {
+        let value = value.into();
+        if value.trim().is_empty() {
+            self.extra.remove(name);
+        } else {
+            self.extra
+                .insert(name.to_string(), serde_json::Value::String(value));
+        }
+    }
 
-/// Which mappings to list.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MappingFilter {
-    /// `unreviewed`, `valid` or `invalid`. Absent lists all.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub decision: Option<MappingDecision>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub property: Option<String>,
-    #[serde(default)]
-    pub limit: usize,
-    #[serde(default)]
-    pub offset: usize,
-}
+    /// An `extra` value as a list of strings.
+    pub fn list(&self, name: &str) -> Vec<&str> {
+        match self.extra.get(name) {
+            Some(serde_json::Value::Array(items)) => {
+                items.iter().filter_map(|i| i.as_str()).collect()
+            }
+            Some(serde_json::Value::String(s)) => vec![s.as_str()],
+            _ => Vec::new(),
+        }
+    }
 
-/// The classifier's state: its models and the size of its queue.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct ClassifierStatus {
-    /// The vector space objects and mappings are currently embedded in.
-    pub space: String,
-    pub models: Vec<crate::classify::Model>,
-    pub unreviewed: u64,
-    pub valid: u64,
-    pub invalid: u64,
-    /// Objects with no vector in the current space, which a reindex would
-    /// embed.
-    pub unembedded: u64,
-}
+    pub fn content(&self) -> Option<&str> {
+        self.text("content")
+    }
 
-/// What one training run did.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TrainReport {
-    /// One entry per decision the classifier makes.
-    pub outcomes: Vec<TrainOutcome>,
-}
+    pub fn author(&self) -> Option<&str> {
+        self.text("author")
+    }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct TrainOutcome {
-    pub decision: crate::classify::Decision,
-    /// Reviewed rows that could be used.
-    pub samples: usize,
-    /// Held-out accuracy of the new fit, when there was one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub accuracy: Option<f32>,
-    /// Whether the new fit replaced the live model.
-    pub promoted: bool,
-    /// Why not, in words, when it did not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
+    pub fn lang(&self) -> Option<&str> {
+        self.text("lang")
+    }
 
-// -------------------------------------------------------------------- events
-
-/// One story as a crawl collected it: the URL, the headline, the summary
-/// and the dates, before anything was made of it.
-///
-/// An event is what a feed *said*, kept as said. The object it became is
-/// found by `key`, which is the same item key `object.key` carries, so an
-/// event is never orphaned by an object's deletion and never has to be
-/// re-pointed. One event per story; a second collection of the same story
-/// updates `collected` and whatever the feed changed.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Event {
-    /// The item key — the same key the object stored from it carries.
-    pub key: String,
-    /// The URI whose crawl collected it, most recently.
-    pub uri: UriId,
-    pub url: String,
-    pub title: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub summary: Option<String>,
-    /// When the publisher says it was published.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published: Option<DateTime<Utc>>,
-    /// When a crawl last collected it.
-    pub collected: DateTime<Utc>,
-    pub created: DateTime<Utc>,
-    pub updated: DateTime<Utc>,
-}
-
-/// An event as the assembly hands it to the store.
-#[derive(Debug, Clone, PartialEq)]
-pub struct NewEvent {
-    pub key: String,
-    pub url: String,
-    pub title: String,
-    pub summary: Option<String>,
-    pub published: Option<DateTime<Utc>>,
+    pub fn categories(&self) -> Vec<&str> {
+        self.list("categories")
+    }
 }

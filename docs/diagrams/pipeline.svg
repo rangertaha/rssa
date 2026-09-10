@@ -52,8 +52,8 @@
       <path class="ah-m" d="M 0 0 L 10 5 L 0 10 z" fill="#656d76"/>
     </marker>
   </defs>
-  <title id="t">Fan-out, merge, and the stage chain</title>
-  <desc id="d">One URI is fetched by several downloaders; their items converge on a merge step that folds them into one set, which then crosses the pipeline stages.</desc>
+  <title id="t">Fan-out, assembly, and the stage chain</title>
+  <desc id="d">One URI is fetched by several downloaders; their items are assembled into events, one per URL, and the new ones cross the pipeline stages.</desc>
 
   <text class="lane" x="24" y="34">ONE URI, SEVERAL DOWNLOADERS</text>
 
@@ -87,8 +87,8 @@
   <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 330 258 L 373 271"/>
 
   <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="470" y="150" width="120" height="52" rx="8"/>
-  <text class="lbl" x="530" y="172" text-anchor="middle">MERGE</text>
-  <text class="xs" x="530" y="189" text-anchor="middle">by identity</text>
+  <text class="lbl" x="530" y="172" text-anchor="middle">ASSEMBLE</text>
+  <text class="xs" x="530" y="189" text-anchor="middle">one event per URL</text>
 
   <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 410 94 C 448 94 448 166 466 166"/>
   <path class="flow-a" fill="none" stroke="#0969da" stroke-width="2" d="M 410 126 C 448 126 448 172 466 172"/>
@@ -113,13 +113,13 @@
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="24"  y="368" width="118" height="34" rx="6"/>
   <text class="lbl mono" x="83"  y="390" text-anchor="middle">normalize</text>
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="176" y="368" width="118" height="34" rx="6"/>
-  <text class="lbl mono" x="235" y="390" text-anchor="middle">fingerprint</text>
+  <text class="lbl mono" x="235" y="390" text-anchor="middle">language</text>
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="328" y="368" width="118" height="34" rx="6"/>
-  <text class="lbl mono" x="387" y="390" text-anchor="middle">dedupe</text>
+  <text class="lbl mono" x="387" y="390" text-anchor="middle">extract</text>
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="480" y="368" width="118" height="34" rx="6"/>
-  <text class="lbl mono" x="539" y="390" text-anchor="middle">language</text>
+  <text class="lbl mono" x="539" y="390" text-anchor="middle">fields</text>
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="632" y="368" width="118" height="34" rx="6"/>
-  <text class="lbl mono" x="691" y="390" text-anchor="middle">topics</text>
+  <text class="lbl mono" x="691" y="390" text-anchor="middle">validate</text>
   <rect class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" x="784" y="368" width="92" height="34" rx="6"/>
   <text class="lbl" x="830" y="390" text-anchor="middle">stored</text>
 
@@ -129,6 +129,6 @@
   <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 602 385 L 628 385"/>
   <path class="flow" fill="none" stroke="#8c959f" stroke-width="1.6" d="M 754 385 L 780 385"/>
 
-  <text class="xs" x="24" y="426">Order matters: fingerprint must follow normalize, or one story reached by two URLs would hash twice; dedupe must follow</text>
-  <text class="xs" x="24" y="440">fingerprint, since that is what it compares. Language and topics come last so their cost is only paid on genuinely new items.</text>
+  <text class="xs" x="24" y="426">Identity is settled before any stage runs: the assembly drops URLs the store already holds, so every stage only pays for new events.</text>
+  <text class="xs" x="24" y="440">normalize and language are the default chain; extract, fields and validate are opt-in, and fields must follow extract, whose page it reads.</text>
 </svg>

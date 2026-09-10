@@ -22,31 +22,26 @@
 //! the page gives the full body — so this grouped items by identity and folded
 //! each group.
 //!
-//! `Objects::upsert` does that now, by `key`, at the store. It has to: a
+//! `Events::store` does that now, by URL, at the store. It has to: a
 //! contribution arriving next week cannot be folded in memory, and having both
 //! meant one article merged differently depending on whether its two sources
 //! arrived in the same run. Contributions now flow through and meet at the
 //! store, on the single code path every later contribution takes.
 //!
-//! # What it does do: key and deduplicate ITEMS
+//! # What it does do: build events and drop what is already stored
 //!
-//! Between a downloader's raw item and the object the pipeline receives there
-//! is an item — normalized values under the type's property names — and that
-//! is where identity is settled. Each item is keyed
-//! ([`rssa_plugins::item::key`]) and the store is asked, once per run, which
-//! of those keys this URI has already stored. Those are dropped here, before
-//! anything becomes an object, so the pipeline's stages and the exporters only
-//! ever see what is new. This used to be two stages on objects, and every
-//! stage before `dedupe` was paid for on items about to be thrown away.
+//! A downloader's raw item becomes an event here (`to_event`), and the
+//! event's URL is its identity. The store is asked, once per run, which of
+//! those URLs it already holds. Those are dropped here, before anything
+//! reaches a stage, so the pipeline and the exporters only ever see what is
+//! new. This used to be two stages, and every stage before `dedupe` was paid
+//! for on items about to be thrown away.
 
 use chrono::Utc;
 use rssa_core::bus::{Event, EventBus, SchedulerCmd};
-use rssa_core::entity::{Catalog, PropertyValue};
-use rssa_core::model::Object;
-use rssa_core::model::{DomainId, ExtractRule, RawItem, RunStatus, UriId};
+use rssa_core::model::{DomainId, Event as Collected, ExtractRule, RawItem, RunStatus, UriId};
 use rssa_core::plugin::{Batch, BatchStats};
-use rssa_plugins::item::{Identity, Item};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
@@ -67,7 +62,7 @@ use uuid::Uuid;
 /// What is left is assembly, and it is genuinely necessary: a URI naming
 /// `-d feed -d html` produces two outcomes, and the run's status depends on
 /// both. Merging is no longer part of it — two contributions to one article
-/// now meet at the store, where `Objects::upsert` folds them by key.
+/// now meet at the store, where `Events::store` folds them by URL.
 pub struct Assembly {
     uri: UriId,
     domain: DomainId,
@@ -92,17 +87,14 @@ pub struct Assembly {
     /// Set when at least one downloader answered 304.
     any_not_modified: bool,
     started: std::time::Instant,
-    /// What goes into an item's key.
-    identity: Identity,
 }
 
 impl Assembly {
-    pub fn new(uri: UriId, domain: DomainId, expected: usize, identity: Identity) -> Self {
+    pub fn new(uri: UriId, domain: DomainId, expected: usize) -> Self {
         Self {
             uri,
             domain,
             expected,
-            identity,
             contributions: Vec::new(),
             errors: Vec::new(),
             all_cancelled: true,
@@ -224,7 +216,6 @@ impl Assembly {
             any_not_modified,
             started,
             expected,
-            identity,
         } = self;
 
         // Did EVERY downloader fail, or only some of them?
@@ -246,15 +237,12 @@ impl Assembly {
             .iter()
             .map(|(_, items)| items.len() as u64)
             .sum();
-        // Read per batch from the store, like everything else derived, so a
-        // type written at runtime takes effect without a restart.
-        let catalog = store.types();
         let now = Utc::now();
         // The URI's own extraction rules, once per run. They run HERE, on the
-        // document the downloader handed over, before the item is keyed: a
-        // rule that reads the canonical URL out of the page is what the key
-        // should be made from, and a rule that resolves a relative path needs
-        // the link as published, not as canonicalized.
+        // document the downloader handed over, before the event is keyed by
+        // its URL: a rule that reads the canonical URL out of the page is
+        // what the identity should be made from, and a rule that resolves a
+        // relative path needs the link as published, not as canonicalized.
         let rules = match store.uris().get(&source).await {
             Ok(Some(uri)) => uri.extract_rules,
             Ok(None) => Vec::new(),
@@ -263,39 +251,8 @@ impl Assembly {
                 Vec::new()
             }
         };
-        let mut extracted = extract_all(contributions, &rules, &catalog, now);
-        for each in &mut extracted {
-            each.key = rssa_plugins::item::key(&each.item, &source, &identity);
-        }
-
-        // What was collected, as collected — BEFORE duplicates are dropped,
-        // because a story seen again is a story collected again, and the
-        // event's `collected` is what says so. One row per key; the store
-        // refreshes an existing one. Never fails the run: what arrived is
-        // still made into objects.
-        let collected: Vec<rssa_core::model::NewEvent> = extracted
-            .iter()
-            .map(|each| {
-                let d =
-                    rssa_core::derive::derive_fields(&catalog, &each.item.kind, &each.item.fields);
-                rssa_core::model::NewEvent {
-                    key: each.key.clone(),
-                    url: d.url,
-                    title: d.name,
-                    summary: d.summary,
-                    published: d.published_at,
-                }
-            })
-            .collect();
-        if let Err(e) = store.events().record(&source, &collected, now).await {
-            tracing::warn!(source = %source, "could not record what was collected: {e}");
-        }
-
-        let duplicates = drop_stored(store, &source, &mut extracted).await;
-        let mut items: Vec<Object> = extracted
-            .into_iter()
-            .map(|each| to_object(each, now, &catalog))
-            .collect();
+        let mut items = events_of(contributions, &rules, &source, &domain, now);
+        let duplicates = drop_stored(store, &source, &mut items, now).await;
 
         // The site's own language, when it has one, before the pipeline runs.
         //
@@ -312,7 +269,7 @@ impl Assembly {
         // what the site is known to publish in, then detection. Each is more
         // specific evidence than the next, and detection is the fallback for a
         // site nobody has told us about — which is what it is genuinely good
-        // at. The `language` stage skips an object that already has a `lang`,
+        // at. The `language` stage skips an event that already has a `lang`,
         // so setting it here is all this takes.
         //
         // Read per batch rather than cached: a lane holding its own copy of
@@ -573,7 +530,11 @@ async fn register_discovered(
 /// Failures are logged and dropped. A domain that could not be read means the
 /// `language` stage detects as it did before, which is the previous behaviour
 /// rather than a new one — the wrong thing to fail a whole batch over.
-async fn apply_site_language(store: &rssa_store::Store, domain: &DomainId, objects: &mut [Object]) {
+async fn apply_site_language(
+    store: &rssa_store::Store,
+    domain: &DomainId,
+    events: &mut [Collected],
+) {
     let lang = match store.domains().get(domain).await {
         Ok(Some(domain)) => domain.lang,
         Ok(None) => None,
@@ -585,107 +546,78 @@ async fn apply_site_language(store: &rssa_store::Store, domain: &DomainId, objec
     let Some(lang) = lang.map(|l| l.trim().to_string()).filter(|l| !l.is_empty()) else {
         return;
     };
-
-    for object in objects {
+    for event in events {
         // A feed that declared its own language keeps it. That is the most
         // specific evidence there is: the publisher said so, about this feed.
-        if object.text("lang").is_some() {
+        if event.lang().is_some() {
             continue;
         }
-        object.set_text("lang", lang.clone());
+        event.set_text("lang", lang.clone());
     }
 }
 
-/// One downloader's item, keyed and waiting to become an object.
-pub struct Extracted {
-    pub item: Item,
-    /// Set by the assembly once every item is in hand; empty until then.
-    pub key: String,
-    /// Which downloader produced it.
-    pub downloader: String,
-    /// Which rule wrote each field, as `kind:selector`, for the fields a rule
-    /// wrote.
-    pub property_source: BTreeMap<String, String>,
-    /// `media` and anything a plugin added. Not declared properties, so not
-    /// on the item — `extra` is the untyped scratch space for values the
-    /// catalog does not describe.
-    pub extra: BTreeMap<String, serde_json::Value>,
-}
-
-/// Every downloader's raw items, as items, in the order they arrived.
+/// Every downloader's raw items, as events, in the order they arrived.
 ///
-/// The order is not incidental: it decides which contribution `upsert` sees
-/// first, and therefore which one is the incumbent the merge policy compares
-/// against.
-pub fn extract_all(
+/// The order is not incidental: it decides which contribution the store
+/// sees first, and therefore which one is the incumbent the merge policy
+/// compares against.
+pub fn events_of(
     contributions: Vec<(String, Vec<RawItem>)>,
     rules: &[ExtractRule],
-    catalog: &Catalog,
+    uri: &UriId,
+    domain: &DomainId,
     now: chrono::DateTime<Utc>,
-) -> Vec<Extracted> {
+) -> Vec<Collected> {
     contributions
         .into_iter()
         .flat_map(|(downloader, raws)| {
-            raws.into_iter().map(move |raw| {
-                let mut extra = raw.extra.clone();
-                if !raw.media.is_empty() {
-                    if let Ok(media) = serde_json::to_value(&raw.media) {
-                        extra.insert("media".to_string(), media);
-                    }
-                }
-                let (item, property_source) = to_item(raw, rules, catalog, now);
-                Extracted {
-                    item,
-                    key: String::new(),
-                    downloader: downloader.clone(),
-                    property_source,
-                    extra,
-                }
+            raws.into_iter().filter_map(move |raw| {
+                let mut event = to_event(raw, rules, uri, domain, now)?;
+                event.provenance.push(downloader.clone());
+                Some(event)
             })
         })
         .collect()
 }
 
-/// Drop what this URI has already stored, and say how many that was.
+/// Drop what this installation has already stored, and say how many that
+/// was.
 ///
-/// One query for the whole run. A key that is stored means one of two very
-/// different things, and the URI is what tells them apart:
-///
-/// - **The same source saying the same thing again.** A feed polled hourly
-///   lists the same twenty stories; those are duplicates, and dropping them
-///   is what keeps the steady state cheap.
-/// - **A second source contributing.** An article page fetched because a
-///   feed linked to it keys the same — both key on the URL — and it is not a
-///   duplicate. It is the other half of the object: the feed knows the date
-///   and the guid, the page knows the body. It goes through, and
-///   `Objects::upsert` folds it in.
+/// One query for the whole run. A story seen again is a story collected
+/// again: the stored event's `collected` moves on, and nothing else is
+/// spent on it — no stage, no exporter. A story the store has never seen
+/// goes through.
 ///
 /// A store that cannot answer is logged and treated as holding nothing. The
-/// unique index still refuses a duplicate at the store, and the exporter
-/// counts that as a duplicate rather than a failure — so the cost of a wrong
-/// answer here is work, never a lost or doubled object.
+/// store folds a second arrival into the first, so the cost of a wrong
+/// answer here is work, never a lost or doubled event.
 async fn drop_stored(
     store: &rssa_store::Store,
     uri: &UriId,
-    extracted: &mut Vec<Extracted>,
+    events: &mut Vec<Collected>,
+    now: chrono::DateTime<Utc>,
 ) -> u64 {
-    if extracted.is_empty() {
+    if events.is_empty() {
         return 0;
     }
-    let keys: Vec<String> = extracted.iter().map(|e| e.key.clone()).collect();
-    let stored: HashSet<(String, UriId)> = match store.objects().stored_by(&keys).await {
+    let urls: Vec<String> = events.iter().map(|e| e.url.clone()).collect();
+    let stored: HashSet<String> = match store.events().stored_by(&urls).await {
         Ok(rows) => rows.into_iter().collect(),
         Err(e) => {
-            tracing::warn!(source = %uri, "could not check for stored items: {e}");
+            tracing::warn!(source = %uri, "could not check for stored events: {e}");
             return 0;
         }
     };
     if stored.is_empty() {
         return 0;
     }
-    let before = extracted.len();
-    extracted.retain(|e| !stored.contains(&(e.key.clone(), uri.clone())));
-    (before - extracted.len()) as u64
+    let seen: Vec<String> = stored.iter().cloned().collect();
+    if let Err(e) = store.events().touch(uri, &seen, now).await {
+        tracing::warn!(source = %uri, "could not record a recollection: {e}");
+    }
+    let before = events.len();
+    events.retain(|e| !stored.contains(&e.url));
+    (before - events.len()) as u64
 }
 
 /// The item's own picture, if the feed named one.
@@ -695,10 +627,6 @@ async fn drop_stored(
 /// — a podcast has its artwork and its audio, a photo gallery has several —
 /// and the first is the one the publisher listed first, which is as good an
 /// answer as this can give and better than none.
-///
-/// This is the feed half of what `og:image` is for a page. Both exist because
-/// a publisher chooses one representative image per item, and until now rssa
-/// only ever read the page's.
 pub fn lead_image(media: &[rssa_core::model::Media]) -> Option<String> {
     media
         .iter()
@@ -707,7 +635,7 @@ pub fn lead_image(media: &[rssa_core::model::Media]) -> Option<String> {
         .filter(|u| !u.trim().is_empty())
 }
 
-/// When the feed says the item was last changed, as distinct from published.
+/// When the site says the item was last changed, as distinct from published.
 ///
 /// Only when the two differ. `RawItem.published` falls back to `updated` when a
 /// feed gives no publication date, so without this check an item with one date
@@ -716,332 +644,132 @@ pub fn lead_image(media: &[rssa_core::model::Media]) -> Option<String> {
 pub fn modified_at(
     published: Option<chrono::DateTime<Utc>>,
     updated: Option<chrono::DateTime<Utc>>,
-) -> Option<String> {
+) -> Option<chrono::DateTime<Utc>> {
     let updated = updated?;
-    (Some(updated) != published).then(|| updated.to_rfc3339())
+    (Some(updated) != published).then_some(updated)
 }
 
-/// `to_object` with the crawl's context stubbed out, for tests.
+/// `to_event` with the crawl's context stubbed out, for tests.
 ///
-/// The mapping from a feed item to an article is what these assert, and a URI
+/// The mapping from a feed item to an event is what these assert, and a URI
 /// id and a clock are two things a test would have to invent to reach it —
 /// inventions that then read as part of what is being tested.
-pub fn object_for_test(raw: RawItem) -> Object {
-    let now = chrono::Utc::now();
-    let catalog = rssa_core::entity::default_catalog();
-    let mut extracted = extract_all(vec![("test".to_string(), vec![raw])], &[], &catalog, now)
-        .pop()
-        .expect("one item in, one out");
-    extracted.key =
-        rssa_plugins::item::key(&extracted.item, &UriId::new("u"), &Identity::default());
-    to_object(extracted, now, &catalog)
+pub fn event_for_test(raw: RawItem) -> Option<Collected> {
+    to_event(
+        raw,
+        &[],
+        &UriId::new("u"),
+        &DomainId::new("d"),
+        chrono::Utc::now(),
+    )
 }
 
-/// A downloader's fixed vocabulary, as an item — after the URI's rules.
+/// A downloader's fixed vocabulary, as an event — after the URI's rules.
 ///
-/// # Why this is an item and not an object
+/// # This is the spider's parse step
 ///
 /// A `RawItem` is what every downloader produces — a feed entry, a scraped
-/// page, a JSON record all arrive shaped the same way, because a parser has to
-/// target something fixed. Its fields are named for what they MEAN, and an
-/// item's keys are the property names of a type, so the mapping is one place
-/// and one place only: here.
+/// page, a JSON record all arrive shaped the same way, because a parser has
+/// to target something fixed. An event's fixed fields take what maps to
+/// them; everything else the downloader knew goes to `extra` under its own
+/// name, so nothing a downloader learned is lost and nothing has to be
+/// declared anywhere.
 ///
-/// Everything after it goes through [`rssa_plugins::item::transform`], the same
-/// door the extraction-rule path uses. That is what makes relationship keys and
-/// unknown keys work for downloaders too, rather than only for rules.
+/// # The rules run here, on the document, before the event is keyed
 ///
-/// # The rules run here, on the document, before anything is keyed
-///
-/// Extraction is what produces an item — Scrapy's shape, and the reason is
-/// identity. A URI's rules read the feed's own markup (`<content:encoded>`,
-/// else the summary): a canonical-URL rule is what the key should be computed
-/// from, and a relative path in an `img@src` must resolve against the link as
-/// published, before canonicalization drops its trailing slash. As a pipeline
-/// stage, the rules ran after the key was fixed and after the URL had been
-/// rewritten, and both of those were silently wrong. The `fields` stage
-/// remains for one thing only: a page `extract` fetched.
+/// A URI's rules read the feed's own markup (`<content:encoded>`, else the
+/// summary): a canonical-URL rule is what the identity should be made from,
+/// and a relative path in an `img@src` must resolve against the link as
+/// published, before canonicalization drops its trailing slash.
 ///
 /// # Values are normalized on the way in
 ///
 /// A feed's `<content:encoded>` is raw HTML and its `<pubDate>` is RFC 2822.
-/// A value a rule wrote was normalized as the rule matched, with the rule and
-/// the document in hand; every other value is normalized here against its
-/// target property's declared kind. Either way an item is clean before
-/// anything else sees it.
-fn to_item(
+/// The text fields are cleaned, the URL is canonicalized LAST — it is the
+/// base a rule's relative match resolves against — and an item that has no
+/// usable URL after all that is not an event, because the URL is the
+/// identity.
+fn to_event(
     raw: RawItem,
     rules: &[ExtractRule],
-    catalog: &Catalog,
+    uri: &UriId,
+    domain: &DomainId,
     now: chrono::DateTime<Utc>,
-) -> (Item, BTreeMap<String, String>) {
-    let image = lead_image(&raw.media);
-    let modified = modified_at(raw.published, raw.updated);
-    let published = raw.published.or(raw.updated).map(|d| d.to_rfc3339());
+) -> Option<Collected> {
+    use rssa_plugins::normalizers::{self, Context, Kind};
 
-    // Resolving relative URLs needs the page they came from, and a downloader's
-    // item carries its own address. Anything relative in a feed is relative to
-    // the entry's link — AS PUBLISHED, which is why this is read before the
-    // `url` normalizer has canonicalized it.
+    // Resolving relative URLs needs the page they came from, and a
+    // downloader's item carries its own address — AS PUBLISHED, which is why
+    // this is read before the URL is canonicalized.
     let base = raw.url.as_deref().and_then(|u| url::Url::parse(u).ok());
-    let ctx = rssa_plugins::normalizers::Context { base, now };
+    let ctx = Context { base, now };
+    let text = |kind: Kind, value: Option<&str>| -> Option<String> {
+        let value = value?.trim();
+        if value.is_empty() {
+            return None;
+        }
+        normalizers::normalize(kind, value, &ctx).and_then(|v| v.as_str().map(str::to_string))
+    };
 
-    let kind = rssa_core::entity::ARTICLE;
+    let mut event = Collected::new(uri.clone(), domain.clone(), now);
+    event.url = raw.url.clone().unwrap_or_default();
+    event.title = text(Kind::Text, raw.title.as_deref()).unwrap_or_default();
+    event.summary = text(Kind::Text, raw.summary.as_deref());
+    event.published = raw.published.or(raw.updated);
+    event.modified = modified_at(raw.published, raw.updated);
+    if let Some(content) = text(Kind::Text, raw.content.as_deref()) {
+        event.set_text("content", content);
+    }
+    if let Some(author) = text(Kind::String, raw.author.as_deref()) {
+        event.set_text("author", author);
+    }
+    if let Some(guid) = text(Kind::String, raw.guid.as_deref()) {
+        event.set_text("guid", guid);
+    }
+    if let Some(image) = lead_image(&raw.media).and_then(|i| text(Kind::Url, Some(&i))) {
+        event.set_text("image", image);
+    }
+    if !raw.categories.is_empty() {
+        event.extra.insert(
+            "categories".into(),
+            serde_json::Value::Array(
+                raw.categories
+                    .iter()
+                    .map(|c| serde_json::Value::String(c.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    if !raw.media.is_empty() {
+        if let Ok(media) = serde_json::to_value(&raw.media) {
+            event.extra.insert("media".into(), media);
+        }
+    }
+    for (name, value) in raw.extra {
+        event.extra.entry(name).or_insert(value);
+    }
 
-    // The document the rules read: the feed's HTML, or its summary.
+    // The document the rules read: the feed's HTML, or its summary. The
+    // rules act on the event itself — a site's rule may correct the title,
+    // and the shipped defaults fill what is still missing.
     let document = raw
         .content
         .as_deref()
         .filter(|c| !c.trim().is_empty())
         .or(raw.summary.as_deref())
-        .unwrap_or_default()
-        .to_string();
-
-    // What the feed said, on a scratch object the rules act on. Seeded so
-    // the shipped defaults fill gaps and never overwrite a feed's title with
-    // an `<h1>` from inside the body — the layering `fields::apply_rules`
-    // implements and this reuses.
-    //
-    // Seeded NORMALIZED, by each property's kind, except `url`. A feed title
-    // that is markup and nothing else cleans away to nothing, and a default
-    // that fills only what is unset must see it unset — seeded raw it was
-    // present, the default stepped aside, and the item then lost its title
-    // to normalization and was dropped. `url` stays as published because it
-    // is the base a relative match resolves against, and canonicalization
-    // drops the trailing slash a relative path needs.
-    let mut scratch = Object::empty(kind);
-    let kind_of = |name: &str| {
-        catalog
-            .get_type(kind)
-            .and_then(|t| t.properties.iter().find(|p| p.name == name))
-            .map(|p| p.kind)
-    };
-    let raw_fields: Vec<(&str, Option<String>)> = vec![
-        ("title", raw.title),
-        ("url", raw.url),
-        ("summary", raw.summary),
-        ("content", raw.content),
-        ("author", raw.author),
-        ("guid", raw.guid),
-        ("image", image),
-        ("modified_at", modified),
-        ("published_at", published),
-    ];
-    for (name, value) in &raw_fields {
-        let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) else {
-            continue;
-        };
-        if *name == "url" {
-            scratch.set_text(name, value);
-            continue;
-        }
-        match kind_of(name) {
-            Some(k) => {
-                if let Some(v) = rssa_plugins::normalizers::normalize(k, value, &ctx) {
-                    scratch.properties.insert(name.to_string(), v);
-                }
-            }
-            None => scratch.set_text(name, value),
-        }
-    }
-    if !raw.categories.is_empty() {
-        scratch.properties.insert(
-            "categories".to_string(),
-            PropertyValue::List(
-                raw.categories
-                    .iter()
-                    .map(|c| PropertyValue::Text(c.clone()))
-                    .collect(),
-            ),
-        );
-    }
+        .unwrap_or_default();
     if !document.trim().is_empty() {
-        rssa_plugins::stages::fields::apply_rules_in(catalog, rules, &document, &mut scratch);
+        rssa_plugins::stages::fields::apply_rules(rules, document, &mut event);
     }
-    let mut property_source = std::mem::take(&mut scratch.property_source);
 
-    let mut item = Item::new(kind);
-    for (name, value) in scratch.properties {
-        // ONE normalization per value. The seeded values were normalized by
-        // kind above; a value a rule wrote was normalized as the rule matched,
-        // by the same catalog. Normalizing twice is not harmless: `text`
-        // strips tags and then decodes entities, so escaped markup a first
-        // pass correctly left as text — `&lt;div&gt;` in a headline about
-        // HTML — is a tag to the second pass, and gone. Only `url` is
-        // normalized here, because it was seeded raw to serve as the base.
-        let normalized = match value {
-            PropertyValue::List(items) => serde_json::Value::Array(
-                items
-                    .into_iter()
-                    .filter_map(|v| match v {
-                        PropertyValue::Text(s) => Some(serde_json::Value::String(s)),
-                        _ => None,
-                    })
-                    .collect(),
-            ),
-            PropertyValue::Text(s) if name == "url" => {
-                match kind_of("url").and_then(|k| rssa_plugins::normalizers::normalize(k, &s, &ctx))
-                {
-                    Some(PropertyValue::Text(t)) => serde_json::Value::String(t),
-                    _ => serde_json::Value::Null,
-                }
-            }
-            PropertyValue::Text(s) => serde_json::Value::String(s),
-            PropertyValue::Int(i) => serde_json::Value::from(i),
-            PropertyValue::Float(f) => serde_json::Value::from(f),
-            PropertyValue::Bool(b) => serde_json::Value::Bool(b),
-        };
-        if normalized.is_null() {
-            // Dropped, so no rule wrote what is there.
-            property_source.remove(&name);
-        } else {
-            item.fields.insert(name, normalized);
+    // The identity, last. A rule may have replaced the URL with the page's
+    // canonical one; either way what is stored is the canonical spelling.
+    match text(Kind::Url, Some(&event.url)) {
+        Some(url) => event.url = url,
+        None => {
+            tracing::debug!(title = %event.title, "an item with no usable url is not an event");
+            return None;
         }
     }
-
-    (item, property_source)
-}
-
-/// Turn one keyed item into an object.
-///
-/// # Not built through the catalog here
-///
-/// This produces an `Object` directly rather than a `TypedObject`, because the
-/// pipeline still has to run: `normalize` rewrites the text, `fields` may
-/// replace properties outright. Validating now would check a half-made thing.
-/// The catalog gate is at the STORE, which is the last point where anything
-/// can be written and therefore the only one where the check has to hold.
-fn to_object(extracted: Extracted, now: chrono::DateTime<Utc>, catalog: &Catalog) -> Object {
-    let Extracted {
-        item,
-        key,
-        downloader,
-        property_source,
-        extra,
-    } = extracted;
-    let built = rssa_plugins::item::transform(&item, catalog);
-
-    if !built.unknown.is_empty() {
-        // A downloader producing a key the type has no place for. Not fatal —
-        // the rest of the item is fine — but it is a mapping that has fallen
-        // out of step with the catalog, and silence is how that persists.
-        tracing::debug!(
-            keys = ?built.unknown,
-            "downloader item carried keys `{}` does not declare",
-            item.kind
-        );
-    }
-
-    let mut object = built.object;
-    object.key = key;
-    object.property_source = property_source;
-    object.provenance.push(downloader);
-    object.extra = extra;
-    object.fetched_at = now;
-    object
-}
-
-#[cfg(test)]
-mod contributions_are_not_folded_here {
-    //! Two downloaders' items both leave this lane.
-    //!
-    //! # Why the fold went
-    //!
-    //! This lane used to group a run's items by identity and combine them in
-    //! memory before the pipeline saw them. `Objects::upsert` combines them
-    //! again at the store, by `key`, when a later contribution arrives — so
-    //! the same question was answered by two functions, and both files
-    //! described them as one policy.
-    //!
-    //! They had already drifted: the lane was plain "longest wins" while the
-    //! store refused to replace a body that did not look truncated. Two
-    //! contributions for one article therefore produced a different object
-    //! depending on whether they arrived together or a week apart.
-    //!
-    //! The store's is the one that has to exist — a contribution arriving next
-    //! week cannot be folded in memory — so this one is the one that goes.
-    //! Both items now flow through and meet at the store, which is the single
-    //! implementation, exercised by every path rather than by one of them.
-
-    use super::{extract_all, to_object};
-    use rssa_core::model::{Object, RawItem, UriId};
-    use rssa_plugins::item::Identity;
-
-    fn item(url: &str, content: Option<&str>) -> RawItem {
-        RawItem {
-            url: Some(url.to_string()),
-            title: Some("Fed holds rates steady".into()),
-            content: content.map(str::to_string),
-            ..Default::default()
-        }
-    }
-
-    /// The assembly's path from raw items to objects, minus the store.
-    fn merge(contributions: Vec<(String, Vec<RawItem>)>) -> Vec<Object> {
-        let now = chrono::Utc::now();
-        let catalog = rssa_core::entity::default_catalog();
-        let uri = UriId::new("u");
-        extract_all(contributions, &[], &catalog, now)
-            .into_iter()
-            .map(|mut e| {
-                e.key = rssa_plugins::item::key(&e.item, &uri, &Identity::default());
-                to_object(e, now, &catalog)
-            })
-            .collect()
-    }
-
-    #[test]
-    fn one_article_seen_by_two_downloaders_yields_two_objects() {
-        let out = merge(vec![
-            (
-                "feed".to_string(),
-                vec![item("https://example.com/a", Some("A teaser"))],
-            ),
-            (
-                "html".to_string(),
-                vec![item("https://example.com/a", Some("The whole body."))],
-            ),
-        ]);
-
-        assert_eq!(
-            out.len(),
-            2,
-            "both contributions reach the store, which is where they combine"
-        );
-        // The same key, and `upsert` folds the second into the first — the
-        // same code path a contribution arriving a week later takes.
-        assert_eq!(out[0].key, out[1].key);
-        assert_eq!(out[0].provenance, vec!["feed".to_string()]);
-        assert_eq!(out[1].provenance, vec!["html".to_string()]);
-    }
-
-    #[test]
-    fn the_order_items_arrived_in_is_the_order_they_leave_in() {
-        // Not incidental: it decides which contribution `upsert` sees first,
-        // and therefore which one is the incumbent the merge policy compares
-        // against.
-        let out = merge(vec![
-            (
-                "feed".to_string(),
-                vec![
-                    item("https://example.com/a", None),
-                    item("https://example.com/b", None),
-                ],
-            ),
-            (
-                "html".to_string(),
-                vec![item("https://example.com/c", None)],
-            ),
-        ]);
-
-        let urls: Vec<&str> = out.iter().filter_map(|o| o.text("url")).collect();
-        assert_eq!(
-            urls,
-            vec![
-                "https://example.com/a",
-                "https://example.com/b",
-                "https://example.com/c"
-            ]
-        );
-    }
+    Some(event)
 }

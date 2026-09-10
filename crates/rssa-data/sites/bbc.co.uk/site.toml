@@ -66,12 +66,12 @@ title = "UK announces sanctions on West Bank settlements prompting furious Israe
 author = "Paul Adams"
 url = "https://www.bbc.co.uk/news/articles/c4g7zen0vveo"
 lang = "en-GB"
-published_at = "2026-09-08T17:09:39.406Z"
+published = "2026-09-08T17:09:39.406Z"
 # The property that proves `*NewsArticle` matches a subtype. BBC's JSON-LD is a
 # `ReportageNewsArticle`, and `dateModified` has no other source on this page —
 # no `article:modified_time`, no itemprop — so an exact-match rule leaves this
 # empty and nothing else about the extraction changes.
-modified_at = "2026-09-08T19:11:39.033Z"
+modified = "2026-09-08T19:11:39.033Z"
 image = "https://ichef.bbci.co.uk/ace/branded_news/1200/cpsprodpb/6cd1/live/8d1d81e0-aba9-11f1-b109-879e35c24276.jpg"
 # BBC declares a dozen `rel="icon"` links at ascending sizes and the rule takes
 # the first, which is the smallest. Fine for a favicon beside a headline, and

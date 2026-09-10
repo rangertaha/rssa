@@ -17,7 +17,7 @@ static META: PluginMeta = PluginMeta {
     name: NAME,
     kind: PluginKind::Exporter,
     version: env!("CARGO_PKG_VERSION"),
-    description: "Writes one JSON object per item, to a file or stdout",
+    description: "Writes one JSON object per event, to a file or stdout",
 };
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -43,16 +43,13 @@ impl JsonlExporter {
         }
     }
 
-    fn line(&self, object: &rssa_core::model::Object) -> Result<String> {
-        let mut value = serde_json::to_value(object)
-            .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing an object: {e}")))?;
+    fn line(&self, event: &rssa_core::model::Event) -> Result<String> {
+        let mut value = serde_json::to_value(event)
+            .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing an event: {e}")))?;
         if !self.options.include_content {
-            // `content` is a declared property now, so it lives inside
-            // `properties` rather than at the top level. Removing the old key
-            // would have quietly stopped excluding anything — the option would
-            // still be there, still be documented, and no longer do a thing.
-            if let Some(properties) = value.get_mut("properties").and_then(|p| p.as_object_mut()) {
-                properties.remove("content");
+            // The body lives in `extra`, under `content`.
+            if let Some(extra) = value.get_mut("extra").and_then(|p| p.as_object_mut()) {
+                extra.remove("content");
             }
         }
         Ok(value.to_string())
@@ -90,12 +87,12 @@ where
 #[async_trait]
 impl Exporter for JsonlExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        if batch.objects.is_empty() {
+        if batch.events.is_empty() {
             return Ok(ExportReport::default());
         }
 
         let mut payload = String::new();
-        for item in &batch.objects {
+        for item in &batch.events {
             payload.push_str(&self.line(item)?);
             payload.push('\n');
         }
@@ -123,7 +120,7 @@ impl Exporter for JsonlExporter {
             write_out(file, &payload, "writing items").await?;
         }
 
-        Ok(ExportReport::exported(batch.objects.len()))
+        Ok(ExportReport::exported(batch.events.len()))
     }
 
     async fn flush(&self) -> Result<()> {

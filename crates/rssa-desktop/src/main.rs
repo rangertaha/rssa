@@ -53,7 +53,7 @@ struct Status {
     feeds: usize,
     /// Feeds that are failing or backed off — the number worth a colour.
     unhealthy: usize,
-    objects: u64,
+    events: u64,
     /// `None` while the engine is answering; `Some` when it is not.
     error: Option<String>,
     /// True when this engine was already running and the app joined it, rather
@@ -90,7 +90,7 @@ impl Running {
                     address,
                     feeds: 0,
                     unhealthy: 0,
-                    objects: 0,
+                    events: 0,
                     error: Some(e.to_string()),
                     attached: self.shutdown.is_none(),
                 }
@@ -99,9 +99,9 @@ impl Running {
 
         let unhealthy = feeds.iter().filter(|f| f.status.is_unhealthy()).count();
         // The store's own total, not a sum over feeds: a story two feeds
-        // carry is one object, and each feed's count says it found it.
-        let objects = match self.client.stats().await {
-            Ok(metrics) => metrics.objects_total,
+        // carry is one event, and each feed's count says it collected it.
+        let events = match self.client.stats().await {
+            Ok(metrics) => metrics.events_total,
             Err(_) => 0,
         };
 
@@ -109,7 +109,7 @@ impl Running {
             address,
             feeds: feeds.len(),
             unhealthy,
-            objects,
+            events,
             error: None,
             attached: self.shutdown.is_none(),
         }
@@ -120,16 +120,16 @@ impl Running {
         serde_json::to_value(feeds).map_err(|e| e.to_string())
     }
 
-    async fn objects(&self) -> Result<serde_json::Value, String> {
-        let objects = self
+    async fn events(&self) -> Result<serde_json::Value, String> {
+        let events = self
             .client
-            .objects(&rssa_client::ObjectQuery {
+            .events(&rssa_client::EventQuery {
                 limit: 50,
                 ..Default::default()
             })
             .await
             .map_err(|e| e.to_string())?;
-        serde_json::to_value(objects).map_err(|e| e.to_string())
+        serde_json::to_value(events).map_err(|e| e.to_string())
     }
 
     async fn add_feed(&self, url: &str) -> Result<(), String> {
@@ -173,8 +173,8 @@ async fn feeds(state: State<'_, Arc<Running>>) -> Result<serde_json::Value, Stri
 }
 
 #[tauri::command]
-async fn objects(state: State<'_, Arc<Running>>) -> Result<serde_json::Value, String> {
-    state.objects().await
+async fn events(state: State<'_, Arc<Running>>) -> Result<serde_json::Value, String> {
+    state.events().await
 }
 
 #[tauri::command]
@@ -241,7 +241,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             status,
             feeds,
-            objects,
+            events,
             add_feed,
             fetch_now,
             remove_feed

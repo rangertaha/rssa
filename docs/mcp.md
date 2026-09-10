@@ -3,7 +3,7 @@
 ![rssa system architecture](diagrams/architecture.svg)
 
 `rssa mcp` speaks the [Model Context Protocol] over stdin and stdout, so an AI
-agent can read what rssa has collected and manage what it collects. It is
+agent can read the events rssa has collected and manage what it collects. It is
 another client of the same [HTTP API](api.md) — the picture above does not
 change, an MCP client is simply one more box on the left. Nothing about it
 touches the database directly, and it can do exactly what a person at the
@@ -46,7 +46,7 @@ protocol and carries nothing else. `RSSA_LOG=debug` turns them up.
 rssa mcp --read-only
 ```
 
-serves only the ten tools that read. Use it when the agent's job is to
+serves only the nine tools that read. Use it when the agent's job is to
 summarise, search or report and it has no business changing what is tracked.
 
 The filter is the tools' own `readOnlyHint` annotation — the one the protocol
@@ -63,19 +63,22 @@ Reading, all available under `--read-only`:
 
 | Tool | What it does |
 |---|---|
-| `list_feeds` | The tracked feeds, with schedules, health and object counts. Narrow by `domain`, `status`, `filter` |
+| `list_feeds` | The tracked feeds, with schedules, health and event counts. Narrow by `domain`, `status`, `filter` |
 | `get_feed` | One feed in full, including its extraction rules and last error |
 | `feed_runs` | Recent fetches of a feed: when, how long, what came back, what failed |
 | `list_domains` | The sites feeds have been found on |
-| `list_objects` | Stored objects, newest first, by `kind`, `feed`, `topic`, `unread`, `starred`, with `limit`/`offset` |
-| `get_object` | One object in full, with every property, its topics and its provenance |
-| `search` | Ranked full-text search, optionally within a topic |
-| `list_topics` | The topic vocabulary: names, slugs, descriptions |
+| `list_events` | Collected events, most recent first, by `feed`, `domain`, `unread`, `starred`, with `limit`/`offset` |
+| `get_event` | One event in full, by URL: title, summary, dates, `extra` (body, byline, language, whatever the rules found) |
+| `search` | Ranked full-text search over titles and summaries |
 | `list_plugins` | The downloader, stage and exporter plugins this build has |
 | `stats` | Counters, queue depths and health for the running daemon |
-| `list_mappings` | The review queue: values items carried and what the [classifier](classifier.md) made of each, with the nearest candidates |
-| `get_mapping` | One mapping in full: where it was seen, its topics, its candidates, the prediction |
-| `classifier` | The models — trained or not, on how many reviews, how accurate — and the queue's size |
+
+An event is addressed by its URL — the one `list_events` and `search` report —
+and a feed by URL or id, so an agent never has to look up an id before acting
+on something it has already seen. `get_event` returns the whole row: `title`,
+`summary`, the dates, `provenance`, the flags, and `extra`, which holds the
+body, byline, language, categories and anything the feed's extraction rules
+pulled out.
 
 Writing:
 
@@ -87,20 +90,15 @@ Writing:
 | `fetch_feed` | Fetch now, ignoring the schedule and any backoff |
 | `scan_domain` | Discover the feeds a site advertises and track them |
 | `set_domain_enabled` | Switch a whole site, and every feed beneath it |
-| `set_object_flags` | Mark an object read/unread and starred/unstarred; the two are independent |
-| `tag_object`, `untag_object` | Put a topic on an object, or take it off |
-| `review_mapping` | Say what a value means: `valid` with a `target` or a `kind` (+`relation`), or `valid: false`. Applied at once; refused if the catalog cannot apply it |
-| `train_classifier` | Refit the classifier on every reviewed mapping; a fit replaces the live model only if it is not worse held-out |
-| `create_topic`, `describe_topic`, `rename_topic` | Manage the vocabulary. A rename keeps every object's tag |
+| `set_event_flags` | Mark an event read/unread, starred/unstarred, valid/invalid; the three are independent |
 
 Destructive — these delete data, and are annotated `destructiveHint` so a client
 can ask before running them:
 
 | Tool | What it does |
 |---|---|
-| `remove_feed` | Stop tracking a feed **and delete the objects only it found** — one another feed also found, or an article elsewhere still links to, stays |
-| `remove_domain` | Remove a site and every feed beneath it, and the objects only those feeds found |
-| `remove_topic` | Delete a topic and take it off every object carrying it |
+| `remove_feed` | Stop tracking a feed **and delete the events it collected** |
+| `remove_domain` | Remove a site, every feed beneath it, and the events those feeds collected |
 
 ## Errors
 

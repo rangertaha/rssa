@@ -71,16 +71,12 @@ impl UriUpdate {
 const SELECT_URI: &str = "SELECT *, \
      array::len((SELECT VALUE id FROM subscription \
                  WHERE uri = $parent.id AND state = 'active')) > 0 AS push_active, \
-     array::len(->found) AS object_count";
+     array::len((SELECT VALUE id FROM event WHERE uri = $parent.id)) AS event_count";
 
-/// `object_count` is **derived**: the number of `found` edges, counted per
-/// read. It was a column, raised on the fetch path by what a run created,
-/// raised on the import path by what an import carried, and lowered by
-/// retention by what a URI found — three writers that had to agree on what
-/// the number meant, and did not: a feed that re-sighted a shared story lost
-/// a count it never gained, and a person promotion sighted from a feed was
-/// never counted but was always decremented. One definition, computed where
-/// it is read, cannot drift.
+/// `event_count` is **derived**: the events whose latest collection was this
+/// URI, counted per read over the `event_uri` index. A stored counter has to
+/// be raised and lowered by every writer and they drift; one definition,
+/// computed where it is read, cannot.
 ///
 /// The same projection on a `CREATE` or `UPDATE`'s `RETURN`.
 ///
@@ -92,7 +88,7 @@ const SELECT_URI: &str = "SELECT *, \
 const RETURN_URI: &str = "RETURN *, \
      array::len((SELECT VALUE id FROM subscription \
                  WHERE uri = $this.id AND state = 'active')) > 0 AS push_active, \
-     array::len(->found) AS object_count";
+     array::len((SELECT VALUE id FROM event WHERE uri = $this.id)) AS event_count";
 
 pub struct Uris<'a> {
     store: &'a Store,
@@ -591,62 +587,20 @@ impl<'a> Uris<'a> {
         Ok(())
     }
 
-    /// Delete a URI and everything that hangs off it.
+    /// Delete a URI and everything keyed on it.
     ///
-    /// # Four tables, and three of them were wrong
-    ///
-    /// This said `DELETE item`, and migration 10 removed the `item` table. A
-    /// missing table aborts the transaction, so the whole cascade failed and
-    /// **deleting a feed did nothing at all** — `DELETE /api/v1/feeds/{id}`
-    /// returned an error about a table nobody had heard of. Nothing caught it
-    /// because no test deleted a URI; this one now does.
-    ///
-    /// `link` is here because a `RELATION` table is not cascaded either, and
-    /// promotion means an article has edges as a matter of course now. An edge
-    /// left behind points at a record that no longer exists, which the graph
-    /// says cannot happen.
-    ///
-    /// # Which objects go with it
-    ///
-    /// The ones **nothing else holds**. Where an object was found is a
-    /// `found` edge, and an object has one per URI whose crawl reached it: a
-    /// story carried by two feeds, a person named in bylines on two sites.
-    /// Deleting one of those URIs removes its edge and keeps the object,
-    /// because someone else still holds it; deleting the last removes the
-    /// object, because nothing does. That answers, precisely, the question a
-    /// previous version of this had to guess at — it never deleted a promoted
-    /// person at all, for fear of taking somebody else's byline with it, and
-    /// left the ones nobody else had for a sweep that did not exist.
-    ///
-    /// A `link` holds too. A person this URI's crawl promoted, from an
-    /// article another feed also carries, has one `found` edge — the second
-    /// feed's contribution was `Unchanged` and promoted nothing — and the
-    /// article's `authored_by` edge is what says they are still wanted. So an
-    /// object goes only when no URI found it AND no surviving object links to
-    /// it, in two passes: the second catches what the first pass's deletions
-    /// released, which is as deep as promotion ever links.
+    /// Its events go with it — an event points at the URI that collected it
+    /// — and so do its rules, runs, observations and subscription, from the
+    /// one list `repo::URI_DEPENDENTS`. Children discovered under it are
+    /// detached, not deleted: they may live under another domain.
     pub async fn delete(&self, id: &UriId) -> Result<()> {
         self.store
             .db()
             .query(atomic(&format!(
-                // What this URI found; then its edges go; then whatever it
-                // found that nobody else did goes, with every edge touching
-                // it; then everything else keyed on the URI. Both lists come
-                // from `repo::OBJECT_EDGES` / `repo::URI_DEPENDENTS` rather
-                // than being spelled out here — see those constants for the
-                // two tables this cascade silently stopped covering when they
-                // were added, and the guard that now makes that impossible.
-                "LET $mine = (SELECT VALUE out FROM found
-                              WHERE in = type::record($tb, $id));
-                 DELETE found WHERE in = type::record($tb, $id);
-                 {sweep}
-                 {dependents}
-                 {detach}
+                "{dependents}
                  UPDATE uri SET parent = NONE WHERE parent = type::record($tb, $id);
                  DELETE type::record($tb, $id);",
-                sweep = crate::repo::sweep_unheld("$mine"),
                 dependents = crate::repo::uri_dependents("= type::record($tb, $id)"),
-                detach = crate::repo::uri_detach("= type::record($tb, $id)"),
             )))
             .bind(("tb", table::URI))
             .bind(("id", id.0.clone()))

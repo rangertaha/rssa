@@ -23,21 +23,18 @@
 //! object without one. Both halves are pinned: the channel does not read the
 //! key, and it does not change when the key is present.
 
-use rssa_core::model::Object;
+use rssa_core::model::{DomainId, Event, UriId};
 use rssa_core::plugin::Batch;
 
-fn article(url: &str) -> Object {
-    let mut object = Object::empty("article");
-    object.set_text("url", url.to_string());
-    object
+fn article(url: &str) -> Event {
+    let mut event = Event::new(UriId::new("u"), DomainId::new("d"), chrono::Utc::now());
+    event.url = url.to_string();
+    event
 }
 
 #[test]
 fn the_markup_key_does_not_depend_on_the_key() {
-    // An object with no key at all — what a stage would have seen when the
-    // key was a stage's to write.
     let object = article("https://example.com/story");
-    assert!(object.key.is_empty(), "the premise: nothing has set a key");
 
     assert_eq!(
         Batch::markup_key(&object),
@@ -57,14 +54,14 @@ fn what_extract_writes_is_what_fields_reads() {
         run_id: uuid::Uuid::nil(),
         uri: rssa_core::model::UriId::new("u"),
         domain: rssa_core::model::DomainId::new("d"),
-        objects: vec![object],
+        events: vec![object],
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),
     };
 
     // What `extract` does with a page it fetched.
-    let written = Batch::markup_key(&batch.objects[0]).to_string();
+    let written = Batch::markup_key(&batch.events[0]).to_string();
     assert!(!written.is_empty(), "there is a key to write under");
     batch
         .markup
@@ -74,17 +71,7 @@ fn what_extract_writes_is_what_fields_reads() {
     assert!(
         batch
             .markup
-            .contains_key(Batch::markup_key(&batch.objects[0])),
+            .contains_key(Batch::markup_key(&batch.events[0])),
         "the fetched page must be findable by the stage that needs its tags"
     );
-}
-
-#[test]
-fn a_keyed_object_is_found_by_the_same_key() {
-    // And the key must not change once the object HAS one, or the channel
-    // would break in the ordinary chain instead of the unusual one.
-    let mut object = article("https://example.com/story");
-    let before = Batch::markup_key(&object).to_string();
-    object.key = "a-computed-fingerprint".into();
-    assert_eq!(Batch::markup_key(&object), before);
 }

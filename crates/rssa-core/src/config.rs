@@ -50,9 +50,6 @@ pub struct Config {
     pub scheduler: SchedulerConfig,
     pub http: HttpConfig,
     pub engine: Capacities,
-    /// How an item is identified before it becomes an object. See
-    /// [`ItemsConfig`].
-    pub items: ItemsConfig,
     pub pipeline: PipelineConfig,
     pub retention: RetentionConfig,
     /// Per-downloader options, keyed by plugin name: `[downloaders.feed]`.
@@ -64,9 +61,6 @@ pub struct Config {
     pub websub: WebSubConfig,
     /// The news sites a fresh install starts with. See [`SeedConfig`].
     pub seed: SeedConfig,
-    /// How values an item carries are mapped to objects. See
-    /// [`ClassifierConfig`].
-    pub classifier: ClassifierConfig,
 }
 
 impl Default for Config {
@@ -77,7 +71,6 @@ impl Default for Config {
             scheduler: SchedulerConfig::default(),
             http: HttpConfig::default(),
             engine: Capacities::default(),
-            items: ItemsConfig::default(),
             pipeline: PipelineConfig::default(),
             retention: RetentionConfig::default(),
             downloaders: default_downloaders(),
@@ -85,7 +78,6 @@ impl Default for Config {
             log: LogConfig::default(),
             websub: WebSubConfig::default(),
             seed: SeedConfig::default(),
-            classifier: ClassifierConfig::default(),
         }
     }
 }
@@ -103,7 +95,7 @@ pub struct ServerConfig {
     /// sit **outside** the bearer middleware to be scrapeable: every scraper
     /// expects `/metrics` at the root and Prometheus's bearer support is rarely
     /// configured. What it exposes is eleven integers about rssa's own workload
-    /// — fetches in flight, feeds failing, objects stored — and no article
+    /// — fetches in flight, feeds failing, events stored — and no article
     /// content, feed URLs or tokens. That is a judgement an operator may
     /// disagree with, so it is theirs to make.
     pub metrics: bool,
@@ -187,7 +179,7 @@ pub struct SchedulerConfig {
     /// fetches are actually on the wire.
     ///
     /// It cannot be the politeness limit on its own, because one fetch job is
-    /// not one request: the `extract` stage fetches an article per object, and
+    /// not one request: the `extract` stage fetches an article per event, and
     /// a crawler will fetch a page per link.
     pub per_host_concurrent: usize,
     /// Spread each URI's fire time by up to this much, derived from its id.
@@ -277,12 +269,12 @@ impl BackoffConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct RetentionConfig {
-    /// Delete objects older than this. Zero disables object pruning.
+    /// Delete events older than this. Zero disables event pruning.
     ///
-    /// Starred objects are never deleted, whatever this says — the user marked
+    /// Starred events are never deleted, whatever this says — the user marked
     /// them precisely so they would not go.
     #[serde(with = "humantime_serde")]
-    pub objects: Duration,
+    pub events: Duration,
     /// Delete run records older than this. Zero disables run pruning.
     #[serde(with = "humantime_serde")]
     pub runs: Duration,
@@ -296,7 +288,7 @@ impl Default for RetentionConfig {
         Self {
             // Off by default: silently deleting a user's archive because they
             // never read the config would be the wrong surprise.
-            objects: Duration::ZERO,
+            events: Duration::ZERO,
             runs: Duration::from_secs(30 * 86400),
             interval: Duration::from_secs(6 * 3600),
         }
@@ -305,7 +297,7 @@ impl Default for RetentionConfig {
 
 impl RetentionConfig {
     pub fn prunes_anything(&self) -> bool {
-        !self.objects.is_zero() || !self.runs.is_zero()
+        !self.events.is_zero() || !self.runs.is_zero()
     }
 }
 
@@ -317,7 +309,7 @@ pub struct HttpConfig {
     ///
     /// This is the one that actually bounds what a publisher sees. The
     /// scheduler's limit counts fetch *jobs*, and one job is not one request —
-    /// the `extract` stage makes one per object it enriches, and a crawler
+    /// the `extract` stage makes one per event it enriches, and a crawler
     /// makes one per link it follows. Both went straight past the lane's
     /// semaphore, so a single feed could open a hundred connections to one
     /// server while the meter said two.
@@ -461,83 +453,6 @@ impl Default for HttpConfig {
 /// It runs only when there are **no URIs at all**, so it cannot fight an
 /// operator who has curated their own list, and it never re-adds a feed
 /// somebody deleted.
-/// The classifier that maps values an item carries to the objects they name.
-///
-/// See `rssa_core::classify` for what it does and how it learns. Nothing here
-/// says what maps to what; that comes from reviews.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ClassifierConfig {
-    /// Look at values at all. Off means no proposals, no mappings and no
-    /// review queue; objects are still embedded so turning it on later has
-    /// something to search.
-    pub enabled: bool,
-    /// How many nearest objects to consider per value, and to show a reviewer.
-    pub candidates: usize,
-    /// How many nearest reviewed rows to learn from per value.
-    pub neighbours: usize,
-    /// Reviewed rows a model needs before its decisions are applied without a
-    /// reviewer. Below this every value is a proposal, however sure the model.
-    pub min_samples: u64,
-    /// Where vectors come from. See [`EmbedderConfig`].
-    pub embedder: EmbedderConfig,
-}
-
-impl Default for ClassifierConfig {
-    fn default() -> Self {
-        Self {
-            enabled: true,
-            candidates: 5,
-            neighbours: 10,
-            min_samples: 20,
-            embedder: EmbedderConfig::default(),
-        }
-    }
-}
-
-/// What turns text into a vector.
-///
-/// `hash` is the built-in vectorizer: offline, deterministic, no model. `http`
-/// is an OpenAI-compatible embeddings endpoint — what Ollama and most hosted
-/// providers serve — which understands meaning where the hash understands
-/// spelling. Vectors from two embedders are never compared: switching means
-/// `rssa classifier reindex`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct EmbedderConfig {
-    /// `hash` or `http`.
-    pub kind: String,
-    /// The endpoint, for `http`: e.g. `http://127.0.0.1:11434/v1/embeddings`.
-    pub url: Option<String>,
-    /// The model name the endpoint expects.
-    pub model: Option<String>,
-    /// The environment variable holding the bearer token, if the endpoint
-    /// wants one. The token itself never goes in a config file.
-    pub api_key_env: Option<String>,
-    /// How long one embedding call may take. This runs on the crawl's path,
-    /// so it is short.
-    #[serde(with = "humantime_serde")]
-    pub timeout: Duration,
-    /// Ask the endpoint for vectors of the index's width (256). Models with
-    /// truncatable embeddings honour it and lose nothing; a model that does
-    /// not support the parameter rejects every request, so turn this off for
-    /// one and its native width is fitted instead.
-    pub dimensions: bool,
-}
-
-impl Default for EmbedderConfig {
-    fn default() -> Self {
-        Self {
-            kind: "hash".into(),
-            url: None,
-            model: None,
-            api_key_env: None,
-            timeout: Duration::from_secs(5),
-            dimensions: true,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct SeedConfig {
@@ -607,27 +522,6 @@ impl WebSubConfig {
     pub fn is_usable(&self) -> bool {
         self.enabled && !self.callback_base.trim().is_empty()
     }
-}
-
-/// How an item is identified, and therefore deduplicated.
-///
-/// An item is keyed and checked against the store BEFORE it becomes an
-/// object, which is why this is its own section and not a stage's options:
-/// the pipeline's stages process objects, and by the time one exists the
-/// question of whether it is new has been answered. The rules — the canonical
-/// URL, else the guid, else title and date — are in `docs/pipeline.md`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct ItemsConfig {
-    /// Include the URI in the key, so the same story syndicated to two feeds
-    /// is stored twice, once per feed.
-    ///
-    /// Off by default: one story should be one object, whichever feed carried
-    /// it.
-    pub per_source: bool,
-    /// Prefer the feed's own guid over the URL. Some publishers rewrite URLs
-    /// but keep guids stable; most do the opposite.
-    pub prefer_guid: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -831,24 +725,6 @@ impl Config {
 
     /// Catch mistakes at startup rather than at the first fetch.
     pub fn validate(&self) -> Result<()> {
-        match self.classifier.embedder.kind.as_str() {
-            "hash" => {}
-            "http" => {
-                if self.classifier.embedder.url.is_none() {
-                    return Err(Error::config(
-                        "classifier.embedder.url is required when kind = \"http\"",
-                    ));
-                }
-            }
-            other => {
-                return Err(Error::config(format!(
-                    "classifier.embedder.kind must be \"hash\" or \"http\", not \"{other}\""
-                )))
-            }
-        }
-        if self.classifier.candidates == 0 {
-            return Err(Error::config("classifier.candidates must be at least 1"));
-        }
         if self.scheduler.max_concurrent == 0 {
             return Err(Error::config("scheduler.max_concurrent must be at least 1"));
         }
@@ -915,7 +791,7 @@ impl Config {
         }
         if !self.enabled_exporters().any(|_| true) {
             return Err(Error::config(
-                "no exporters are enabled; objects would be fetched and discarded",
+                "no exporters are enabled; events would be fetched and discarded",
             ));
         }
         // A non-loopback listener without a usable token would expose an

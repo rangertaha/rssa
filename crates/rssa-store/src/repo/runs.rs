@@ -25,7 +25,7 @@ impl<'a> Runs<'a> {
             .query(
                 "CREATE run SET uri = type::record($tb, $id), trigger = $trigger,
                  started_at = $now, finished_at = NONE, status = 'running',
-                 objects_found = 0, objects_new = 0, error = NONE",
+                 events_found = 0, events_new = 0, error = NONE",
             )
             .bind(("tb", table::URI))
             .bind(("id", source.0.clone()))
@@ -42,8 +42,8 @@ impl<'a> Runs<'a> {
         &self,
         run_id: &str,
         status: RunStatus,
-        objects_found: u64,
-        objects_new: u64,
+        events_found: u64,
+        events_new: u64,
         error: Option<String>,
     ) -> Result<()> {
         self.store
@@ -51,15 +51,15 @@ impl<'a> Runs<'a> {
             .query(
                 "UPDATE type::record($tb, $id) MERGE {
                      status: $status, finished_at: $now,
-                     objects_found: $found, objects_new: $new, error: $error
+                     events_found: $found, events_new: $new, error: $error
                  }",
             )
             .bind(("tb", table::RUN))
             .bind(("id", run_id.to_string()))
             .bind(("status", run_status_str(status)))
             .bind(("now", Datetime::from(chrono::Utc::now())))
-            .bind(("found", objects_found as i64))
-            .bind(("new", objects_new as i64))
+            .bind(("found", events_found as i64))
+            .bind(("new", events_new as i64))
             .bind(("error", error))
             .await
             .map_err(|e| db_err("closing a run record", e))?

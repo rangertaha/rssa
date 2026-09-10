@@ -14,16 +14,10 @@ use surrealdb::types::{
 pub mod table {
     pub const DOMAIN: &str = "domain";
     pub const URI: &str = "uri";
-    pub const TOPIC: &str = "topic";
     pub const RUN: &str = "run";
-    pub const SUBSCRIPTION: &str = "subscription";
-    pub const OBJECT: &str = "object";
     pub const OBSERVATION: &str = "observation";
-    pub const ENTITY_TYPE: &str = "objtype";
-    pub const RELATION_TYPE: &str = "reltype";
+    pub const SUBSCRIPTION: &str = "subscription";
     pub const JOB_RUN: &str = "jrun";
-    pub const MAPPING: &str = "mapping";
-    pub const CLASSIFIER: &str = "classifier";
     pub const EVENT: &str = "event";
 }
 
@@ -64,9 +58,8 @@ pub struct DomainRow {
     /// the row.
     pub lang: Option<String>,
     pub created_at: Datetime,
-    /// Projected from the `found` edges of the domain's URIs, not a column —
-    /// see `SELECT_DOMAIN`.
-    pub object_count: i64,
+    /// Projected: the events this site's URIs collected — see `SELECT_DOMAIN`.
+    pub event_count: i64,
 }
 
 impl From<DomainRow> for Domain {
@@ -79,7 +72,7 @@ impl From<DomainRow> for Domain {
             tags: r.tags,
             lang: r.lang,
             created_at: from_dt(r.created_at),
-            object_count: r.object_count.max(0) as u64,
+            event_count: r.event_count.max(0) as u64,
         }
     }
 }
@@ -109,7 +102,7 @@ pub struct UriRow {
     pub last_error: Option<String>,
     pub failure_count: i64,
     pub backoff_until: Option<Datetime>,
-    pub object_count: i64,
+    pub event_count: i64,
     pub created_at: Datetime,
     pub updated_at: Datetime,
     /// Projected from `subscription`, not a column — see `SELECT_URI`.
@@ -144,7 +137,7 @@ impl TryFrom<UriRow> for Uri {
             last_error: r.last_error,
             failure_count: r.failure_count.max(0) as u32,
             backoff_until: from_opt_dt(r.backoff_until),
-            object_count: r.object_count.max(0) as u64,
+            event_count: r.event_count.max(0) as u64,
             created_at: from_dt(r.created_at),
             updated_at: from_dt(r.updated_at),
         })
@@ -171,33 +164,6 @@ fn parse_status(s: &str) -> UriStatus {
     }
 }
 
-// ---------------------------------------------------------------------- topic
-
-#[derive(Debug, Clone, SurrealValue)]
-pub struct TopicRow {
-    pub id: RecordId,
-    pub name: String,
-    pub slug: String,
-    pub description: Option<String>,
-    pub created_at: Datetime,
-    /// Projected from the `tagged` edges, not a column — every read below asks
-    /// for `array::len(<-tagged) AS usage`.
-    pub usage: i64,
-}
-
-impl From<TopicRow> for Topic {
-    fn from(r: TopicRow) -> Self {
-        Topic {
-            usage: r.usage.max(0) as u64,
-            id: TopicId::new(key_of(&r.id)),
-            name: r.name,
-            slug: r.slug,
-            description: r.description,
-            created_at: from_dt(r.created_at),
-        }
-    }
-}
-
 // ------------------------------------------------------------------------ run
 
 #[derive(Debug, Clone, SurrealValue)]
@@ -208,8 +174,8 @@ pub struct RunRow {
     pub started_at: Datetime,
     pub finished_at: Option<Datetime>,
     pub status: String,
-    pub objects_found: i64,
-    pub objects_new: i64,
+    pub events_found: i64,
+    pub events_new: i64,
     pub error: Option<String>,
 }
 
@@ -222,8 +188,8 @@ impl From<RunRow> for Run {
             started_at: from_dt(r.started_at),
             finished_at: from_opt_dt(r.finished_at),
             status: parse_run_status(&r.status),
-            objects_found: r.objects_found.max(0) as u64,
-            objects_new: r.objects_new.max(0) as u64,
+            events_found: r.events_found.max(0) as u64,
+            events_new: r.events_new.max(0) as u64,
             error: r.error,
         }
     }
@@ -363,7 +329,7 @@ fn decimal_to_json(d: Decimal) -> serde_json::Value {
 ///
 /// The whole column used to be `unwrap_or_default()`ed, so a single element
 /// this build could not decode returned an empty `Vec` — every enclosure on an
-/// item gone because one of them had an odd length, or a topic silently
+/// event gone because one of them had an odd length, or a rule set silently
 /// matching nothing because one of its rules was unreadable, with nothing in
 /// the log either way. That is the opposite of what `parse_status` does for
 /// the same forward-compatibility problem: degrade the one field, keep the

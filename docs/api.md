@@ -13,7 +13,6 @@ GET    /healthz
 
 GET    /api/v1/plugins                     what this build has installed
 GET    /api/v1/stats                       live counters
-GET    /api/v1/events                      SSE event stream
 
 GET    /api/v1/jobs                        what jobs this build can run, and
                                            the arguments each accepts
@@ -33,39 +32,17 @@ GET|PATCH|DELETE /api/v1/feeds/{id}     PATCH {schedules, downloaders,
 POST   /api/v1/feeds/{id}/fetch            run now
 GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
 
-GET    /api/v1/objects?kind=&feed=&topic=&min_score=&since=&unread=&starred=&limit=&offset=
-                                           `feed=` lists what that feed found,
-                                           most recently found first; the rest
-                                           is a timeline by published_at
-GET    /api/v1/objects/{id}                one object, every property, and
-                                           `sources`: the feeds that found it
-PATCH  /api/v1/objects/{id}                {read, starred}; null leaves a flag alone
-GET    /api/v1/search?q=&topic=&limit=
-POST|DELETE /api/v1/objects/{id}/topics/{topic}   tag and untag
+GET    /api/v1/events?feed=&domain=&since=&unread=&starred=&limit=&offset=
+                                           collected events, most recently
+                                           collected first — one per story,
+                                           keyed by URL
+GET|PATCH /api/v1/events/{url}             one event (URL percent-encoded as a
+                                           segment); PATCH {read, starred,
+                                           valid}; null leaves a flag alone
+GET    /api/v1/search?q=&limit=            BM25 over title and summary
+GET    /api/v1/stream                      server-sent events — see below
 
-GET|POST /api/v1/topics
-GET|PATCH|DELETE /api/v1/topics/{id}
-POST   /api/v1/topics/{id}/rename
-
-GET    /api/v1/event?feed=&limit=&offset=  what crawls collected, as the feeds
-                                           said it, most recent first — one row
-                                           per story, keyed like the object it
-                                           became. Singular: /events is the SSE
-                                           stream below
-GET    /api/v1/mappings?status=&decision=&property=&limit=&offset=
-                                           the review queue — see
-                                           docs/classifier.md. `status` is
-                                           unreviewed | valid | invalid
-GET    /api/v1/mappings/{id}               one value, its candidates, what
-                                           the classifier predicted
-POST   /api/v1/mappings/{id}/review        {valid, target?, kind?, relation?};
-                                           applied at once, 400 if the catalog
-                                           cannot apply it
-GET    /api/v1/classifier                  the models and the queue's size
-POST   /api/v1/classifier/train            refit on every reviewed row
-POST   /api/v1/classifier/reindex          re-embed after changing the embedder
-
-GET    /api/v1/export?objects=&links=      JSON Lines, streamed, in dependency
+GET    /api/v1/export?events=              JSON Lines, streamed, in dependency
                                            order — see docs/portable.md
 POST   /api/v1/import                      the same, upserted by natural key
 ```
@@ -87,7 +64,7 @@ no second source of truth.
 
 It sits outside the token because a metrics endpoint nobody can scrape is one
 nobody has. What that exposes is eleven integers about rssa's own workload —
-fetches in flight, feeds failing, objects stored — and no article content, feed
+fetches in flight, feeds failing, events stored — and no article content, feed
 URLs or tokens. It is off unless asked for, because it is still a judgement an
 operator may disagree with.
 
@@ -124,40 +101,49 @@ next start, because nothing can be running at that moment.
 
 ## Identifiers are forgiving
 
-## Topics have a degree
-
-A story is rarely about one thing: it is mostly politics and somewhat
-economics. `tagged` carries a `score` from 0 to 1 saying how much of the object
-a topic is, and `?min_score=` filters on it:
-
-```
-GET /api/v1/objects?topic=politics                 every story that mentions it
-GET /api/v1/objects?topic=politics&min_score=0.4   stories substantially about it
-```
-
-Without a floor a topic listing is everything that so much as mentioned the
-topic, which is the difference between a topic and a keyword.
-
-A tag a **person** applies scores 1.0 — that is an answer, not a guess carrying
-a confidence. A classifier's tag carries what the classifier thought, and
-tagging the same pair again revises the degree rather than adding a second edge.
-
-`min_score` is meaningless without `topic` and is ignored without it: a degree
-is always a degree of something.
-
 `{id}` accepts what the caller has to hand:
 
 - a feed by **record id or URL** — `rssa feed remove http://example.com/feed`
   works because of this;
-- a topic by **id, name, or slug**;
 - a domain by **id, host, or any URL on it** — including in `?domain=` on the
-  feed list, which `rssa feed list --domain example.com` relies on.
+  feed and event lists, which `rssa feed list --domain example.com` relies on;
+- an event by **its URL**, which is its identity. There is no separate id to
+  look up first: the URL a search hit or a listing reports is the one to
+  address it by.
 
 Percent-encode the segment when it is a URL.
 
 A host includes the port when there is one: `example.com:8080` and
 `example.com` are different origins and are addressed separately. A domain
 named in any of these places but not tracked is a 404, never an empty list.
+
+## Events are one row per story
+
+`GET /api/v1/events` lists what the crawls collected, most recently collected
+first. Each event carries its `url` (the identity — canonicalized, unique),
+`title`, `summary`, three dates (`published` and `modified` as the site says
+them, `collected` on our clock), `provenance` (which downloaders contributed),
+the three reader flags, and `extra`: a nested object holding everything else
+the site said — `content`, `author`, `categories`, `media`, `lang`, and whatever
+the feed's extraction rules pulled out under their own field names.
+
+`?feed=` and `?domain=` take the same forgiving identifiers as the paths above.
+`?since=` is a timestamp on `collected`, not on `published`: it answers "what
+arrived since I last looked", which is the question a poller asks, and a site's
+own dates are neither reliable nor monotonic. `?unread=true` and
+`?starred=true` narrow to the flags.
+
+`PATCH /api/v1/events/{url}` takes `read`, `starred` and `valid`, each
+independently; a flag not sent, or sent as `null`, is left alone. `valid` is a
+person's verdict on whether this is a story at all: the `validate` stage marks
+an event it doubts `valid = false` rather than dropping it, so the row is there
+to be overruled, and `PATCH {"valid": true}` is how. The same key set to
+`false` by hand says "not a story" — a terms page, a duplicate, noise — and the
+TUI shows it with a `!`.
+
+`GET /api/v1/search?q=` is BM25 over `title` and `summary`, and answers
+`[{…event fields…, "score": 3.1}]` — the event's own fields flattened alongside
+the score, so a hit is usable without a second fetch.
 
 ## PATCH replaces a field, it does not merge into it
 
@@ -185,8 +171,8 @@ publishes in. `null` clears it back to unknown, which is deliberately not the
 same as English: a global news service that cannot tell those apart files every
 unlabelled site as English. It is a fact about the *site*, and having it before
 anything is fetched is what makes "news in French" a filter rather than a
-full-text guess. Articles still carry their own detected language, because a
-site can print a wire story in another one.
+full-text guess. Events still carry their own detected language in
+`extra.lang`, because a site can print a wire story in another one.
 
 `enabled` is a **site-wide switch, not an undo**. It writes the flag to every feed beneath the domain, so enabling a site
 enables all of them — including any you had disabled individually beforehand.
@@ -212,9 +198,9 @@ A failing call returns `{"error": "…"}` with a status chosen to mean something
 
 | Status | When |
 |---|---|
-| 400 | Bad input — an unparseable schedule, an unknown downloader, a URL already tracked |
+| 400 | Bad input — an unparseable schedule, an unknown downloader, a URL already tracked, a search with no query |
 | 401 | Missing or wrong bearer token |
-| 404 | No such domain, feed, object, entity type or topic |
+| 404 | No such domain, feed or event |
 | 500 | Something went wrong on the server |
 
 The message is written for a person, and the CLI prints it verbatim rather than
@@ -222,23 +208,41 @@ wrapping it in a status code.
 
 ## The event stream
 
-`GET /api/v1/events` is Server-Sent Events. This is what makes the TUI's meters
-move without polling.
+`GET /api/v1/stream` is Server-Sent Events: what the daemon is doing *now*, as
+opposed to `/api/v1/events`, which is what it has collected. This is what makes
+the TUI's meters move without polling. Every frame is one variant of
+`rssa_core::bus::Event`, tagged by `event`:
 
 ```
 data: {"event":"run_started","run_id":"…","uri":"…","url":"…","trigger":"schedule","at":"…"}
-data: {"event":"run_finished","run_id":"…","status":"ok","stats":{"found":30,"stored":4,"filtered":26,"dropped":[{"stage":"language","reason":"language not in [\"eng\"]","count":26}]},…}
-data: {"event":"objects_stored","run_id":"…","objects":["…"],…}
-data: {"event":"metrics","fetches_active":12,"queue_depth":47,"objects_per_min":340.0,…}
-data: {"event":"job_dropped","uri":"…","reason":"queue_full","at":"…"}
-data: {"event":"plugin_health","kind":"exporter","name":"nats","health":{"state":"degraded",…}}
+data: {"event":"run_finished","run_id":"…","uri":"…","status":"ok","stats":{"found":30,"duplicates":0,"filtered":26,"stored":4,"dropped":[{"stage":"language","reason":"language not in [\"eng\"]","count":26}]},"elapsed_ms":412,"error":null,"fault":"publisher","transient":false,"at":"…"}
+data: {"event":"events_stored","run_id":"…","uri":"…","events":["https://example.com/story"],"at":"…"}
+data: {"event":"job_progress","run":"…","job":"deep-crawl","done":142,"total":500,"note":"…","at":"…"}
+data: {"event":"job_finished","run":"…","job":"deep-crawl","status":"ok","summary":"…","error":null,"at":"…"}
 data: {"event":"uri_updated","uri":"…","at":"…"}
 data: {"event":"uri_removed","uri":"…","at":"…"}
 data: {"event":"uri_discovered","uri":"…","parent":"…","url":"…","at":"…"}
-data: {"event":"job_progress","run":"…","job":"deep-crawl","done":142,"total":500,"note":"…","at":"…"}
-data: {"event":"job_finished","run":"…","job":"deep-crawl","status":"ok","summary":"…","error":null,"at":"…"}
+data: {"event":"job_dropped","uri":"…","reason":"queue_full","at":"…"}
+data: {"event":"plugin_health","kind":"exporter","name":"nats","health":{"state":"degraded",…},"at":"…"}
+data: {"event":"metrics","fetches_active":12,"fetches_limit":32,"queue_depth":47,"queue_capacity":1024,"events_per_min":340.0,"error_rate":0.02,"sources_total":1661,"sources_failing":3,"sources_backoff":9,"events_total":48211,"uptime_secs":3600}
 data: {"event":"lagged","missed":18,"at":"…"}
 ```
+
+`events_stored` carries the **URLs** of the events a run stored — their
+identities — so a client can prepend them to a list, or fetch each from
+`/api/v1/events/{url}`, without re-listing. It is published after the primary
+store has succeeded, never before, so a URL in it can be fetched.
+
+`run_finished` carries `fault` and `transient` alongside `status` because the
+two questions "did it fail?" and "whose fault was it?" have different
+consequences: only a `publisher` fault counts against the feed's health and
+backoff, and a `transient` one is retried sooner. `stats.dropped` says WHY a
+stage removed events, and is present only when one did. A count on its own is
+not enough: `"found": 40, "filtered": 40` reads as a filter doing its job, and
+is exactly what an `only = ["en"]` allow-list looked like while it was silently
+dropping every article from every `en-GB` feed. The reason names the configured
+value, so it says what to change. `duplicates` counts what was already stored
+and was touched rather than re-run.
 
 A job reports `job_progress` as often as it has something to say, so a client
 that renders every frame will render thousands over a deep crawl; the TUI puts
@@ -248,11 +252,13 @@ and better than a percentage invented from nothing. `job_finished` carries
 `ok`, `failed` or `cancelled`, and is the one frame that answers "did that job
 work?" after the client that started it has gone.
 
-`stats.dropped` says WHY a stage removed objects, and is present only when one
-did. A count on its own is not enough: `"found": 40, "filtered": 40` reads as a
-filter doing its job, and is exactly what an `only = ["en"]` allow-list looked
-like while it was silently dropping every article from every `en-GB` feed. The
-reason names the configured value, so it says what to change.
+`job_dropped` is a scheduled run that did not happen, with a `reason`:
+`queue_full` means the engine is undersized for its schedule and
+`engine.fetch_jobs` is the knob; `source_unreadable` means the store could not
+be read and the queue size is not the problem.
+
+`metrics` is the same `Metrics` value `/api/v1/stats` returns, on a timer, and
+only while something is listening — the sampler does no work for nobody.
 
 `lagged` is not an error condition to hide: the underlying channel is a
 broadcast, and a client that cannot keep up is told how many events it missed so
@@ -262,26 +268,32 @@ it can refresh rather than drift quietly out of date. See
 It is the one frame that never travels on the internal bus, because lagging is a
 fact about a single subscriber rather than about the engine — but it is built
 from the same `Event` enum as the rest, so a client deserializes it like any
-other. It was hand-written JSON once, with no matching variant, so every client
-silently discarded the notice telling it that events had been silently
-discarded. The TUI reloads its state when it arrives.
+other. The TUI reloads its state when it arrives.
 
-A keep-alive comment every 15 seconds stops proxies closing an idle stream.
+A keep-alive comment every 15 seconds stops proxies closing an idle stream, and
+the stream ends when the daemon shuts down rather than holding the socket open.
 
 ## Examples
 
 ```bash
 export RSSA_SERVER=http://127.0.0.1:8787
 
-curl -s "$RSSA_SERVER/api/v1/feeds" | jq '.[] | {url, status, object_count}'
+curl -s "$RSSA_SERVER/api/v1/feeds" | jq '.[] | {url, status, event_count}'
 
 curl -s -X POST "$RSSA_SERVER/api/v1/feeds" \
   -H 'content-type: application/json' \
   -d '{"url":"https://lobste.rs/rss","schedules":["@every 15m"],"fetch_now":true}'
 
-curl -s "$RSSA_SERVER/api/v1/search?q=rust&topic=tech&limit=5" | jq '.[].properties.title'
+curl -s "$RSSA_SERVER/api/v1/events?unread=true&limit=5" | jq '.[] | {url, title, collected}'
 
-curl -sN "$RSSA_SERVER/api/v1/events"
+curl -s "$RSSA_SERVER/api/v1/search?q=rust&limit=5" | jq '.[].title'
+
+url='https://example.com/story'
+curl -s -X PATCH "$RSSA_SERVER/api/v1/events/$(jq -rn --arg u "$url" '$u|@uri')" \
+  -H 'content-type: application/json' \
+  -d '{"read": true, "starred": true}'
+
+curl -sN "$RSSA_SERVER/api/v1/stream"
 ```
 
 ## Next

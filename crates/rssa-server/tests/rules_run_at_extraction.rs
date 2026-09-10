@@ -1,37 +1,33 @@
-//! A URI's extraction rules run on the feed's document before the item is
+//! A URI's extraction rules run on the feed's document before the event is
 //! keyed.
 //!
 //! # What this replaces
 //!
-//! The rules were a pipeline stage, and the stage ran after the key was fixed
-//! and after the URL had been canonicalized. Two things were silently wrong:
-//! a rule reading `link[rel=canonical]` — the shipped defaults' highest
+//! The rules were a pipeline stage, and the stage ran after the identity was
+//! fixed and after the URL had been canonicalized. Two things were silently
+//! wrong: a rule reading `link[rel=canonical]` — the shipped defaults' highest
 //! priority rule, and the one the docs say deduplication wants — produced a
-//! URL the key had not been computed from, so an AMP path and its canonical
-//! address were two objects; and a rule matching a relative `img@src`
+//! URL the identity had not been made from, so an AMP path and its canonical
+//! address were two events; and a rule matching a relative `img@src`
 //! resolved against a link whose trailing slash canonicalization had already
 //! dropped, so `/blog/post/images/lead.jpg` became `/blog/images/lead.jpg`.
 
 use rssa_core::bus::{EventBus, SchedulerCmd};
-use rssa_core::entity::PropertyValue;
 use rssa_core::model::{ExtractRule, FetchableUrl, RawItem, RuleKind, Uri};
 use rssa_core::plugin::{Batch, Fetched};
-use rssa_plugins::item::{Identity, Item};
 use rssa_server::engine::runs::Assembly;
-use rssa_store::repo::Stored;
 use rssa_store::Store;
 use std::collections::BTreeMap;
 use tokio::sync::mpsc;
 
-fn rule(field: &str, kind: RuleKind, value: &str) -> ExtractRule {
+fn rule(field: &str, kind: RuleKind, value: &str, normalizer: Option<&str>) -> ExtractRule {
     ExtractRule {
         field: Some(field.to_string()),
         kind,
         value: value.into(),
         priority: 10,
         validation: None,
-        normalizer: None,
-        target: None,
+        normalizer: normalizer.map(str::to_string),
         rules: Vec::new(),
     }
 }
@@ -63,7 +59,7 @@ async fn assemble(store: &Store, from: &Uri, items: Vec<RawItem>) -> Option<Batc
     let (commands, _rx) = mpsc::channel::<SchedulerCmd>(4);
     let (merged, mut batches) = mpsc::channel::<Batch>(4);
 
-    let mut assembly = Assembly::new(from.id.clone(), from.domain.clone(), 1, Identity::default());
+    let mut assembly = Assembly::new(from.id.clone(), from.domain.clone(), 1);
     assembly
         .absorb(
             "feed".to_string(),
@@ -95,12 +91,17 @@ fn entry(link: &str, content: &str) -> RawItem {
 }
 
 #[tokio::test]
-async fn a_canonical_url_rule_is_what_the_key_is_made_from() {
+async fn a_canonical_url_rule_is_what_the_identity_is_made_from() {
     let store = Store::memory().await.expect("a store");
     let feed = uri_with_rules(
         &store,
         "https://example.com/feed.xml",
-        &[rule("url", RuleKind::Attr, r#"link[rel="canonical"]@href"#)],
+        &[rule(
+            "url",
+            RuleKind::Attr,
+            r#"link[rel="canonical"]@href"#,
+            None,
+        )],
     )
     .await;
     let canonical = r#"<link rel="canonical" href="https://example.com/story"><p>Body</p>"#;
@@ -113,58 +114,15 @@ async fn a_canonical_url_rule_is_what_the_key_is_made_from() {
     )
     .await
     .expect("a batch");
-    let first = &batch.objects[0];
+    let first = &batch.events[0];
     assert_eq!(
-        first.text("url"),
-        Some("https://example.com/story"),
-        "the rule rewrote the URL before anything else saw it"
-    );
-    assert_eq!(
-        first.key,
-        rssa_plugins::item::key(
-            &Item::new("article")
-                .with("title", "A story")
-                .with("url", "https://example.com/story"),
-            &feed.id,
-            &Identity::default(),
-        ),
-        "and the key is computed from the canonical address"
-    );
-    assert_eq!(
-        first.property_source.get("url").map(String::as_str),
-        Some(r#"attr:link[rel="canonical"]@href"#),
-        "with the rule that wrote it on record"
+        first.url, "https://example.com/story",
+        "the rule rewrote the URL before anything else saw it, and the URL is \
+         the identity"
     );
 
     // Store it, then see the same story arrive through its canonical address.
-    let typed = store
-        .types()
-        .object(
-            "article",
-            BTreeMap::from([
-                ("title".to_string(), PropertyValue::Text("A story".into())),
-                (
-                    "url".to_string(),
-                    PropertyValue::Text("https://example.com/story".into()),
-                ),
-            ]),
-        )
-        .expect("valid");
-    store
-        .objects()
-        .insert(
-            &typed,
-            &Stored {
-                uri: &feed.id,
-                key: &first.key,
-                provenance: &[],
-                property_source: &BTreeMap::new(),
-                extra: &BTreeMap::new(),
-            },
-        )
-        .await
-        .expect("storing")
-        .expect("new");
+    store.events().store(first).await.expect("storing");
 
     let again = assemble(
         &store,
@@ -184,7 +142,7 @@ async fn a_relative_match_resolves_against_the_link_as_published() {
     let feed = uri_with_rules(
         &store,
         "https://example.com/feed.xml",
-        &[rule("image", RuleKind::Attr, "img@src")],
+        &[rule("image", RuleKind::Attr, "img@src", Some("url"))],
     )
     .await;
 
@@ -198,15 +156,14 @@ async fn a_relative_match_resolves_against_the_link_as_published() {
     )
     .await
     .expect("a batch");
-    let object = &batch.objects[0];
+    let event = &batch.events[0];
     assert_eq!(
-        object.text("image"),
+        event.text("image"),
         Some("https://example.com/blog/post/images/lead.jpg"),
         "resolved against `/blog/post/`, not against the slash-stripped `/blog/post`"
     );
     assert_eq!(
-        object.text("url"),
-        Some("https://example.com/blog/post"),
+        event.url, "https://example.com/blog/post",
         "the URL itself is still canonical"
     );
 }
@@ -223,8 +180,8 @@ async fn a_url_rule_and_a_relative_match_on_the_same_page_resolve_the_same_way_e
         &store,
         "https://example.com/feed.xml",
         &[
-            rule("url", RuleKind::Attr, r#"link[rel="canonical"]@href"#),
-            rule("image", RuleKind::Attr, "img@src"),
+            rule("url", RuleKind::Attr, r#"link[rel="canonical"]@href"#, None),
+            rule("image", RuleKind::Attr, "img@src", Some("url")),
         ],
     )
     .await;
@@ -239,10 +196,10 @@ async fn a_url_rule_and_a_relative_match_on_the_same_page_resolve_the_same_way_e
         )
         .await
         .expect("a batch");
-        let object = &batch.objects[0];
-        assert_eq!(object.text("url"), Some("https://example.com/p/42"));
+        let event = &batch.events[0];
+        assert_eq!(event.url, "https://example.com/p/42");
         assert_eq!(
-            object.text("image"),
+            event.text("image"),
             Some("https://example.com/blog/post/images/lead.jpg"),
             "the base is the document's own address, read once before any rule"
         );
@@ -270,41 +227,17 @@ async fn a_feed_title_that_cleans_away_to_nothing_is_filled_by_the_defaults() {
     .await
     .expect("a batch");
     assert_eq!(
-        batch.objects[0].text("title"),
-        Some("The real headline"),
+        batch.events[0].title, "The real headline",
         "a default fills what normalization leaves unset"
     );
 }
 
 #[tokio::test]
-async fn a_rule_on_a_property_declared_at_runtime_is_normalized_by_its_kind() {
-    // A rule normalizes as it matches, by the DEFAULT catalog's idea of the
-    // kind, and a property declared at runtime is one it has never heard of.
-    // The value reached the gate raw and the whole article was refused.
-    use rssa_core::entity::{Catalog, PropertyDef, PropertyKind};
-
+async fn a_rule_on_a_field_the_event_does_not_have_lands_in_extra_normalized_as_it_asks() {
+    // Nothing declares what a site may carry. A rule names a field, and a
+    // field the event has no slot for goes to `extra` — normalized by the
+    // kind the rule asks for, so a date arrives as a date.
     let store = Store::memory().await.expect("a store");
-    let seed = store.types();
-    let mut types = seed.types().to_vec();
-    let article = types
-        .iter_mut()
-        .find(|t| t.name == "article")
-        .expect("article");
-    article.properties.push(PropertyDef {
-        order: 99,
-        name: "embargo_until".into(),
-        kind: PropertyKind::Datetime,
-        label: None,
-        plural: None,
-        description: None,
-        regex: None,
-        required: false,
-        many: false,
-    });
-    let catalog = Catalog::new(types, seed.relations().to_vec());
-    catalog.validate().expect("valid");
-    store.write_catalog(&catalog).await.expect("writing");
-
     let feed = uri_with_rules(
         &store,
         "https://example.com/feed.xml",
@@ -312,6 +245,7 @@ async fn a_rule_on_a_property_declared_at_runtime_is_normalized_by_its_kind() {
             "embargo_until",
             RuleKind::Attr,
             r#"meta[name="embargo"]@content"#,
+            Some("datetime"),
         )],
     )
     .await;
@@ -326,14 +260,10 @@ async fn a_rule_on_a_property_declared_at_runtime_is_normalized_by_its_kind() {
     .await
     .expect("a batch");
     assert_eq!(
-        batch.objects[0].text("embargo_until"),
+        batch.events[0].text("embargo_until"),
         Some("2026-09-09T00:00:00Z"),
-        "normalized by the property's declared kind, whoever declared it"
+        "normalized by the kind the rule named"
     );
-    store
-        .types()
-        .object("article", batch.objects[0].properties.clone())
-        .expect("and so it passes the gate");
 }
 
 #[tokio::test]
@@ -358,8 +288,7 @@ async fn escaped_markup_in_a_headline_survives_as_text() {
     .await
     .expect("a batch");
     assert_eq!(
-        batch.objects[0].text("title"),
-        Some("Understanding <div> vs <span>"),
+        batch.events[0].title, "Understanding <div> vs <span>",
         "cleaned exactly once"
     );
 
@@ -373,8 +302,7 @@ async fn escaped_markup_in_a_headline_survives_as_text() {
     };
     let batch = stage.process(&ctx, batch).await.expect("the stage runs");
     assert_eq!(
-        batch.objects[0].text("title"),
-        Some("Understanding <div> vs <span>"),
+        batch.events[0].title, "Understanding <div> vs <span>",
         "and not again in the pipeline"
     );
 }

@@ -51,8 +51,6 @@ struct RuleRow {
     priority: i64,
     validation: Option<String>,
     normalizer: Option<String>,
-    target_kind: Option<String>,
-    target_relation: Option<String>,
 }
 
 pub struct Rules<'a> {
@@ -278,10 +276,6 @@ fn flatten(
         if let Some(validation) = &rule.validation {
             spec.insert("validation".into(), validation.clone().into());
         }
-        if let Some(target) = &rule.target {
-            spec.insert("target_kind".into(), target.kind.clone().into());
-            spec.insert("target_relation".into(), target.relation.clone().into());
-        }
         specs.push(serde_json::Value::Object(spec));
 
         let parent_expr = match parent {
@@ -294,8 +288,6 @@ fn flatten(
              field = $rules[{me}].field, kind = $rules[{me}].kind, \
              value = $rules[{me}].value, priority = $rules[{me}].priority, \
              validation = $rules[{me}].validation,
-             target_kind = $rules[{me}].target_kind, \
-             target_relation = $rules[{me}].target_relation, \
              normalizer = $rules[{me}].normalizer RETURN VALUE id)[0];"
         ));
 
@@ -319,13 +311,6 @@ fn assemble(rows: &[RuleRow]) -> Vec<ExtractRule> {
                 priority: r.priority as i32,
                 validation: r.validation.clone(),
                 normalizer: r.normalizer.clone(),
-                target: match (&r.target_kind, &r.target_relation) {
-                    (Some(kind), Some(relation)) => Some(rssa_core::model::RuleTarget {
-                        kind: kind.clone(),
-                        relation: relation.clone(),
-                    }),
-                    _ => None,
-                },
                 rules: children(rows, Some(&key_of(&r.id))),
             })
             .collect()

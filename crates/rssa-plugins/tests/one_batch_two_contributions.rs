@@ -1,62 +1,50 @@
-//! Two contributions to one article, in one batch, meet at the store.
+//! One story, two downloaders, one batch — and one event that carries what
+//! each of them knew.
 //!
-//! # What this replaces
-//!
-//! The merge lane used to group a run's items by identity and fold them in
-//! memory before the pipeline saw them, and `fingerprint` collapsed whatever
-//! survived that by keeping the first of each key. Between them, two
-//! downloaders reading one article produced one object before anything was
-//! stored.
-//!
-//! Both are gone, because the store already answers the question.
-//! `Objects::upsert` combines a contribution with what is there by `key` — it
-//! has to, since a contribution arriving next week cannot be folded in memory —
-//! so folding in the lane was a second implementation of one policy. They had
-//! already drifted: the lane was plain "longest wins" while the store refused
-//! to replace a body that did not look truncated, so one article merged
-//! differently depending on whether its two sources arrived together.
-//!
-//! This is the property that has to hold now: both objects reach the exporter,
-//! and what is stored carries what each of them knew.
+//! A feed entry and the page behind it arrive in the same run. The feed knew
+//! the date and the guid and had a truncated body; the page had the whole
+//! body and an image and no date. Both reach the exporter, and the store
+//! folds the second into the first by URL.
 
-use rssa_core::entity::PropertyValue;
-use rssa_core::model::{Object, UriId};
+use rssa_core::model::{DomainId, Event, UriId};
 use rssa_core::plugin::{Batch, Exporter};
 use rssa_store::Store;
-use std::collections::BTreeMap;
+
+fn at(uri: &rssa_core::model::Uri) -> Event {
+    let mut e = Event::new(uri.id.clone(), uri.domain.clone(), chrono::Utc::now());
+    e.url = "https://example.com/news/the-article".into();
+    e.title = "Fed holds rates steady".into();
+    e
+}
 
 /// The feed's contribution: the date and the guid, and a truncated body.
-fn from_feed() -> Object {
-    let mut o = Object::empty("article");
-    o.key = "https://example.com/news/the-article".into();
-    o.set_text("title", "Fed holds rates steady");
-    o.set_text("url", "https://example.com/news/the-article");
-    o.set_text("published_at", "2026-03-04T09:30:00Z");
-    o.set_text("guid", "tag:example.com,2026:1");
-    o.set_text("content", "The Federal Reserve held rates steady, and");
-    o
+fn from_feed(uri: &rssa_core::model::Uri) -> Event {
+    let mut e = at(uri);
+    e.published = chrono::DateTime::parse_from_rfc3339("2026-03-04T09:30:00Z")
+        .ok()
+        .map(|d| d.with_timezone(&chrono::Utc));
+    e.set_text("guid", "tag:example.com,2026:1");
+    e.set_text("content", "The Federal Reserve held rates steady, and");
+    e.provenance.push("feed".into());
+    e
 }
 
 /// The page's contribution: the whole body and an image, and no date at all.
-fn from_page() -> Object {
-    let mut o = Object::empty("article");
-    o.key = "https://example.com/news/the-article".into();
-    o.set_text("title", "Fed holds rates steady");
-    o.set_text("url", "https://example.com/news/the-article");
-    o.set_text("image", "https://example.com/lead.jpg");
-    o.set_text(
+fn from_page(uri: &rssa_core::model::Uri) -> Event {
+    let mut e = at(uri);
+    e.set_text("image", "https://example.com/lead.jpg");
+    e.set_text(
         "content",
         "The Federal Reserve held rates steady, and signalled no change \
          before the summer.",
     );
-    o
+    e.provenance.push("html".into());
+    e
 }
 
-#[tokio::test]
-async fn both_contributions_survive_the_same_batch() {
-    let store = Store::memory().await.expect("an in-memory store");
+async fn uri(store: &Store) -> rssa_core::model::Uri {
     let url = url::Url::parse("https://example.com/feed.xml").expect("a url");
-    let uri = store
+    store
         .uris()
         .create(
             &rssa_core::model::FetchableUrl::of(&url).expect("fetchable"),
@@ -66,13 +54,18 @@ async fn both_contributions_survive_the_same_batch() {
             Default::default(),
         )
         .await
-        .expect("creating a uri");
+        .expect("creating a uri")
+}
 
+#[tokio::test]
+async fn both_contributions_survive_the_same_batch() {
+    let store = Store::memory().await.expect("an in-memory store");
+    let uri = uri(&store).await;
     let batch = Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new(uri.id.0.clone()),
-        domain: uri.domain.clone(),
-        objects: vec![from_feed(), from_page()],
+        domain: DomainId::new(uri.domain.0.clone()),
+        events: vec![from_feed(&uri), from_page(&uri)],
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),
@@ -83,110 +76,62 @@ async fn both_contributions_survive_the_same_batch() {
         .await
         .expect("exporting");
     assert!(report.failed.is_none(), "neither contribution is refused");
-
     assert_eq!(
-        store.objects().count().await.expect("counting"),
+        store.events().count().await.expect("counting"),
         1,
-        "the same key is one article, not two"
+        "the same url is one event, not two"
     );
 
     let stored = store
-        .objects()
-        .list(&rssa_store::repo::ObjectFilter {
-            limit: 10,
-            ..Default::default()
-        })
+        .events()
+        .get("https://example.com/news/the-article")
         .await
-        .expect("listing")
-        .pop()
-        .expect("the article");
-
-    let text = |name: &str| match stored.properties.get(name) {
-        Some(PropertyValue::Text(s)) => Some(s.as_str()),
-        _ => None,
-    };
-
-    // The INSTANT, not the spelling. `published_at` binds an indexed column, so
-    // SurrealDB stores it as a native datetime and renders it back with an
-    // explicit `+00:00` rather than the `Z` the normalizer emits. Both are RFC
-    // 3339 and the same moment; a property that binds no column keeps the
-    // string it was given. Worth knowing before comparing dates as text.
+        .expect("get")
+        .expect("the event");
     assert_eq!(
-        text("published_at")
-            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            .map(|d| d.to_utc()),
+        stored.published.map(|p| p.timestamp()),
         chrono::DateTime::parse_from_rfc3339("2026-03-04T09:30:00Z")
             .ok()
-            .map(|d| d.to_utc()),
+            .map(|d| d.timestamp()),
         "only the feed knew when it was published"
     );
+    assert_eq!(stored.text("guid"), Some("tag:example.com,2026:1"));
+    assert_eq!(stored.text("image"), Some("https://example.com/lead.jpg"));
     assert_eq!(
-        text("guid"),
-        Some("tag:example.com,2026:1"),
-        "only the feed knew the publisher's identifier"
-    );
-    assert_eq!(
-        text("image"),
-        Some("https://example.com/lead.jpg"),
-        "only the page had the lead image"
-    );
-    assert_eq!(
-        text("content"),
+        stored.content(),
         Some(
             "The Federal Reserve held rates steady, and signalled no change \
              before the summer."
         ),
-        "the page's full body replaced the feed's truncated one — which is the \
-         whole reason for running a scraper alongside a feed"
+        "the page's full body replaced the feed's truncated one — the whole \
+         reason for running a scraper alongside a feed"
+    );
+    assert_eq!(
+        stored.provenance,
+        vec!["feed".to_string(), "html".to_string()]
     );
 }
 
 #[tokio::test]
-async fn the_second_contribution_is_reported_as_a_merge_not_a_refusal() {
-    // The unique index on `key` is what settles this, and it must read as a
-    // merge rather than as a duplicate the exporter dropped: an export that
-    // reported the second as failed would make every multi-downloader URI look
-    // permanently unhealthy.
+async fn the_second_contribution_is_reported_as_a_duplicate_not_a_refusal() {
+    // An export that reported the second as failed would make every
+    // multi-downloader URI look permanently unhealthy.
     let store = Store::memory().await.expect("an in-memory store");
-    let url = url::Url::parse("https://example.com/feed.xml").expect("a url");
-    let uri = store
-        .uris()
-        .create(
-            &rssa_core::model::FetchableUrl::of(&url).expect("fetchable"),
-            vec!["feed".into()],
-            vec!["@hourly".into()],
-            None,
-            Default::default(),
-        )
-        .await
-        .expect("creating a uri");
-
+    let uri = uri(&store).await;
     let batch = Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new(uri.id.0.clone()),
-        domain: uri.domain.clone(),
-        objects: vec![from_feed(), from_page()],
+        domain: DomainId::new(uri.domain.0.clone()),
+        events: vec![from_feed(&uri), from_page(&uri)],
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),
     };
-
     let report = rssa_plugins::exporters::store::StoreExporter::new(store)
         .export(&batch)
         .await
         .expect("exporting");
-
     assert!(report.failed.is_none());
-    assert_eq!(
-        report.exported + report.duplicates,
-        2,
-        "both objects are accounted for: {report:?}"
-    );
-}
-
-/// Unused, but kept so the shape of a property map is visible next to the
-/// objects above.
-#[allow(dead_code)]
-fn empty() -> BTreeMap<String, PropertyValue> {
-    BTreeMap::new()
+    assert_eq!(report.exported, 1);
+    assert_eq!(report.duplicates, 1);
 }

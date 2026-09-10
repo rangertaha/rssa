@@ -39,7 +39,7 @@
 # Two things in that table are worth acting on rather than just reading. JSON-LD
 # is the workhorse for dates, not the fallback its priority suggests — three
 # times the rate of `article:published_time`. And modified time is emitted more
-# widely than several fields rssa already reads, which is why `modified_at` is a
+# widely than several fields rssa already reads, which is why `modified` is a
 # declared property rather than a nice idea.
 #
 # == Why the priorities are shaped like this

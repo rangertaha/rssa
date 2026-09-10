@@ -169,10 +169,6 @@ impl Engine {
             store.clone(),
             runs::discovery_downloader_enabled(&config),
             config.websub.is_usable(),
-            rssa_plugins::item::Identity {
-                per_source: config.items.per_source,
-                prefer_guid: config.items.prefer_guid,
-            },
         ));
 
         tasks.spawn(pipeline::run(
@@ -201,7 +197,6 @@ impl Engine {
             exporters.clone(),
             receivers.exported,
             channels.events.clone(),
-            store.clone(),
         ));
 
         let engine = Engine {
@@ -286,19 +281,19 @@ impl Engine {
     /// A snapshot of the live counters, for `GET /api/v1/stats` and the TUI.
     pub async fn metrics(&self) -> Metrics {
         let sources = self.store.uris().list().await.unwrap_or_default();
-        // The `object` table, not the abandoned `item` one. This read 0 on a
-        // daemon that had just stored two objects — a meter that is confidently
+        // The `event` table. This read 0 on a
+        // daemon that had just stored two events — a meter that is confidently
         // wrong, which is worse than one that is missing.
-        let objects_total = self.store.objects().count().await.unwrap_or(0);
+        let events_total = self.store.events().count().await.unwrap_or(0);
         let since = chrono::Utc::now() - chrono::Duration::minutes(5);
-        let recent = self.store.objects().count_since(since).await.unwrap_or(0);
+        let recent = self.store.events().count_since(since).await.unwrap_or(0);
 
         Metrics {
             fetches_active: self.pool.in_flight(),
             fetches_limit: self.pool.limit(),
             queue_depth: (self.jobs_capacity - self.jobs.capacity()) as u32,
             queue_capacity: self.jobs_capacity as u32,
-            objects_per_min: recent as f64 / 5.0,
+            events_per_min: recent as f64 / 5.0,
             error_rate: error_rate(&sources),
             sources_total: sources.len() as u64,
             // `status()`, not the stored column. A feed that failed and was
@@ -314,7 +309,7 @@ impl Engine {
                 .iter()
                 .filter(|s| s.status() == rssa_core::model::UriStatus::Backoff)
                 .count() as u64,
-            objects_total,
+            events_total,
             uptime_secs: self.uptime().as_secs(),
         }
     }
@@ -336,7 +331,7 @@ fn error_rate(sources: &[rssa_core::model::Uri]) -> f64 {
 /// misconfiguration is a message rather than a month of missing items.
 ///
 /// Identity and deduplication are NOT ordering questions any more: an item is
-/// keyed and checked against the store before it becomes an object, so no
+/// keyed and checked against the store before it becomes an event, so no
 /// stage can run before the key exists and `extract` can sit anywhere without
 /// fetching an article that is already stored.
 pub fn validate_stage_order(stages: &[String]) -> Result<()> {

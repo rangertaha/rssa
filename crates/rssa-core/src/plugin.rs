@@ -24,10 +24,10 @@
 //! #[async_trait::async_trait]
 //! impl Exporter for EchoExporter {
 //!     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-//!         for object in &batch.objects {
-//!             println!("{}", object.title());
+//!         for event in &batch.events {
+//!             println!("{}", event.title);
 //!         }
-//!         Ok(ExportReport::exported(batch.objects.len()))
+//!         Ok(ExportReport::exported(batch.events.len()))
 //!     }
 //! }
 //!
@@ -39,7 +39,7 @@
 //!             name: "echo",
 //!             kind: PluginKind::Exporter,
 //!             version: env!("CARGO_PKG_VERSION"),
-//!             description: "prints object titles to stdout",
+//!             description: "prints event titles to stdout",
 //!         }
 //!     }
 //!
@@ -53,7 +53,7 @@
 //! from `config.toml` as `[exporters.echo] enabled = true`.
 
 use crate::error::{Error, Result};
-use crate::model::{DomainId, Object, PushEndpoints, RawItem, Uri, UriId};
+use crate::model::{DomainId, Event, PushEndpoints, RawItem, Uri, UriId};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -412,22 +412,14 @@ pub trait DownloaderFactory: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct Batch {
     pub run_id: Uuid,
-    /// The URI this run fetched — where every object in the batch was found.
-    ///
-    /// On the batch and not on each object: an object carries no URI of its
-    /// own, because it is not specific to one. The store exporter records the
-    /// sighting as a `found` edge from this URI, and a second run on another
-    /// URI producing the same object adds a second edge rather than a second
-    /// object.
+    /// The URI this run fetched — where every event in the batch was
+    /// collected.
     pub uri: UriId,
     /// The site `uri` is on, for exporters that route by publisher.
     pub domain: DomainId,
-    /// What this run produced.
-    ///
-    /// Objects rather than a fixed item struct: a stage reads and writes the
-    /// properties a type declares, so adding one is a write to the catalog
-    /// rather than a change to this file and every stage below it.
-    pub objects: Vec<Object>,
+    /// What this run produced: one event per story, keyed, cleaned by the
+    /// stages, and stored by the exporters.
+    pub events: Vec<Event>,
     pub stats: BatchStats,
     /// What went wrong for *some* of the downloaders on this run, when others
     /// still produced items.
@@ -446,21 +438,16 @@ pub struct Batch {
     /// The **markup** a stage fetched, by the URL it came from, for later
     /// stages to read.
     ///
-    /// Keyed by URL and not by `Object::key`, which is what it used to be.
-    /// `key` was then written by ONE stage — `fingerprint` — so keying by it
-    /// made this side channel depend on stage order in a way nothing checked:
-    /// with `extract` before `fingerprint`, every key was empty, `extract` dropped
-    /// the markup without a word, and `fields` fell back to reading the
-    /// tag-free prose `extract` had just produced. Every `<meta>`, canonical
-    /// link and JSON-LD rule then matched nothing, on every article, for ever —
-    /// which is precisely the failure this field was added to prevent, so it
-    /// would have failed at its own job.
-    ///
-    /// A URL is present for every object `extract` will fetch — it skips the
-    /// ones without — and it is what the markup actually identifies.
+    /// Keyed by the event's URL, which is its identity and is what the markup
+    /// actually identifies. It was keyed by a fingerprint once, and the
+    /// fingerprint was written by ONE stage, so this side channel depended on
+    /// stage order in a way nothing checked: with `extract` first, every key
+    /// was empty, `extract` dropped the markup without a word, and every
+    /// `<meta>`, canonical link and JSON-LD rule then matched nothing, on
+    /// every article, for ever.
     ///
     /// A side channel within one batch, and deliberately not part of any
-    /// object: it is never stored, never exported and never seen by a reader.
+    /// event: it is never stored, never exported and never seen by a reader.
     ///
     /// It exists because `extract` fetches an article and keeps only its
     /// readable TEXT — which is what a reader wants and what search indexes,
@@ -470,31 +457,31 @@ pub struct Batch {
     /// rules read the fetched page, and handed them prose instead. Nothing
     /// failed; the rules simply matched nothing, on every article, for ever.
     ///
-    /// Not `Object::extra`, which is persisted: an article's HTML is two orders
-    /// of magnitude larger than the object it describes, and storing it would
+    /// Not `Event::extra`, which is persisted: an article's HTML is two orders
+    /// of magnitude larger than the event it describes, and storing it would
     /// multiply the database by the thing the extractor exists to throw away.
     pub markup: std::collections::BTreeMap<String, String>,
 }
 
 impl Batch {
-    /// The [`Self::markup`] key for an object: the URL it was fetched from.
+    /// The [`Self::markup`] key for an event: the URL it was fetched from.
     ///
     /// One function, used by the stage that writes and the stage that reads, so
     /// the two cannot disagree about what the key is — which is exactly how the
     /// side channel silently emptied itself before.
-    pub fn markup_key(object: &crate::model::Object) -> &str {
-        object.text("url").unwrap_or_default()
+    pub fn markup_key(event: &Event) -> &str {
+        &event.url
     }
 }
 
 impl Batch {
-    pub fn new(run_id: Uuid, uri: UriId, domain: DomainId, objects: Vec<Object>) -> Self {
-        let found = objects.len() as u64;
+    pub fn new(run_id: Uuid, uri: UriId, domain: DomainId, events: Vec<Event>) -> Self {
+        let found = events.len() as u64;
         Self {
             run_id,
             uri,
             domain,
-            objects,
+            events,
             stats: BatchStats {
                 found,
                 ..Default::default()
@@ -504,7 +491,7 @@ impl Batch {
         }
     }
 
-    /// Record that a stage removed objects, and why.
+    /// Record that a stage removed events, and why.
     ///
     /// Takes the length BEFORE the removal so a caller cannot get the count
     /// and the removal out of step — the shape that let a filter report a
@@ -513,7 +500,7 @@ impl Batch {
     /// A stage that removed nothing records nothing: "0 dropped" is noise on
     /// every poll of every healthy feed.
     pub fn record_drops(&mut self, stage: &str, reason: impl Into<String>, before: usize) {
-        let count = before.saturating_sub(self.objects.len()) as u64;
+        let count = before.saturating_sub(self.events.len()) as u64;
         if count == 0 {
             return;
         }
@@ -526,7 +513,7 @@ impl Batch {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.objects.is_empty()
+        self.events.is_empty()
     }
 }
 
@@ -631,40 +618,6 @@ pub struct PipeCtx {
 pub trait Stage: Send + Sync {
     fn meta(&self) -> &'static PluginMeta;
 
-    /// The object types this stage processes. Empty means every type.
-    ///
-    /// # Why a stage is scoped to a type
-    ///
-    /// A stage acts on properties — cleans the body, resolves a relative image
-    /// URL, detects a language and stores it — and it can only do that if it
-    /// knows what the body is called. `article` calls it `content`; a `person`
-    /// an agent declares calls it something else.
-    ///
-    /// Declaring the scope is what makes naming those properties HONEST.
-    /// `normalize` says `"content"` because it processes articles, and that is
-    /// its stated contract rather than an assumption about every object it
-    /// happens to be handed. The alternative — one stage polymorphic over every
-    /// type, asking each object what its body is called — was tried and is
-    /// worse: it needs a vocabulary of property meanings compiled in
-    /// somewhere, which is the same hardcoding with more machinery.
-    ///
-    /// What this changes in practice is the FAILURE. Before, a stage was handed
-    /// a `person`, found no property called `content`, did nothing, and said
-    /// nothing — a type could be declared, stored and queried while every stage
-    /// silently stepped over it. Now the pipeline knows which objects a stage
-    /// will not touch, and can say so.
-    ///
-    /// Empty is for the stages that genuinely do not care: `dedupe` compares
-    /// `key`, which every object has whatever its type.
-    fn types(&self) -> &'static [&'static str] {
-        &[]
-    }
-
-    /// Whether this stage handles objects of `kind`.
-    fn handles(&self, kind: &str) -> bool {
-        self.types().is_empty() || self.types().contains(&kind)
-    }
-
     async fn process(&self, ctx: &PipeCtx, batch: Batch) -> Result<Batch>;
 
     async fn health(&self) -> Health {
@@ -678,11 +631,11 @@ pub trait StageFactory: Send + Sync + 'static {
     fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Stage>>;
 }
 
-/// Why a stage removed objects from a batch, and how many.
+/// Why a stage removed events from a batch, and how many.
 ///
 /// # A drop has to say why
 ///
-/// A stage removing objects is ordinary — `language` filters by an allow-list,
+/// A stage removing events is ordinary — `language` filters by an allow-list,
 /// `normalize` refuses an item with no URL — and each one used to do it by
 /// `retain`, add to `stats.filtered`, and say nothing further. The run then
 /// reported "40 found, 40 filtered", which reads as a filter working.
@@ -695,8 +648,8 @@ pub trait StageFactory: Send + Sync + 'static {
 /// the bug is visible in that sentence.
 ///
 /// So a stage that drops says which stage and why, aggregated per batch rather
-/// than per object: `language` legitimately drops most of a batch on a site
-/// outside the configured languages, and an event per object would drown the
+/// than per event: `language` legitimately drops most of a batch on a site
+/// outside the configured languages, and a notice per event would drown the
 /// one that matters.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dropped {
@@ -711,17 +664,15 @@ pub struct Dropped {
 /// What an exporter did with a batch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ExportReport {
-    /// Items accepted by the destination.
+    /// Events accepted by the destination.
     ///
-    /// For the store: objects the run's URI had not found before — including
-    /// one another URI created, reached by this one for the first time. It
-    /// is what the URI's `object_count` is raised by, and retention lowers
-    /// that by the objects the URI found, so the two must count the same set.
+    /// For the store: events created by this batch. A story the store
+    /// already held is folded into its row and counted below instead.
     pub exported: u64,
-    /// Items the destination already had from this URI. Only the SurrealDB
-    /// exporter, which records where an object was found, reports these.
+    /// Events the destination already had. Only the SurrealDB exporter,
+    /// which stores by identity, reports these.
     pub duplicates: u64,
-    /// Items the destination refused, with the first reason.
+    /// Events the destination refused, with the first reason.
     ///
     /// A batch is not all-or-nothing: an exporter that stores most of a batch
     /// and fails on the rest has done something, and saying so is the only way
@@ -787,9 +738,8 @@ pub trait ExporterFactory: Send + Sync + 'static {
 /// engine never waits on a job**. A lane would share the crawl's lifecycle;
 /// this does not.
 ///
-/// So the deferred half of the entity work lives here: named-entity extraction
-/// over article text, embedding and `same_as` resolution, folding runs into
-/// observations, recomputing incomplete-object counts.
+/// So the slow work lives here: folding runs into observations, analysing a
+/// cached crawl, learning a schedule.
 ///
 /// # Invoked by name, never by command line
 ///

@@ -45,7 +45,7 @@
 //!   posed question than "write rules for this site".
 
 use async_trait::async_trait;
-use rssa_core::model::Object;
+use rssa_core::model::{DomainId, Event, UriId};
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use std::collections::BTreeMap;
@@ -201,17 +201,17 @@ impl Job for AnalyseCorpus {
                     let Ok(html) = tokio::fs::read_to_string(dir.join(file)).await else {
                         continue;
                     };
-                    // The ruleset says which type it builds. Hardcoding
-                    // `article` meant a `person` ruleset — rules filling
-                    // `full_name` and `bio` from an author profile — measured
-                    // as covering nothing, because none of its properties
-                    // exist on an article.
-                    let mut object = Object::empty(&set.object_type);
-                    crate::stages::fields::apply_rules(&rules, &html, &mut object);
+                    let mut event = Event::new(
+                        UriId::new("corpus"),
+                        DomainId::new("corpus"),
+                        chrono::Utc::now(),
+                    );
+                    crate::stages::fields::apply_rules(&rules, &html, &mut event);
 
                     for rule in rules.iter().filter_map(|r| r.field.as_deref()) {
                         asked += 1;
-                        let got = object.text(rule).is_some_and(|v| !v.trim().is_empty());
+                        let got = crate::stages::fields::field_text(&event, rule)
+                            .is_some_and(|v| !v.trim().is_empty());
                         if got {
                             filled += 1;
                         }

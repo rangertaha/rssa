@@ -18,10 +18,8 @@
 pub mod agents;
 pub mod cache;
 pub mod downloaders;
-pub mod embed;
 pub mod exporters;
 pub mod http;
-pub mod item;
 pub mod jobs;
 pub mod normalizers;
 pub mod politeness;
@@ -34,8 +32,6 @@ use rssa_core::Result;
 use rssa_store::Store;
 
 /// A registry containing every built-in plugin.
-pub use embed::embedder;
-
 pub fn registry(store: Store) -> Result<Registry> {
     builder(store).build()
 }

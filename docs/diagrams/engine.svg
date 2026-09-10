@@ -53,7 +53,7 @@
     </marker>
   </defs>
   <title id="t">The rssa engine lanes</title>
-  <desc id="d">The scheduler feeds downloaders, whose results converge on a merge step, then a pipeline of stages, then every enabled exporter. Three supporting tasks record, prune and measure.</desc>
+  <desc id="d">The scheduler feeds downloaders, whose results are assembled into events, then a pipeline of stages, then every enabled exporter. Three supporting tasks record, prune and measure.</desc>
 
   <rect class="band" fill="#f6f8fa" x="16"  y="56" width="150" height="300" rx="8"/>
   <rect class="band" fill="#f6f8fa" x="182" y="56" width="180" height="300" rx="8"/>
@@ -63,7 +63,7 @@
 
   <text class="lane" x="91"  y="44" text-anchor="middle">SCHEDULER</text>
   <text class="lane" x="272" y="44" text-anchor="middle">DOWNLOADERS</text>
-  <text class="lane" x="453" y="44" text-anchor="middle">MERGE</text>
+  <text class="lane" x="453" y="44" text-anchor="middle">ASSEMBLY</text>
   <text class="lane" x="624" y="44" text-anchor="middle">PIPELINE</text>
   <text class="lane" x="802" y="44" text-anchor="middle">EXPORTERS</text>
 
@@ -85,23 +85,21 @@
   <text class="xs" x="272" y="310" text-anchor="middle">mapped JSON</text>
 
   <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="392" y="176" width="122" height="64" rx="8"/>
-  <text class="lbl" x="453" y="200" text-anchor="middle">merge</text>
+  <text class="lbl" x="453" y="200" text-anchor="middle">assemble</text>
   <text class="xs" x="453" y="220" text-anchor="middle">waits for every</text>
   <text class="xs" x="453" y="233" text-anchor="middle">downloader</text>
 
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="100" width="136" height="30" rx="6"/>
   <text class="lbl mono" x="624" y="120" text-anchor="middle">normalize</text>
   <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="138" width="136" height="30" rx="6"/>
-  <text class="lbl mono" x="624" y="158" text-anchor="middle">fingerprint</text>
-  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="176" width="136" height="30" rx="6"/>
-  <text class="lbl mono" x="624" y="196" text-anchor="middle">dedupe</text>
+  <text class="lbl mono" x="624" y="158" text-anchor="middle">language</text>
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="556" y="176" width="136" height="30" rx="6"/>
+  <text class="lbl mono" x="624" y="196" text-anchor="middle">extract</text>
   <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="556" y="214" width="136" height="30" rx="6"/>
-  <text class="lbl mono" x="624" y="234" text-anchor="middle">extract</text>
-  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="252" width="136" height="30" rx="6"/>
-  <text class="lbl mono" x="624" y="272" text-anchor="middle">language</text>
-  <rect class="node-p" fill="#ffffff" stroke="#8250df" stroke-width="2" x="556" y="290" width="136" height="30" rx="6"/>
-  <text class="lbl mono" x="624" y="310" text-anchor="middle">topics</text>
-  <text class="xs" x="624" y="336" text-anchor="middle">extract is off by default</text>
+  <text class="lbl mono" x="624" y="234" text-anchor="middle">fields</text>
+  <rect class="node" fill="#ffffff" stroke="#8c959f" stroke-width="1.5" x="556" y="252" width="136" height="30" rx="6"/>
+  <text class="lbl mono" x="624" y="272" text-anchor="middle">validate</text>
+  <text class="xs" x="624" y="336" text-anchor="middle">grey stages are off by default</text>
 
   <rect class="node-s" fill="#ffffff" stroke="#1a7f37" stroke-width="2" x="732" y="112" width="140" height="40" rx="8"/>
   <text class="lbl mono" x="802" y="137" text-anchor="middle">surrealdb</text>

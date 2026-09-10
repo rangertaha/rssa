@@ -8,9 +8,9 @@ are connected only by channels — no lane calls the next one directly.
 | Lane | Task | Responsibility |
 |---|---|---|
 | Scheduler | [`scheduler.rs`](../crates/rssa-server/src/engine/scheduler.rs) | Decide *when*, emit a `FetchJob` |
-| Downloaders | [`download.rs`](../crates/rssa-server/src/engine/download.rs) | Run every downloader a source names, concurrently, then assemble the run ([`runs.rs`](../crates/rssa-server/src/engine/runs.rs)): rules on the document, normalize, key, drop what this URI already stored, emit one batch |
-| Pipeline | [`pipeline.rs`](../crates/rssa-server/src/engine/pipeline.rs) | Run the configured stages in order |
-| Exporters | [`export.rs`](../crates/rssa-server/src/engine/export.rs) | Hand the result to every enabled exporter |
+| Downloaders | [`download.rs`](../crates/rssa-server/src/engine/download.rs) | Run every downloader a source names, concurrently, then assemble the run ([`runs.rs`](../crates/rssa-server/src/engine/runs.rs)): parse each raw item into an event with the URI's rules on the document, drop what the store already holds, emit one batch |
+| Pipeline | [`pipeline.rs`](../crates/rssa-server/src/engine/pipeline.rs) | Run the configured stages, in order, over the batch's events |
+| Exporters | [`export.rs`](../crates/rssa-server/src/engine/export.rs) | Hand the events to every enabled exporter |
 
 Three further tasks sit outside the flow. The
 [bookkeeper](../crates/rssa-server/src/engine/bookkeeper.rs) subscribes to the
@@ -35,11 +35,13 @@ and the channel, the map and the counting are gone.
 
 What is left is genuinely necessary and lives in `runs::Assembly`: a URI naming
 `-d feed -d html` produces two outcomes, and the run's status depends on both.
-"Every downloader has reported" counts **reports, not objects**: a 304 has
+"Every downloader has reported" counts **reports, not events**: a 304 has
 reported and contributed nothing, and that is the normal steady state of a
 polled feed. Merging two contributions to one article is not part of it —
-they meet at the store, where `Objects::upsert` folds them by key, on the same
-code path a contribution arriving next week takes.
+they meet at the store, where `Events::store` folds them by URL: a fixed
+field is replaced only by a non-empty value, `extra` is joined key by key,
+`provenance` is unioned. One code path, whether the two arrived in one batch
+or a week apart.
 
 ## Concurrency
 
@@ -98,15 +100,16 @@ that makes following it practical, because it has been got wrong more than once.
 ### Bounding the work without stopping the lane
 
 Shutdown still cannot take forever — the `extract` stage makes a network call
-per object. So the bound is on the *work*, not on the loop: `lane::drain_budget`
+per event. So the bound is on the *work*, not on the loop: `lane::drain_budget`
 hands the pipeline a token that stays live until shutdown begins and for three
 seconds after it. The stages watch that; the receive loop watches nothing.
 
 A chain that runs out of budget returns an **error**, not the half-processed
 batch it happens to be holding. Returning the batch is what an earlier version
-did, and those objects had no key, so the unique index rejected them and
-the source was penalised with backoff for a shutdown that was ours. The run is
-recorded as `Skipped`, which the bookkeeper leaves out of the failure count.
+did: events that had skipped stages were stored and exported as they were,
+and the source was penalised with backoff for a shutdown that was ours. The run
+is recorded as `Skipped`, which the bookkeeper leaves out of the failure
+count.
 
 ### The order
 
@@ -138,7 +141,7 @@ carry it.
 ## Next
 
 - [Messaging](messaging.md) — the channels themselves
-- [Pipeline](pipeline.md) — identity, extraction and the stage chain
+- [Pipeline](pipeline.md) — how a run becomes events, and the stage chain
 - [Scheduler](scheduler.md) — how firing times are decided
 
 ## Backpressure

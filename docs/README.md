@@ -1,6 +1,7 @@
 # rssa documentation
 
-A global news service in Rust: crawls news sites and builds a typed entity graph.
+A news crawler in Rust: fetches feeds and pages on a schedule and stores what
+they yield as **events** — one per story, keyed by its URL.
 
 Every page here opens with a diagram and explains it underneath. Nothing is
 introduced in prose that you have not already seen drawn.
@@ -14,8 +15,8 @@ writer.
 ![rssa system architecture](diagrams/architecture.svg)
 
 **The engine is five lanes of plugins**, joined by tokio channels. A scheduler
-fires, downloaders fetch, their results merge, a pipeline of stages transforms,
-and every enabled exporter receives the result.
+fires, downloaders fetch, their results are assembled into events, a pipeline
+of stages transforms, and every enabled exporter receives the result.
 
 ![The rssa engine lanes](diagrams/engine.svg)
 
@@ -23,21 +24,20 @@ and every enabled exporter receives the result.
 
 | Page | What it covers |
 |---|---|
-| [Architecture](architecture.md) | The process boundary, and why the clients are thin |
+| [Architecture](architecture.md) | The process boundary, why the clients are thin, and the shape the engine follows |
 | [Engine](engine.md) | The five lanes, the three watchers, and shutdown ordering |
 | [Messaging](messaging.md) | Channel topology, message types, backpressure |
 | [Plugins](plugins.md) | The registry, the three traits, writing your own |
 | [Downloaders](downloaders.md) | `feed`, `html`, `jsonapi`, and discovery |
-| [Pipeline](pipeline.md) | Merge semantics and the stage chain |
+| [Pipeline](pipeline.md) | How an item becomes an event, and the stage chain |
 | [Scheduler](scheduler.md) | Several schedules per feed, jitter, backoff |
 | [Data model](data-model.md) | Tables, indexes, and what they guarantee |
-| [Classifier](classifier.md) | How the values items carry become objects, by review and training |
 | [Configuration](config.md) | `config.toml`, and where it is found |
 | [WebSub](websub.md) | Push instead of polling: discovery, the state machine, renewal |
 | [Import and export](portable.md) | The portable format, natural keys, and what a selection drags in |
 | [HTTP API](api.md) | Endpoints and the live event stream |
 | [TUI](tui.md) | Screen layout and key bindings |
-| [MCP](mcp.md) | Serving the news service to AI agents, and the tool list |
+| [MCP](mcp.md) | Serving the news crawler to AI agents, and the tool list |
 | [Desktop app](../crates/rssa-desktop/README.md) | Running the engine in the background, with a window |
 | [Extending rssa](contributing.md) | The standards this project keeps, the guards, and how to add a plugin |
 
@@ -53,6 +53,7 @@ rssa feed create https://news.ycombinator.com/rss -s '@hourly' -s '@daily'
 
 # See what is happening.
 rssa feed list
+rssa event list --unread
 rssa search 'btc news'
 
 # Or watch it live.

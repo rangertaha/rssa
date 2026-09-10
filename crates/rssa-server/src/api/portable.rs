@@ -9,7 +9,7 @@
 //! opposite for long enough that the client's timeout was never revisited —
 //! `EXPORT_TIMEOUT` in `rssa-client` exists because of it.
 //!
-//! When objects land in an export this becomes a channel and a `StreamBody`,
+//! When events land in an export this becomes a channel and a `StreamBody`,
 //! which is why the store's side already streams. Until then, an export is
 //! bounded by what fits in RAM.
 //!
@@ -31,13 +31,10 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub struct ExportQuery {
-    /// Include the extracted objects. Off by default: the definition is the
-    /// small, readable, shareable thing, and objects can be millions of rows.
+    /// Include the collected events. Off by default: the definition is the
+    /// small, readable, shareable thing, and events can be millions of rows.
     #[serde(default)]
-    objects: bool,
-    /// Include the edges between objects. Implies `objects`.
-    #[serde(default)]
-    links: bool,
+    events: bool,
 }
 
 /// `GET /api/v1/export` — JSON Lines, in dependency order.
@@ -46,16 +43,14 @@ pub async fn export(
     Query(query): Query<ExportQuery>,
 ) -> ApiResult<Response> {
     let selection = Selection {
-        catalog: true,
         crawl: true,
-        objects: query.objects,
-        links: query.links,
+        events: query.events,
     }
     .closed();
 
     // Collected rather than streamed straight from the store, because the
     // callback is synchronous and the store's readers are async. The definition
-    // is small; when objects land here this becomes a channel and a
+    // is small; a large event export should become a channel and a
     // `StreamBody`, which is why the store's side already streams.
     let mut lines: Vec<u8> = Vec::new();
     state

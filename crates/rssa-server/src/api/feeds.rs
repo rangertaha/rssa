@@ -29,7 +29,8 @@ pub struct FeedView {
     pub failure_count: u32,
     /// When a failing feed will next be tried. `None` unless it is in backoff.
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
-    pub object_count: u64,
+    /// Events whose latest collection was this feed, counted per read.
+    pub event_count: u64,
     /// How to pull fields out of this URI's documents. Usually empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
@@ -71,7 +72,7 @@ impl From<Uri> for FeedView {
             last_error: s.last_error,
             failure_count: s.failure_count,
             backoff_until: s.backoff_until,
-            object_count: s.object_count,
+            event_count: s.event_count,
             extract_rules: s.extract_rules,
             config: s.config,
         }
@@ -341,66 +342,26 @@ pub struct UpdateRequest {
 /// The rules are stored so the `fields` stage can run them; asking that stage's
 /// crate whether they are usable is the only way the answer cannot drift from
 /// what actually happens at runtime.
-fn validate_rules(state: &AppState, rules: &[rssa_core::model::ExtractRule]) -> ApiResult<()> {
+fn validate_rules(_state: &AppState, rules: &[rssa_core::model::ExtractRule]) -> ApiResult<()> {
     rssa_plugins::stages::fields::validate(rules).map_err(ApiError::bad_request)?;
 
-    // And that every property a rule assigns is one the type declares.
-    //
-    // The stage cannot ask this: a plugin never links the database, and the
-    // catalog is rows. So it is asked here, where the store is, and it is the
-    // reason `ExtractRule.field` can safely be a string — a name nothing
-    // declares is a `400` naming the alternatives, rather than a rule that
-    // stores fine, prints in `rssa feed rules` as though it were in force, and
-    // assigns a property no reader will ever look for.
-    let catalog = state.engine.store.types();
-    check_properties(&catalog, rules, DEFAULT_OBJECT_KIND)
+    // A field is one of the event's fixed fields, or any name at all — an
+    // `extra` entry under that name. Only an empty name is refused, because
+    // a rule that assigns nothing prints as though it were in force.
+    check_fields(rules)
 }
 
-/// What a URI's rules build when nothing says otherwise.
-///
-/// A constant rather than a literal in two places: the day a URI carries its
-/// own `object_type`, this is the single default it falls back to.
-const DEFAULT_OBJECT_KIND: &str = "article";
-
-fn check_properties(
-    catalog: &rssa_core::entity::Catalog,
-    rules: &[rssa_core::model::ExtractRule],
-    kind: &str,
-) -> ApiResult<()> {
-    let Some(def) = catalog.get_type(kind) else {
-        // The catalog is seeded on first run, so this means somebody deleted
-        // the type. Refusing is right: rules for a type that is gone cannot be
-        // checked, and storing them unchecked is what this exists to prevent.
-        return Err(ApiError::bad_request(format!(
-            "there is no `{kind}` type to write rules against"
-        )));
-    };
-
+fn check_fields(rules: &[rssa_core::model::ExtractRule]) -> ApiResult<()> {
     for rule in rules {
-        if let Some(property) = &rule.field {
-            if def.property(property).is_none() {
-                let declared: Vec<&str> = def.properties.iter().map(|p| p.name.as_str()).collect();
-                return Err(ApiError::bad_request(format!(
-                    "`{kind}` has no property `{property}`. It declares: {}",
-                    declared.join(", ")
-                )));
+        if let Some(field) = &rule.field {
+            if field.trim().is_empty() {
+                return Err(ApiError::bad_request(
+                    "a rule's field cannot be blank: name one of title, summary, url, \
+                     published, modified, or a name for `extra`",
+                ));
             }
         }
-        // A declared target is checked the way a mapping would be applied:
-        // the relation must hang off this type and point at the kind. A
-        // target that cannot be applied would only mislead the classifier.
-        if let Some(target) = &rule.target {
-            catalog
-                .edge(&target.relation, kind, &target.kind, Default::default())
-                .map_err(|e| {
-                    ApiError::bad_request(format!(
-                        "the rule's target `{}` -> `{}` is not something the catalog \
-                         allows: {e}",
-                        target.relation, target.kind
-                    ))
-                })?;
-        }
-        check_properties(catalog, &rule.rules, kind)?;
+        check_fields(&rule.rules)?;
     }
     Ok(())
 }

@@ -6,10 +6,7 @@
 
 use futures::Stream;
 use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{
-    ClassifierStatus, Domain, Event as Collected, Mapping, MappingFilter, Object, Review, Run,
-    Topic, TrainReport,
-};
+use rssa_core::model::{Domain, Event as Story, Run};
 use rssa_core::plugin::{Health, PluginKind};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, VecDeque};
@@ -32,7 +29,7 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 /// The mirror of [`IMPORT_TIMEOUT`], and it was missing. `GET /api/v1/export`
 /// serialises the whole selection into memory before sending a byte — the
 /// module header in `api/portable.rs` claimed it streamed, which is why nobody
-/// revisited this — so on a store with a few hundred thousand objects the
+/// revisited this — so on a store with a few hundred thousand events the
 /// server is still building the body when the 30-second default fires. The
 /// caller is then told the request timed out, and there is no way to take the
 /// export at all: unlike a slow import, re-running does not help, because the
@@ -149,7 +146,7 @@ pub struct Feed {
     /// When a failing feed will next be tried. `None` unless it is in backoff.
     #[serde(default)]
     pub backoff_until: Option<chrono::DateTime<chrono::Utc>>,
-    pub object_count: u64,
+    pub event_count: u64,
     /// How to pull fields out of this URI's documents. Usually empty.
     #[serde(default)]
     pub extract_rules: Vec<rssa_core::model::ExtractRule>,
@@ -195,11 +192,11 @@ pub struct UpdateFeed {
     pub title: Option<Option<String>>,
 }
 
-/// A search hit: the object plus its BM25 score.
+/// A search hit: the event plus its BM25 score.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SearchHit {
     #[serde(flatten)]
-    pub object: Object,
+    pub event: Story,
     pub score: f64,
 }
 
@@ -315,14 +312,13 @@ pub struct DomainQuery {
     pub offset: usize,
 }
 
-/// Filters for listing objects.
+/// Filters for listing events.
 #[derive(Debug, Clone, Default)]
-pub struct ObjectQuery {
-    /// Which entity type. `None` lists every kind, which is what a timeline
-    /// wants; `Some("person")` is what a type-scoped view wants.
-    pub kind: Option<String>,
+pub struct EventQuery {
+    /// Only what this feed (URL or id) collected.
     pub feed: Option<String>,
-    pub topic: Option<String>,
+    /// Only what this site's feeds collected (host or id).
+    pub domain: Option<String>,
     pub unread: bool,
     pub starred: bool,
     pub limit: usize,
@@ -520,18 +516,16 @@ impl Client {
             .await
     }
 
-    // ----------------------------------------------------------- objects
+    // ------------------------------------------------------------ events
 
-    pub async fn objects(&self, query: &ObjectQuery) -> Result<Vec<Object>> {
+    /// What crawls collected, most recently collected first.
+    pub async fn events(&self, query: &EventQuery) -> Result<Vec<Story>> {
         let mut params = Vec::new();
-        if let Some(k) = &query.kind {
-            params.push(("kind", k.clone()));
-        }
         if let Some(f) = &query.feed {
             params.push(("feed", f.clone()));
         }
-        if let Some(t) = &query.topic {
-            params.push(("topic", t.clone()));
+        if let Some(d) = &query.domain {
+            params.push(("domain", d.clone()));
         }
         if query.unread {
             params.push(("unread", "true".into()));
@@ -545,184 +539,38 @@ impl Client {
         if query.offset > 0 {
             params.push(("offset", query.offset.to_string()));
         }
-        self.get("/api/v1/objects", &params).await
+        self.get("/api/v1/events", &params).await
     }
 
-    /// One object by id.
-    ///
-    /// [`Client::objects`] filters but cannot address, so anything that starts
-    /// from an id — `rssa object show`, following an id printed by a list —
-    /// needs this rather than a list call it would have to search.
-    pub async fn object(&self, id: &str) -> Result<Object> {
-        self.get(&format!("/api/v1/objects/{}", encode(id)), &[])
+    /// One event by its URL.
+    pub async fn event(&self, url: &str) -> Result<Story> {
+        self.get(&format!("/api/v1/events/{}", encode(url)), &[])
             .await
     }
 
-    pub async fn set_object_flags(
+    /// Set the reader's flags and the verdict. `None` leaves a flag alone,
+    /// so starring never marks read.
+    pub async fn set_event_flags(
         &self,
-        id: &str,
+        url: &str,
         read: Option<bool>,
         starred: Option<bool>,
-    ) -> Result<Object> {
+        valid: Option<bool>,
+    ) -> Result<Story> {
         self.patch(
-            &format!("/api/v1/objects/{}", encode(id)),
-            &serde_json::json!({ "read": read, "starred": starred }),
+            &format!("/api/v1/events/{}", encode(url)),
+            &serde_json::json!({ "read": read, "starred": starred, "valid": valid }),
         )
         .await
     }
 
-    pub async fn search(
-        &self,
-        query: &str,
-        topics: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<SearchHit>> {
+    /// Full-text search over titles and summaries, best first.
+    pub async fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
         let mut params = vec![("q", query.to_string())];
-        if let Some(t) = topics {
-            params.push(("topic", t.to_string()));
-        }
         if limit > 0 {
             params.push(("limit", limit.to_string()));
         }
         self.get("/api/v1/search", &params).await
-    }
-
-    // ------------------------------------------------------------ topics
-
-    pub async fn topics(&self) -> Result<Vec<Topic>> {
-        self.get("/api/v1/topics", &[]).await
-    }
-
-    pub async fn create_topic(&self, name: &str, description: Option<&str>) -> Result<Topic> {
-        self.post(
-            "/api/v1/topics",
-            &serde_json::json!({ "name": name, "description": description }),
-        )
-        .await
-    }
-
-    /// Set or clear a topic's description. `None` clears it.
-    pub async fn describe_topic(&self, name: &str, description: Option<&str>) -> Result<Topic> {
-        self.patch(
-            &format!("/api/v1/topics/{}", encode(name)),
-            &serde_json::json!({ "description": description }),
-        )
-        .await
-    }
-
-    pub async fn rename_topic(&self, from: &str, to: &str) -> Result<Topic> {
-        self.post(
-            &format!("/api/v1/topics/{}/rename", encode(from)),
-            &serde_json::json!({ "name": to }),
-        )
-        .await
-    }
-
-    /// Put a topic on an object.
-    ///
-    /// Idempotent: tagging an object that already carries the topic changes
-    /// nothing and is not an error.
-    pub async fn tag_object(&self, object: &str, topic: &str) -> Result<()> {
-        let _: serde_json::Value = self
-            .post(
-                &format!(
-                    "/api/v1/objects/{}/topics/{}",
-                    encode(object),
-                    encode(topic)
-                ),
-                &(),
-            )
-            .await?;
-        Ok(())
-    }
-
-    /// Take a topic off an object. Also idempotent.
-    pub async fn untag_object(&self, object: &str, topic: &str) -> Result<()> {
-        self.delete(&format!(
-            "/api/v1/objects/{}/topics/{}",
-            encode(object),
-            encode(topic)
-        ))
-        .await
-    }
-
-    pub async fn remove_topic(&self, name: &str) -> Result<()> {
-        self.delete(&format!("/api/v1/topics/{}", encode(name)))
-            .await
-    }
-
-    // ---------------------------------------------------------- events
-
-    /// What crawls collected, as the feeds said it, most recent first.
-    ///
-    /// `collected`, not `events`: that name is the live event stream.
-    pub async fn collected(
-        &self,
-        feed: Option<&str>,
-        limit: usize,
-        offset: usize,
-    ) -> Result<Vec<Collected>> {
-        let mut params = Vec::new();
-        if let Some(f) = feed {
-            params.push(("feed", f.to_string()));
-        }
-        if limit > 0 {
-            params.push(("limit", limit.to_string()));
-        }
-        if offset > 0 {
-            params.push(("offset", offset.to_string()));
-        }
-        self.get("/api/v1/event", &params).await
-    }
-
-    // ---------------------------------------------------- classification
-
-    /// The review queue: values items carried and what the classifier made
-    /// of them, filtered by `status`, `decision` and `property`.
-    pub async fn mappings(&self, filter: &MappingFilter) -> Result<Vec<Mapping>> {
-        let mut params = Vec::new();
-        if let Some(s) = &filter.status {
-            params.push(("status", s.clone()));
-        }
-        if let Some(d) = filter.decision {
-            params.push(("decision", d.as_str().to_string()));
-        }
-        if let Some(p) = &filter.property {
-            params.push(("property", p.clone()));
-        }
-        if filter.limit > 0 {
-            params.push(("limit", filter.limit.to_string()));
-        }
-        if filter.offset > 0 {
-            params.push(("offset", filter.offset.to_string()));
-        }
-        self.get("/api/v1/mappings", &params).await
-    }
-
-    pub async fn mapping(&self, id: &str) -> Result<Mapping> {
-        self.get(&format!("/api/v1/mappings/{}", encode(id)), &[])
-            .await
-    }
-
-    /// Record a verdict on a mapping and apply it.
-    pub async fn review_mapping(&self, id: &str, review: &Review) -> Result<Mapping> {
-        self.post(&format!("/api/v1/mappings/{}/review", encode(id)), review)
-            .await
-    }
-
-    pub async fn classifier(&self) -> Result<ClassifierStatus> {
-        self.get("/api/v1/classifier", &[]).await
-    }
-
-    pub async fn train_classifier(&self) -> Result<TrainReport> {
-        self.post("/api/v1/classifier/train", &serde_json::json!({}))
-            .await
-    }
-
-    /// Re-embed everything not in the current embedder's space. Waits.
-    pub async fn reindex_classifier(&self) -> Result<serde_json::Value> {
-        self.post("/api/v1/classifier/reindex", &serde_json::json!({}))
-            .await
     }
 
     // -------------------------------------------------------------- jobs
@@ -792,15 +640,12 @@ impl Client {
     /// Handed back as a `String` rather than parsed: the caller is usually
     /// writing it to a file or to stdout, and re-serialising records it has no
     /// reason to inspect would only be a chance to change them.
-    pub async fn export(&self, objects: bool, links: bool) -> Result<String> {
+    pub async fn export(&self, events: bool) -> Result<String> {
         // A per-request override, which reqwest lets take precedence over the
         // client's own. See `EXPORT_TIMEOUT`.
         let request = self
             .http
-            .get(format!(
-                "{}/api/v1/export?objects={objects}&links={links}",
-                self.base
-            ))
+            .get(format!("{}/api/v1/export?events={events}", self.base))
             .timeout(EXPORT_TIMEOUT);
         self.send_text_with_timeout(request, EXPORT_TIMEOUT).await
     }
@@ -827,14 +672,14 @@ impl Client {
     /// field and reconnect on a background task — which the TUI has to do,
     /// because opening this inline in its event loop froze the terminal for the
     /// whole connect timeout.
-    pub async fn events(&self) -> Result<EventStream> {
+    pub async fn stream(&self) -> Result<EventStream> {
         use futures::StreamExt;
 
         // `stream_http`, which has no total timeout — see the field. A 24-hour
         // one was tried and is not the same thing: reqwest's total timeout
         // covers the body, so it ended the stream after a day, silently, and
         // the TUI went quiet for the rest of the session.
-        let mut request = self.stream_http.get(format!("{}/api/v1/events", self.base));
+        let mut request = self.stream_http.get(format!("{}/api/v1/stream", self.base));
         if let Some(token) = &self.token {
             request = request.bearer_auth(token);
         }

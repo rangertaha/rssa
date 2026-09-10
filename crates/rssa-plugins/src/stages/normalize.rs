@@ -7,8 +7,6 @@
 //! this stage having made those forms identical.
 
 use async_trait::async_trait;
-use rssa_core::entity::PropertyValue;
-use rssa_core::model::Object;
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use serde::Deserialize;
@@ -55,10 +53,10 @@ impl Normalize {
     /// Canonicalize a URL so two spellings of one document agree.
     ///
     /// The work is `normalizers::canonical`, which the `url` normalizer has
-    /// already applied to every URL-valued property at extraction — so by the
-    /// time an object is here this is a no-op on the URL and a check that it
+    /// already applied to every URL-valued field at extraction — so by the
+    /// time an event is here this is a no-op on the URL and a check that it
     /// is one a reader can open. There are no options: the canonical form is
-    /// the item's IDENTITY, computed before this stage runs, and an option
+    /// the event's IDENTITY, computed before this stage runs, and an option
     /// here that the key had not honoured was an option that did nothing.
     pub fn canonical_url(&self, raw: &str) -> Option<String> {
         // The same judgement `Uris::create` applies, from the same producer:
@@ -70,83 +68,6 @@ impl Normalize {
                 .to_string(),
         )
     }
-}
-
-/// Make every URL-valued property absolute, against the object's own URL.
-///
-/// An extraction rule stores what the attribute said, and what the attribute
-/// says is very often a path: `href="/favicon.ico"`, `content="/img/lead.jpg"`.
-/// That is correct HTML — a browser resolves it against the document — and it
-/// is useless once it has been lifted out of the document and stored, because
-/// nothing that reads it later knows which document it came from.
-///
-/// The failure is quiet in the worst way. The property is set, it looks like a
-/// URL, and it 404s for whoever finally fetches it — which is a client, long
-/// after the crawl that could have said where it came from has finished.
-///
-/// Only touches properties the article type declares as `url`, and leaves an
-/// already-absolute one alone. A property that will not resolve is REMOVED
-/// rather than left as a path, on the same reasoning as the date NPR's
-/// text-only mirror publishes: an absent value is visibly absent, and a value
-/// that looks right and is not costs somebody an afternoon.
-fn resolve_relative_urls(object: &mut rssa_core::model::Object) {
-    let Some(base) = object.text("url").and_then(|u| url::Url::parse(u).ok()) else {
-        // No usable base. Nothing can be resolved against it, and guessing a
-        // scheme and host is how a story ends up crediting the wrong site.
-        return;
-    };
-
-    for name in url_properties(&object.kind) {
-        let Some(raw) = object.text(name) else {
-            continue;
-        };
-        match base.join(raw) {
-            Ok(absolute) => object.set_text(name, absolute.to_string()),
-            Err(_) => {
-                object.properties.remove(name);
-            }
-        }
-    }
-}
-
-/// Which properties of `kind` hold a URL.
-///
-/// Asked of the catalog rather than listed by hand, so a URL-valued property
-/// added later is covered without anyone remembering this function exists.
-/// `url` itself is excluded: it is the base, and it has already been through
-/// `canonical_url`.
-///
-/// Computed once. It is derived from the default catalog, which is a constant,
-/// and this runs per object per batch — rebuilding four types' worth of
-/// property definitions to discover two names is the kind of thing that does
-/// not show up in a test and does show up in a crawl.
-fn url_properties(kind: &str) -> &'static [String] {
-    use std::collections::HashMap;
-    use std::sync::{OnceLock, RwLock};
-    static BY_KIND: OnceLock<RwLock<HashMap<String, &'static [String]>>> = OnceLock::new();
-
-    let cache = BY_KIND.get_or_init(Default::default);
-    if let Some(found) = cache.read().ok().and_then(|c| c.get(kind).copied()) {
-        return found;
-    }
-
-    let names: Vec<String> = rssa_core::entity::default_catalog()
-        .types()
-        .iter()
-        .filter(|t| t.name == kind)
-        .flat_map(|t| t.properties.iter())
-        .filter(|p| p.kind == rssa_core::entity::PropertyKind::Url && p.name != "url")
-        .map(|p| p.name.clone())
-        .collect();
-    let leaked: &'static [String] = Box::leak(names.into_boxed_slice());
-
-    // Leaked, and bounded by the number of entity types in the catalog — a
-    // handful, fixed at compile time. An unknown kind caches an empty slice
-    // once rather than recomputing nothing on every object.
-    if let Ok(mut cache) = cache.write() {
-        cache.insert(kind.to_string(), leaked);
-    }
-    leaked
 }
 
 /// Strip tags and collapse whitespace, leaving readable plain text.
@@ -324,79 +245,64 @@ impl Stage for Normalize {
         &META
     }
 
-    /// Articles. It checks `url`, clamps `published_at`, truncates `summary`
-    /// and settles `categories` — every one of those a property name only
-    /// `article` is known to use.
-    fn types(&self) -> &'static [&'static str] {
-        &["article"]
-    }
-
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        let before = batch.objects.len();
+        let before = batch.events.len();
         let now = chrono::Utc::now();
 
-        batch.objects.retain_mut(|object| {
-            // Not cleaned here any more. Every value arrives normalized by its
-            // property's kind — at extraction for a feed's item, and by the
-            // rule that wrote it on a fetched page — and `extract` keeps only
-            // readable text. This stage used to strip and decode a second
-            // time, and `clean_text` is deliberately not idempotent: entities
-            // are decoded AFTER tags come out, so a headline about
-            // `&lt;div&gt;` keeps its `<div>` on the first pass and lost it
-            // on the second. Cleaning a property in place, when it is
-            // cleaned: read it, clean it, write it back or drop it. `clean`
-            // keeps that shape in one helper so a property cannot be cleaned
-            // into an empty string and left there.
-            clean(object, "summary", |t| {
-                Some(truncate_chars(t, self.options.max_summary_chars))
-            });
+        batch.events.retain_mut(|event| {
+            // The text arrives cleaned — at extraction for a feed's item, and
+            // by the rule that wrote it on a fetched page — so this stage
+            // does not strip and decode a second time: `clean_text` is
+            // deliberately not idempotent, and a headline about `&lt;div&gt;`
+            // keeps its `<div>` on the first pass and lost it on the second.
+            if self.options.max_summary_chars > 0 {
+                if let Some(summary) = &event.summary {
+                    let cut = truncate_chars(summary, self.options.max_summary_chars);
+                    event.summary = (!cut.trim().is_empty()).then_some(cut);
+                }
+            }
 
-            match self.canonical_url(object.text("url").unwrap_or_default()) {
-                Some(url) => object.set_text("url", url),
+            match self.canonical_url(&event.url) {
+                Some(url) => event.url = url,
                 None if self.options.require_url => return false,
                 None => {}
             }
 
-            resolve_relative_urls(object);
-
-            if self.options.require_title && object.title().is_empty() {
+            if self.options.require_title && event.title.trim().is_empty() {
                 return false;
             }
 
             // A feed that dates an item in the future is guessing; treat the
             // moment we saw it as the truth instead, or ordering breaks.
-            if let Some(published) = object
-                .text("published_at")
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            {
-                if published.with_timezone(&chrono::Utc) > now + chrono::Duration::hours(24) {
-                    object.set_text("published_at", now.to_rfc3339());
+            if let Some(published) = event.published {
+                if published > now + chrono::Duration::hours(24) {
+                    event.published = Some(now);
                 }
             }
 
-            if let Some(PropertyValue::List(values)) = object.properties.get("categories") {
+            // Categories: trimmed, deduplicated, in order.
+            if let Some(serde_json::Value::Array(values)) = event.extra.get("categories") {
                 let mut cleaned: Vec<String> = values
                     .iter()
-                    .filter_map(|v| match v {
-                        PropertyValue::Text(t) => Some(t.trim().to_string()),
-                        _ => None,
-                    })
-                    .filter(|c| !c.trim().is_empty())
+                    .filter_map(|v| v.as_str())
+                    .map(|c| c.trim().to_string())
+                    .filter(|c| !c.is_empty())
                     .collect();
                 cleaned.sort();
                 cleaned.dedup();
-                object.properties.insert(
-                    "categories".to_string(),
-                    PropertyValue::List(cleaned.into_iter().map(PropertyValue::Text).collect()),
+                event.extra.insert(
+                    "categories".into(),
+                    serde_json::Value::Array(
+                        cleaned.into_iter().map(serde_json::Value::String).collect(),
+                    ),
                 );
             }
 
             true
         });
 
-        // One reason for both refusals: they are the same rule — an object
-        // this stage cannot make comparable is not carried further — and
-        // naming which of the two fired per object would mean two passes.
+        // One reason for both refusals: they are the same rule — an event
+        // this stage cannot make comparable is not carried further.
         batch.record_drops(
             NAME,
             match (self.options.require_url, self.options.require_title) {
@@ -420,102 +326,5 @@ impl StageFactory for NormalizeFactory {
 
     fn build(&self, cfg: &PluginConfig) -> Result<std::sync::Arc<dyn Stage>> {
         Ok(std::sync::Arc::new(Normalize::new(cfg.get()?)))
-    }
-}
-
-/// Rewrite a text property, dropping it when the result is empty.
-///
-/// One helper rather than the same five lines per property, and it holds the
-/// rule that matters: a property cleaned down to nothing is REMOVED, not stored
-/// as an empty string. An empty title that exists is a title, and `require_title`
-/// would have kept the item.
-fn clean(object: &mut Object, name: &str, f: impl Fn(&str) -> Option<String>) {
-    let Some(current) = object.text(name).map(str::to_string) else {
-        return;
-    };
-    match f(&current).filter(|s| !s.trim().is_empty()) {
-        Some(cleaned) => object.set_text(name, cleaned),
-        None => {
-            object.properties.remove(name);
-        }
-    }
-}
-
-#[cfg(test)]
-mod relative_urls {
-    use super::*;
-    use rssa_core::model::Object;
-
-    fn article(url: &str, icon: &str) -> Object {
-        let mut object = Object::empty("article");
-        object.set_text("url", url);
-        object.set_text("icon", icon);
-        object
-    }
-
-    #[test]
-    fn a_root_relative_icon_becomes_absolute() {
-        // The common spelling, and the one that made this necessary:
-        // `<link rel="icon" href="/favicon.ico">`. Stored as written it names
-        // no file anybody can fetch.
-        let mut object = article("https://example.com/news/story", "/favicon.ico");
-        resolve_relative_urls(&mut object);
-        assert_eq!(object.text("icon"), Some("https://example.com/favicon.ico"));
-    }
-
-    #[test]
-    fn a_path_relative_icon_resolves_against_the_articles_directory() {
-        let mut object = article("https://example.com/news/story", "icons/site.png");
-        resolve_relative_urls(&mut object);
-        assert_eq!(
-            object.text("icon"),
-            Some("https://example.com/news/icons/site.png")
-        );
-    }
-
-    #[test]
-    fn a_protocol_relative_url_takes_the_articles_scheme() {
-        let mut object = article("https://example.com/news/story", "//cdn.example.net/i.png");
-        resolve_relative_urls(&mut object);
-        assert_eq!(object.text("icon"), Some("https://cdn.example.net/i.png"));
-    }
-
-    #[test]
-    fn an_absolute_url_is_left_exactly_as_it_was() {
-        let mut object = article("https://example.com/news/story", "https://cdn.other/i.png");
-        resolve_relative_urls(&mut object);
-        assert_eq!(object.text("icon"), Some("https://cdn.other/i.png"));
-    }
-
-    #[test]
-    fn every_url_property_is_resolved_not_just_the_first() {
-        // `image` and `icon` are both declared `url` on the article type, and
-        // both arrive relative from the same kinds of template. A loop that
-        // stopped at the first would look correct in any test that set one.
-        let mut object = article("https://example.com/news/story", "/favicon.ico");
-        object.set_text("image", "/img/lead.jpg");
-        resolve_relative_urls(&mut object);
-        assert_eq!(object.text("icon"), Some("https://example.com/favicon.ico"));
-        assert_eq!(
-            object.text("image"),
-            Some("https://example.com/img/lead.jpg")
-        );
-    }
-
-    #[test]
-    fn nothing_happens_without_a_usable_base() {
-        // Guessing a scheme and host for a relative path is how a story ends up
-        // crediting the wrong site.
-        let mut object = Object::empty("article");
-        object.set_text("icon", "/favicon.ico");
-        resolve_relative_urls(&mut object);
-        assert_eq!(object.text("icon"), Some("/favicon.ico"));
-    }
-
-    #[test]
-    fn the_articles_own_url_is_never_rewritten_against_itself() {
-        let mut object = article("https://example.com/news/story", "/favicon.ico");
-        resolve_relative_urls(&mut object);
-        assert_eq!(object.text("url"), Some("https://example.com/news/story"));
     }
 }

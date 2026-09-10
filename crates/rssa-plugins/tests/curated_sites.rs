@@ -39,7 +39,7 @@
 //! Re-record, re-check the expectations, and the diff shows what the publisher
 //! changed.
 
-use rssa_core::model::Object;
+use rssa_core::model::{DomainId, Event, UriId};
 use rssa_plugins::stages::fields::{apply_rules, validate};
 
 /// The recorded page for a fixture.
@@ -89,8 +89,13 @@ fn every_curated_site_extracts_what_it_says_it_does() {
         for fixture in &site.fixtures {
             fixtures += 1;
             let document = recorded(&site.host, &fixture.file);
-            let mut object = Object::empty("article");
+            let mut object = Event::new(UriId::new("u"), DomainId::new("d"), chrono::Utc::now());
+            // Lists collect: the fixtures expect categories to be one.
+            object
+                .extra
+                .insert("categories".into(), serde_json::Value::Array(Vec::new()));
             apply_rules(&rules, &document, &mut object);
+            let text = |property: &str| rssa_plugins::stages::fields::field_text(&object, property);
 
             let where_ = format!(
                 "{}/{} (recorded {}, from {})",
@@ -98,7 +103,7 @@ fn every_curated_site_extracts_what_it_says_it_does() {
             );
 
             for (property, expected) in &fixture.expect {
-                match object.text(property) {
+                match text(property).as_deref() {
                     Some(actual) if actual == expected => {}
                     Some(actual) => failures.push(format!(
                         "{where_}\n    {property} is `{actual}`\n    expected  `{expected}`"
@@ -110,20 +115,13 @@ fn every_curated_site_extracts_what_it_says_it_does() {
             }
 
             for (property, expected) in &fixture.expect_list {
-                let actual: Vec<String> = match object.properties.get(property) {
-                    Some(rssa_core::entity::PropertyValue::List(values)) => values
+                let actual: Vec<String> = match object.extra.get(property.as_str()) {
+                    Some(serde_json::Value::Array(values)) => values
                         .iter()
-                        .filter_map(|v| match v {
-                            rssa_core::entity::PropertyValue::Text(t) => Some(t.clone()),
-                            _ => None,
-                        })
+                        .filter_map(|v| v.as_str().map(str::to_string))
                         .collect(),
                     Some(other) => {
-                        failures.push(format!(
-                            "{where_}\n    {property} is {other:?}, not a list — a \
-                             single value written to a `many` property is stored \
-                             and then invisible to every reader"
-                        ));
+                        failures.push(format!("{where_}\n    {property} is {other:?}, not a list"));
                         continue;
                     }
                     None => Vec::new(),
@@ -139,7 +137,7 @@ fn every_curated_site_extracts_what_it_says_it_does() {
             }
 
             for (property, needle) in &fixture.expect_contains {
-                match object.text(property) {
+                match text(property).as_deref() {
                     Some(actual) if actual.contains(needle.as_str()) => {}
                     Some(_) => failures.push(format!(
                         "{where_}\n    {property} does not contain `{needle}`"
@@ -152,7 +150,7 @@ fn every_curated_site_extracts_what_it_says_it_does() {
             }
 
             for property in &fixture.expect_absent {
-                if let Some(actual) = object.text(property) {
+                if let Some(actual) = text(property) {
                     failures.push(format!(
                         "{where_}\n    {property} is `{actual}` and should be \
                          absent — a rule fired on a page with nothing to find"

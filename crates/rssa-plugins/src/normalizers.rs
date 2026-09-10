@@ -2,10 +2,10 @@
 //!
 //! # Why kind, and not type or property name
 //!
-//! Extraction produces an **item**: a map whose keys are the property names of
-//! a type. Turning that into an object means normalizing each value — and the
-//! question "how should this value be cleaned up" is answered by what KIND of
-//! value it is, not by what it is called or which type it belongs to.
+//! Extraction produces raw strings under field names. Turning those into an
+//! event means normalizing each value — and the question "how should this
+//! value be cleaned up" is answered by what KIND of value it is, not by what
+//! it is called.
 //!
 //! `text` is prose and wants its markup stripped and its entities decoded,
 //! whether it is an article's `content` or a company's `about`. `url` wants
@@ -30,7 +30,7 @@
 //! afternoon — which is why a date that will not parse is dropped rather than
 //! stored as the string it arrived as.
 
-use rssa_core::entity::{PropertyKind, PropertyValue};
+use serde::{Deserialize, Serialize};
 
 /// What the normalizers need to know about where an item came from.
 ///
@@ -64,99 +64,112 @@ impl Default for Context {
 /// real, for as long as the guess is wrong.
 const FUTURE_TOLERANCE_HOURS: i64 = 24;
 
-/// Every normalizer, by the name a rule uses to ask for one.
+/// What a normalizer turns a value into.
 ///
-/// The names are the kinds, because the kinds ARE the normalizers — this is a
-/// way to ask for one explicitly, not a second set. A rule naming `datetime`
-/// gets exactly what a `datetime` property would have got.
+/// The names are what a rule asks for: `normalizer = "datetime"`. The fixed
+/// fields of an event have one each — `title` and `summary` are `text`,
+/// `url` is `url`, `published` is `datetime` — and a rule filling `extra`
+/// names one or leaves the value as the page gave it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Text,
+    String,
+    Url,
+    Datetime,
+    Int,
+    Float,
+    Bool,
+}
+
+/// Every normalizer, by the name a rule uses to ask for one.
 pub const NAMES: &[&str] = &["text", "string", "url", "datetime", "int", "float", "bool"];
 
-/// Look one up by the name a rule gave.
-///
-/// `None` for a name that is not a normalizer, which the rule writer is told
-/// about when the rule is SAVED rather than by the value quietly arriving
-/// unnormalized.
-pub fn by_name(name: &str) -> Option<PropertyKind> {
+/// Look one up by the name a rule gave. `None` for a name that is not a
+/// normalizer, which the rule writer is told about when the rule is SAVED.
+pub fn by_name(name: &str) -> Option<Kind> {
     Some(match name {
-        "text" => PropertyKind::Text,
-        "string" => PropertyKind::String,
-        "url" => PropertyKind::Url,
-        "datetime" => PropertyKind::Datetime,
-        "int" => PropertyKind::Int,
-        "float" => PropertyKind::Float,
-        "bool" => PropertyKind::Bool,
+        "text" => Kind::Text,
+        "string" => Kind::String,
+        "url" => Kind::Url,
+        "datetime" => Kind::Datetime,
+        "int" => Kind::Int,
+        "float" => Kind::Float,
+        "bool" => Kind::Bool,
         _ => return None,
     })
 }
 
-/// Normalize one extracted value according to the kind its property declares.
+/// Normalize one value. `None` means do not set it.
 ///
-/// `None` means do not set the property.
-pub fn normalize(kind: PropertyKind, raw: &str, ctx: &Context) -> Option<PropertyValue> {
+/// Returns JSON so a number or a bool keeps its type in `extra`; the text
+/// kinds return strings.
+pub fn normalize(kind: Kind, raw: &str, ctx: &Context) -> Option<serde_json::Value> {
+    use serde_json::Value;
     match kind {
         // Prose: strip markup, decode entities, collapse whitespace.
-        PropertyKind::Text => {
-            let cleaned = crate::stages::normalize::clean_text(raw);
-            non_empty(cleaned).map(PropertyValue::Text)
-        }
+        Kind::Text => non_empty(crate::stages::normalize::clean_text(raw)).map(Value::String),
 
         // A short single-line value — a byline, a language tag, a category.
-        // Whitespace-collapsed but NOT markup-stripped: it is not prose, and a
-        // name containing an angle bracket is a name, not a tag.
-        PropertyKind::String => {
+        // Whitespace-collapsed but NOT markup-stripped: a name containing an
+        // angle bracket is a name, not a tag.
+        Kind::String => {
             let trimmed = raw.split_whitespace().collect::<Vec<_>>().join(" ");
-            non_empty(trimmed).map(PropertyValue::Text)
+            non_empty(trimmed).map(Value::String)
         }
 
         // Absolute, canonical, or absent. A path stored as-is looks like a URL
-        // and 404s for whoever finally fetches it, long after the crawl that
-        // could have said where it came from has finished.
-        //
-        // Canonical because the URL is an item's IDENTITY: the key is computed
-        // from the normalized item, so one story reached by two spellings of
-        // its URL — a tracking parameter, an upper-case host, a trailing slash
-        // — must normalize to one string here or it is stored twice.
-        PropertyKind::Url => {
+        // and 404s for whoever finally fetches it. Canonical because the URL
+        // is an event's IDENTITY: two spellings of one URL — a tracking
+        // parameter, an upper-case host, a trailing slash — must normalize to
+        // one string here or the story is stored twice.
+        Kind::Url => {
             let trimmed = raw.trim();
             if trimmed.is_empty() {
                 return None;
             }
             let absolute = match url::Url::parse(trimmed) {
                 Ok(absolute) => absolute,
-                // Relative. Resolvable only against the page it came from.
                 Err(_) => ctx.base.as_ref()?.join(trimmed).ok()?,
             };
-            Some(PropertyValue::Text(
+            Some(Value::String(
                 canonical(absolute, &Canonical::default()).to_string(),
             ))
         }
 
         // One format, so two contributions to the same date compare equal.
-        PropertyKind::Datetime => {
+        Kind::Datetime => {
             let parsed = parse_datetime(raw.trim())?;
             let settled = if parsed > ctx.now + chrono::Duration::hours(FUTURE_TOLERANCE_HOURS) {
                 ctx.now
             } else {
                 parsed
             };
-            // `Z`, not `+00:00`. Both are RFC 3339 and mean the same instant,
-            // and the choice is arbitrary right up until two of them have to
-            // compare equal as strings — which is what normalizing a date is
-            // FOR. `Z` because it is what publishers emit and what the recorded
-            // fixtures carry, so the canonical form is the common form.
-            Some(PropertyValue::Text(
+            Some(Value::String(
                 settled.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true),
             ))
         }
 
-        PropertyKind::Int => raw.trim().parse::<i64>().ok().map(PropertyValue::Int),
-        PropertyKind::Float => raw.trim().parse::<f64>().ok().map(PropertyValue::Float),
-        PropertyKind::Bool => match raw.trim().to_ascii_lowercase().as_str() {
-            "true" | "yes" | "1" => Some(PropertyValue::Bool(true)),
-            "false" | "no" | "0" => Some(PropertyValue::Bool(false)),
+        Kind::Int => raw.trim().parse::<i64>().ok().map(Value::from),
+        Kind::Float => raw.trim().parse::<f64>().ok().map(Value::from),
+        Kind::Bool => match raw.trim().to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => Some(Value::Bool(true)),
+            "false" | "no" | "0" => Some(Value::Bool(false)),
             _ => None,
         },
     }
+}
+
+/// Parse a date the way the `datetime` normalizer does, for the fixed field.
+pub fn datetime(raw: &str, ctx: &Context) -> Option<chrono::DateTime<chrono::Utc>> {
+    let parsed = parse_datetime(raw.trim())?;
+    Some(
+        if parsed > ctx.now + chrono::Duration::hours(FUTURE_TOLERANCE_HOURS) {
+            ctx.now
+        } else {
+            parsed
+        },
+    )
 }
 
 fn non_empty(s: String) -> Option<String> {

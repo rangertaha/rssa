@@ -81,7 +81,7 @@
 
   <rect class="node-a" fill="#ffffff" stroke="#0969da" stroke-width="2" x="440" y="92" width="240" height="116" rx="8"/>
   <text class="lbl" x="560" y="126" text-anchor="middle">Engine</text>
-  <text class="xs" x="560" y="148" text-anchor="middle">scheduler · downloaders · merge</text>
+  <text class="xs" x="560" y="148" text-anchor="middle">scheduler · downloaders · assembly</text>
   <text class="xs" x="560" y="164" text-anchor="middle">pipeline · exporters</text>
   <text class="xs" x="560" y="186" text-anchor="middle">joined by tokio channels</text>
 

@@ -150,7 +150,7 @@ pub fn to_iso_639_3(code: &str) -> String {
     // Without this, `only = ["en"]` normalised to `["eng"]` and then compared
     // against `"en-gb"`, which is nothing, so `retain` dropped EVERY article
     // from every `en-GB`, `pt-BR` or `zh-CN` source. The filter looked like it
-    // was working — the objects were counted in `stats.filtered` — and the
+    // was working — the events were counted in `stats.filtered` — and the
     // sites simply produced nothing, for ever.
     let code = code.split('-').next().unwrap_or(&code);
     match ISO_639_1_TO_3.iter().find(|(two, _)| *two == code) {
@@ -166,7 +166,7 @@ pub fn to_iso_639_3(code: &str) -> String {
 /// **What gets stored.** Every other language in the system is BCP-47 — a
 /// feed's own `<language>`, an HTTP `Content-Language`, `domain.lang`, and what
 /// anybody types — while `whatlang` speaks only ISO 639-3. Writing the
-/// detector's spelling straight through meant a corpus where most objects said
+/// detector's spelling straight through meant a corpus where most events said
 /// `en` and the detected ones said `eng`, which is one property with two
 /// alphabets: a grouping is wrong, a filter written by hand misses half, and
 /// nothing reports it.
@@ -237,49 +237,39 @@ impl Stage for Language {
         &META
     }
 
-    /// Articles. It detects from `content`/`summary` and writes `lang`.
-    fn types(&self) -> &'static [&'static str] {
-        &["article"]
-    }
-
     async fn process(&self, _ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
-        for object in &mut batch.objects {
-            if object.text("lang").is_some() {
+        for event in &mut batch.events {
+            if event.lang().is_some() {
                 continue;
             }
             // A bounded sample: trigram detection converges long before this,
-            // and a `<content:encoded>` may be megabytes. `format!` copied the
-            // whole body a second time and `whatlang` then scanned all of it,
-            // for one item, synchronously, in the lane every other source's
-            // batches queue behind.
-            let body = object
-                .text("content")
-                .or_else(|| object.text("summary"))
+            // and a body may be megabytes. Copying and scanning all of it, for
+            // one item, synchronously, in the lane every other source's
+            // batches queue behind, is not worth a better guess.
+            let body = event
+                .content()
+                .or(event.summary.as_deref())
                 .unwrap_or_default();
             let head = match body.char_indices().nth(SAMPLE_CHARS) {
                 Some((cut, _)) => &body[..cut],
                 None => body,
             };
             let sample = if head.is_empty() {
-                object.title().to_string()
+                event.title.clone()
             } else {
-                format!("{} {}", object.title(), head)
+                format!("{} {}", event.title, head)
             };
-
             if let Some(lang) = self.detect(&sample) {
-                object.set_text("lang", lang);
+                event.set_text("lang", lang);
             }
         }
 
         if !self.only.is_empty() {
-            let before = batch.objects.len();
-            batch
-                .objects
-                .retain(|object| self.keeps(object.text("lang")));
-            // Naming the CONFIGURED value, not just the rule. `not in ["eng"]`
-            // beside an article whose language is `en-GB` is a sentence the bug
-            // is visible in; "filtered" is not, and "40 found, 40 filtered" is
-            // what this stage reported while it was emptying every BBC feed.
+            let before = batch.events.len();
+            batch.events.retain(|event| self.keeps(event.lang()));
+            // Naming the CONFIGURED value, not just the rule: `not in ["eng"]`
+            // beside an item whose language is `en-GB` is a sentence the bug
+            // is visible in; "filtered" is not.
             batch.record_drops(NAME, format!("language not in {:?}", self.only), before);
         }
 
@@ -317,7 +307,7 @@ mod tests {
     fn a_detected_code_survives_the_round_trip() {
         // The property filtering actually depends on: a code stored in BCP-47
         // must normalise back to the same ISO 639-3 the detector reported, or
-        // `only = ["nb"]` would stop matching an object the detector labelled.
+        // `only = ["nb"]` would stop matching an event the detector labelled.
         //
         // NOT a bijection, which is what this test asserted first and what
         // caught the difference: `nb` and `no` both mean `nob`, so the reverse
@@ -359,7 +349,7 @@ mod tests {
         // Detection reports a bare three-letter code. So `only = ["en"]`
         // became `["eng"]` and was compared against `"en-gb"` — never equal —
         // and `retain` dropped every BBC article there has ever been. The
-        // objects were counted in `stats.filtered`, the run read as healthy,
+        // events were counted in `stats.filtered`, the run read as healthy,
         // and the site simply produced nothing.
         let stage = Language::new(LanguageOptions {
             only: vec!["en".into()],

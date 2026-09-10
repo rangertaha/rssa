@@ -2,23 +2,17 @@
 
 use crate::dto::{table, DomainRow};
 
-/// Every read of a domain, with its derived `object_count`.
-///
-/// The count is the number of DISTINCT objects the domain's URIs found — a
-/// story every section feed carries is one object, whatever the per-URI counts
-/// add up to. A projection, never a column: the per-URI counter was a column
-/// with three writers that disagreed, and the per-domain total was the front
-/// ends summing it. `DomainRow.object_count` is non-optional, so a read that
-/// forgets this fails to decode rather than showing zero.
+/// Every read of a domain, with its derived `event_count`: the events its
+/// URIs collected, counted per read over the `event_domain` index. A
+/// projection, never a column — `DomainRow.event_count` is non-optional, so
+/// a read that forgets this fails to decode rather than showing zero.
 const SELECT_DOMAIN: &str = "SELECT *, \
-     array::len(array::distinct(array::flatten( \
-         (SELECT VALUE ->found->object FROM uri WHERE domain = $parent.id)))) AS object_count";
+     array::len((SELECT VALUE id FROM event WHERE domain = $parent.id)) AS event_count";
 
 /// The same projection on a `CREATE` or `UPDATE`'s `RETURN` — see `RETURN_URI`
 /// for why the two differ.
 const RETURN_DOMAIN: &str = "RETURN *, \
-     array::len(array::distinct(array::flatten( \
-         (SELECT VALUE ->found->object FROM uri WHERE domain = $this.id)))) AS object_count";
+     array::len((SELECT VALUE id FROM event WHERE domain = $this.id)) AS event_count";
 use crate::repo::{atomic, db_err};
 use crate::Store;
 use rssa_core::model::{Domain, DomainId, UriId};
@@ -416,42 +410,16 @@ impl<'a> Domains<'a> {
         let mut res = self
             .store
             .db()
-            .query(atomic(
-                // `DELETE item` here for as long as the `item` table has not
-                // existed — migration 10 removed it, a missing table aborts the
-                // transaction, and so deleting a domain did nothing whatsoever.
-                // See `Uris::delete`, which had the same line and the same
-                // silence around it.
-                &format!(
-                    // The objects that go are the ones only this site's URIs
-                    // found — the same rule as `Uris::delete`, over all of
-                    // them at once. A story another site also carries, or a
-                    // person another site's bylines also name, stays.
-                    //
-                    // The edges go one URI at a time. `DELETE found WHERE in
-                    // IN $doomed` parses, runs, reports no error and deletes
-                    // nothing — measured, and pinned by
-                    // `an_edge_delete_by_membership_of_in_deletes_nothing` —
-                    // and had it been written that way every object the site
-                    // found would have looked still-held and survived.
-                    "LET $doomed = (SELECT VALUE id FROM uri
+            .query(atomic(&format!(
+                "LET $doomed = (SELECT VALUE id FROM uri
                                     WHERE domain = type::record($tb, $id));
-                     LET $mine = array::distinct(array::flatten(
-                         (SELECT VALUE ->found->object FROM $doomed)));
-                     FOR $u IN $doomed {{ DELETE found WHERE in = $u; }};
-                     {sweep}
                      {dependents}
-                     {detach}
-                     UPDATE mapping SET domain = NONE WHERE domain = type::record($tb, $id);
                      UPDATE uri SET parent = NONE WHERE parent IN $doomed;
                      DELETE uri WHERE domain = type::record($tb, $id);
                      DELETE type::record($tb, $id);
                      RETURN $doomed;",
-                    sweep = crate::repo::sweep_unheld("$mine"),
-                    dependents = crate::repo::uri_dependents("IN $doomed"),
-                    detach = crate::repo::uri_detach("IN $doomed"),
-                ),
-            ))
+                dependents = crate::repo::uri_dependents("IN $doomed"),
+            )))
             .bind(("tb", table::DOMAIN))
             .bind(("id", id.0.clone()))
             .await

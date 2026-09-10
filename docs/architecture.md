@@ -56,10 +56,24 @@ terminal. Everything a plugin needs is there and nothing else is.
 2. The API validates the URL and every schedule expression, so a typo in a cron
    string is reported to the person who typed it rather than silently skipped
    later.
-3. It ensures the `domain` record exists, creates the `source`, and pushes a
+3. It ensures the `domain` record exists, creates the `uri`, and pushes a
    `SchedulerCmd::Upsert` down a channel.
 4. The scheduler re-plans immediately. No restart, no polling.
 5. The CLI prints what was created.
+
+## The shape the engine follows
+
+The engine is Scrapy's shape, because that shape is what a crawler settles
+into once it has to be polite and restartable: a **scheduler** decides what is
+due; a **downloader** fetches it, wrapped in middlewares that apply robots.txt,
+per-host limits and conditional GET; a **parse step** (`to_event`, in the
+assembly lane) turns each item a downloader returned into an event, fixed
+fields first and everything else into `extra`; **item pipelines** — the
+stages — normalize, detect language, extract and validate; and **feed
+exporters** write the result wherever it is wanted, the database being one of
+them. Naming the parts by their well-known names is what lets a newcomer read
+the lanes without a tour. See [Engine](engine.md) for the lanes as they are
+actually wired.
 
 ## Growing past one machine
 
@@ -79,11 +93,11 @@ password = "…"
 ```
 
 Pointing at an external SurrealDB server changes nothing above `rssa-store` —
-the repositories, the catalog gate and every guard are the same code, because no
-SurrealDB type escapes that crate. What it buys is that **several daemons share
-one graph**: split the two thousand sites between them by domain, and each
-crawls its own share while every object and edge lands in the same place. The
-API, the TUI and any agent can talk to any of them.
+the repositories and every guard are the same code, because no SurrealDB type
+escapes that crate. What it buys is that **several daemons share one
+database**: split the two thousand sites between them by domain, and each
+crawls its own share while every event lands in the same place. The API, the
+TUI and any agent can talk to any of them.
 
 Three things that are not solved by doing it, and are worth knowing before you
 do:

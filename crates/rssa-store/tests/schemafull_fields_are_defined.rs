@@ -13,8 +13,6 @@
 //!
 //! - `Uri::weight` and `Domain::weight` — added to the model, no `DEFINE
 //!   FIELD`, discarded on write.
-//! - The columns the store derives from an object's properties, guarded separately by
-//!   `derived_columns_are_real.rs` in `rssa-core`.
 //! - `Domain::lang` — added with a migration this time, but `CREATE domain SET
 //!   …` did not mention it, so it could only ever be `NONE`.
 //!
@@ -121,12 +119,8 @@ fn strip_if<'a>(rest: &'a str, clause: &str) -> &'a str {
 const OWNERS: &[(&str, &str)] = &[
     ("domain", "domains.rs"),
     ("uri", "uris.rs"),
-    ("object", "objects.rs"),
     ("run", "runs.rs"),
-    ("topic", "topics.rs"),
     ("subscription", "subscriptions.rs"),
-    ("mapping", "mappings.rs"),
-    ("classifier", "classifiers.rs"),
     ("event", "events.rs"),
 ];
 
@@ -138,7 +132,7 @@ fn repo_dir() -> PathBuf {
 ///
 /// Scanned across `dto.rs` **and every repository file**, because they do not
 /// all live in one place: `ObjectRow` sits next to the queries that build it in
-/// `repo/objects.rs`. Reading only `dto.rs` was not a smaller check, it was a
+/// `repo/events.rs`. Reading only `dto.rs` was not a smaller check, it was a
 /// check with a hole — the newest and least-settled row was the one it could
 /// not see.
 ///
@@ -194,8 +188,8 @@ fn row_structs() -> BTreeMap<String, Vec<String>> {
 
 /// Names a table's reads project rather than store, as `… AS <name>`.
 ///
-/// Not every field of a row is a column. `object.topics` is an edge traversal
-/// and `topic.usage` counts one — both are computed per read, deliberately, so
+/// Not every field of a row is a column. `uri.event_count` is a count and
+/// `uri.push_active` a lookup — both are computed per read, deliberately, so
 /// that they cannot go stale and so that nothing has to remember to maintain
 /// them. Demanding a `DEFINE FIELD` for those would be demanding the opposite
 /// of what they are for.

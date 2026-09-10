@@ -28,42 +28,22 @@
 //! `language` stage skips anything that already has a `lang`, which is what
 //! makes the layering work with no coordination between them.
 
-use rssa_core::entity::PropertyValue;
-use rssa_core::model::{Object, ObjectId, UriId};
+use rssa_core::model::{DomainId, Event, UriId};
 use rssa_core::plugin::{PipeCtx, Stage};
 use rssa_plugins::stages::language::{Language, LanguageOptions};
-use std::collections::BTreeMap;
 
-fn object(title: &str, body: &str, lang: Option<&str>) -> Object {
-    let mut properties = BTreeMap::from([
-        ("title".to_string(), PropertyValue::Text(title.to_string())),
-        (
-            "url".to_string(),
-            PropertyValue::Text("https://e.com/1".into()),
-        ),
-        ("summary".to_string(), PropertyValue::Text(body.to_string())),
-    ]);
+fn object(title: &str, body: &str, lang: Option<&str>) -> Event {
+    let mut e = Event::new(UriId::new("u"), DomainId::new("d"), chrono::Utc::now());
+    e.title = title.into();
+    e.url = "https://e.com/1".into();
+    e.summary = Some(body.into());
     if let Some(lang) = lang {
-        properties.insert("lang".to_string(), PropertyValue::Text(lang.to_string()));
+        e.set_text("lang", lang);
     }
-    Object {
-        id: None::<ObjectId>,
-        kind: "article".into(),
-        key: "k".into(),
-        properties,
-        property_source: BTreeMap::new(),
-        fetched_at: chrono::Utc::now(),
-        name: String::new(),
-        topics: Vec::new(),
-        sources: Vec::new(),
-        provenance: Vec::new(),
-        read: false,
-        starred: false,
-        extra: BTreeMap::new(),
-    }
+    e
 }
 
-async fn run(objects: Vec<Object>) -> Vec<Object> {
+async fn run(events: Vec<Event>) -> Vec<Event> {
     let stage = Language::new(LanguageOptions::default());
     let ctx = PipeCtx {
         // The stage makes no requests; the context carries a client because
@@ -75,8 +55,8 @@ async fn run(objects: Vec<Object>) -> Vec<Object> {
     let batch = rssa_core::plugin::Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new("u"),
-        domain: rssa_core::model::DomainId::new("d"),
-        objects,
+        domain: DomainId::new("d"),
+        events,
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),
@@ -85,7 +65,7 @@ async fn run(objects: Vec<Object>) -> Vec<Object> {
         .process(&ctx, batch)
         .await
         .expect("the stage does not fail")
-        .objects
+        .events
 }
 
 /// The exact article that was filed as Welsh, from a real crawl of `visir.is`.

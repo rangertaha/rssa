@@ -23,12 +23,12 @@ fn sample() -> Metrics {
         fetches_limit: 8,
         queue_depth: 12,
         queue_capacity: 256,
-        objects_per_min: 41.5,
+        events_per_min: 41.5,
         error_rate: 0.25,
         sources_total: 2000,
         sources_failing: 4,
         sources_backoff: 2,
-        objects_total: 918_273,
+        events_total: 918_273,
         uptime_secs: 86_400,
     }
 }
@@ -84,8 +84,8 @@ fn the_names_are_the_ones_dashboards_were_built_against() {
         "rssa_sources_total",
         "rssa_sources_failing",
         "rssa_sources_backoff",
-        "rssa_objects_stored_total",
-        "rssa_objects_per_minute",
+        "rssa_events_stored_total",
+        "rssa_events_per_minute",
         "rssa_error_rate",
         "rssa_uptime_seconds",
     ] {
@@ -104,7 +104,7 @@ fn the_values_are_the_ones_that_were_measured() {
     assert!(body.contains("\nrssa_fetches_active 3\n"));
     assert!(body.contains("\nrssa_sources_total 2000\n"));
     assert!(
-        body.contains("\nrssa_objects_per_minute 41.5\n"),
+        body.contains("\nrssa_events_per_minute 41.5\n"),
         "a fractional rate must survive as a fraction; printing it as an \
          integer would understate throughput and never look wrong:\n\n{body}"
     );
@@ -113,18 +113,18 @@ fn the_values_are_the_ones_that_were_measured() {
 
 #[test]
 fn a_rate_that_divided_by_zero_does_not_poison_the_whole_scrape() {
-    // `error_rate` and `objects_per_min` are quotients. Rust prints these as
+    // `error_rate` and `events_per_min` are quotients. Rust prints these as
     // `NaN` and `inf`; the exposition format spells them `Nan` and `+Inf`, and
     // a scraper rejects the whole body over either — so an idle daemon with no
     // runs yet would take every metric down.
     let mut m = sample();
     m.error_rate = f64::NAN;
-    m.objects_per_min = f64::INFINITY;
+    m.events_per_min = f64::INFINITY;
 
     let body = render(&m);
     assert!(body.contains("\nrssa_error_rate Nan\n"), "got:\n{body}");
     assert!(
-        body.contains("\nrssa_objects_per_minute +Inf\n"),
+        body.contains("\nrssa_events_per_minute +Inf\n"),
         "got:\n{body}"
     );
     assert!(

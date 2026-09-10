@@ -1,18 +1,18 @@
 //! Built-in pipeline stages — the Pipelines lane.
 //!
-//! Stages run in the order named by `[pipeline].stages`. The default order is
-//! meaningful:
+//! Stages run in the order named by `[pipeline].stages`. The default chain is
+//! `normalize` then `language`: canonicalize URLs and settle dates, then detect
+//! the language of what survives.
 //!
-//! 1. `fields`      — apply the URI's extraction rules to its HTML
-//! 2. `normalize`   — canonicalize URLs, clean text, settle dates
-//! 3. `language`    — detect the language of what survives
+//! `extract` and `fields` are available but not in the default chain:
+//! `extract` turns one request per feed into one per new event, which is a
+//! decision to make deliberately, and `fields` reads the page `extract`
+//! fetched.
 //!
-//! `extract` is available but not in the default chain: it turns one request
-//! per feed into one per new item, which is a decision to make deliberately.
-//!
-//! There is no `fingerprint` or `dedupe` stage. An item is keyed and checked
-//! against the store BEFORE it becomes an object — see `rssa_plugins::item::key`
-//! — so every stage here only ever sees what is new.
+//! There is no `fingerprint` or `dedupe` stage. An event's URL is its
+//! identity, and the assembly asks the store which URLs it already holds
+//! BEFORE anything reaches a stage — so every stage here only ever sees what
+//! is new.
 //!
 //! `fields` must come BEFORE `normalize`: its rules read HTML, and `normalize`
 //! is what strips the HTML out — after it, every selector would match nothing,
@@ -34,9 +34,10 @@ use std::sync::Arc;
 /// rather than discovered globally.
 pub fn builtin(store: Store) -> Vec<Arc<dyn StageFactory>> {
     vec![
-        Arc::new(fields::FieldsFactory::new(store)),
+        Arc::new(fields::FieldsFactory::new(store.clone())),
         Arc::new(normalize::NormalizeFactory),
         Arc::new(extract::ExtractFactory),
         Arc::new(language::LanguageFactory),
+        Arc::new(validate::ValidateFactory::new(store)),
     ]
 }

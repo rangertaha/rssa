@@ -9,7 +9,7 @@
 //!
 //! * a `run` record per fetch, opened on `RunStarted` and closed on `RunFinished`
 //! * each URI's `status`, `last_run` and `last_error` — not its
-//!   `object_count`, which is the number of `found` edges, read per read
+//!   `event_count`, which is derived from the event table, read per read
 //! * the exponential backoff that stops a broken feed being hammered
 
 use chrono::Utc;
@@ -264,7 +264,7 @@ async fn abandon_open_runs(store: &Store, open: &mut HashMap<Uuid, String>, miss
 
 /// Update a URI's status and backoff from one run's outcome.
 ///
-/// Not its object count: that is the number of `found` edges, read per read,
+/// Not its event count: that is derived from the event table, read per read,
 /// and the store exporter writes those as it stores.
 async fn record_outcome(
     store: &Store,

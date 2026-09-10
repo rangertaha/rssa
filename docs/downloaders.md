@@ -2,9 +2,10 @@
 
 ![Fan-out, merge, and the stage chain](diagrams/pipeline.svg)
 
-A downloader turns a URI into items. A URI names one or more; when it names
-more than one they run concurrently and their results are
-[merged](pipeline.md).
+A downloader turns a URI into raw items, which the assembly turns into
+[events](pipeline.md). A URI names one or more downloaders; when it names
+more than one they run concurrently and their items go into one batch for
+the run.
 
 ## `feed`
 
@@ -98,7 +99,7 @@ Measured on 20 of those sites, chosen at random: **every one yielded at least
 one feed**, 29 sources in total, 26 of them healthy, 329 articles. The three
 that failed were exactly the cases the check now refuses.
 
-A downloader returns discovered URIs alongside its items. The merge task turns
+A downloader returns discovered URIs alongside its items. The assembly turns
 them into **child URIs** of the one they were found on, inheriting its
 schedules, capped at 50 per run. That is what grows the `DOMAIN → URI → URI`
 chain, and what makes `rssa feed scan` do anything:
@@ -178,29 +179,22 @@ vendor media type needs.
 
 [`config/feeds.master.toml`](../config/feeds.master.toml) lists a real feed for
 each format rssa reads, with a local fixture in the same shape beside it. The
-The fixtures are kept in `crates/rssa/tests/fixtures/`, one per format,
-including a genuinely ISO-8859-1 document — a file that is only useful if it is
-really in the encoding it claims.
-
-> **The suite that read them was deleted** with the rest of the tests during the
-> entity-graph refactor (`da18720`). The fixtures and the feed list were kept
-> deliberately, because they are sample input rather than assertions and took
-> real effort to assemble. A format suite over them is worth rewriting against
-> the new model — including the opt-in live check, which should report per feed
-> rather than failing on one, since a publisher having a bad afternoon is not a
-> defect in rssa.
+fixtures are kept in `crates/rssa/tests/fixtures/`, one per format, including
+a genuinely ISO-8859-1 document — a file that is only useful if it is really in
+the encoding it claims.
 
 ## Encodings
 
 A response is decoded with the charset its `Content-Type` declares, falling
 back to UTF-8. That matters for the `html` scraper and the `extract` stage,
 which read text: a windows-1252 or Shift-JIS page decoded as UTF-8 loses a byte
-per accented character, and the damage is permanent — the item's key is
-computed from the mojibake, so every later poll recognises the corrupted object
-as already stored and never replaces it. The `feed` downloader is unaffected either way, because
-feed-rs detects the XML encoding from the raw bytes itself.
+per accented character, and the damage is permanent — the event is stored
+under its URL, so every later poll recognises the corrupted story as already
+collected and never replaces the text. The `feed` downloader is unaffected
+either way, because feed-rs detects the XML encoding from the raw bytes
+itself.
 
 ## Next
 
-- [Pipeline](pipeline.md) — what turns raw items into objects
+- [Pipeline](pipeline.md) — what turns raw items into events
 - [Plugins](plugins.md) — writing a downloader of your own

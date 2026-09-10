@@ -1,8 +1,9 @@
 # rssa
 
-A global news service in Rust. It crawls news sites on a schedule, extracts
-what it finds by rules you can edit, and builds a **typed entity graph** — the
-articles, and the people, organisations and places they are about.
+A news crawler in Rust. It fetches feeds and pages on a schedule, extracts what
+it finds by rules you can edit, and stores every story it collects as an
+**event** — one row per story, keyed by its URL, with a title, summary, dates
+and everything else the site said.
 
 Modular and plugin-based throughout, with an embedded database and an
 htop-shaped terminal interface.
@@ -17,10 +18,18 @@ either at a remote machine costs a flag.
 
 ![The rssa engine lanes](docs/diagrams/engine.svg)
 
-Five lanes carry the work, joined by tokio channels, with three more watching. Every box is a plugin, selected by name in
-`config.toml`; `surrealdb` is an exporter with no special status. A URI can be
-fetched by several downloaders at once, and their results are merged into one
-**object** that keeps the best of each.
+Five lanes carry the work, joined by tokio channels, with three more watching.
+Every box is a plugin, selected by name in `config.toml`; `surrealdb` is an
+exporter with no special status. A URI can be fetched by several downloaders at
+once, and their results are assembled into one **event** per story that keeps
+the best of each.
+
+The engine follows Scrapy's shape, because that is the shape a polite crawler
+settles into: a scheduler decides what is due; a downloader fetches it behind
+middlewares for robots.txt, per-host limits and conditional GET; a parse step
+turns each item into an event; item pipelines (the stages) normalize, detect
+language, extract and validate it; and feed exporters write it out. See
+[docs/architecture.md](docs/architecture.md).
 
 ## It arrives knowing where the news is
 
@@ -83,39 +92,29 @@ rssa domain list
 rssa domain scan example.com -s '@hourly'
 rssa domain remove example.com
 
-rssa object list
-rssa object list --kind article
-rssa object list --feed http://example.com/feed
-rssa object list --topic 'sports' --unread
-rssa object list --starred --limit 10
-rssa object show   <id>
-rssa object read   <id>
-rssa object unread <id>
-rssa object star   <id>
-rssa object unstar <id>
+rssa event list                                      # newest collected first
+rssa event list --feed http://example.com/feed
+rssa event list --domain example.com --unread
+rssa event list --starred --limit 10
+rssa event show    https://example.com/story         # the whole row, `extra` too
+rssa event read    https://example.com/story         # or unread
+rssa event star    https://example.com/story         # or unstar
+rssa event valid   https://example.com/story         # overrule a doubting stage
+rssa event invalid https://example.com/story         # "this is not a story"
+
+rssa search 'btc news'
+rssa search 'btc' --limit 50
 
 rssa seed --from feeds.json --verify -o seed.jsonl
 rssa import seed.jsonl
+rssa export -o sites.jsonl               # sites, feeds and their rules
+rssa export --events -o everything.jsonl # ...and every event collected
 
 rssa job list                            # what this build can run
 rssa run fold-observations               # returns as soon as it starts
-rssa run incomplete-objects --wait       # ...or wait and print the outcome
+rssa run optimise-schedule --wait        # ...or wait and print the outcome
 rssa run deep-crawl -a url=https://example.com -a depth=2
 rssa job runs deep-crawl                 # what each invocation did
-
-rssa topic list
-rssa topic create 'sports'
-rssa topic create 'sports' -d 'matches, results, transfers'
-rssa topic update 'sports' -d 'the good bits'
-rssa topic update 'sports' --clear   # drop the description
-rssa topic rename 'sports' 'politics'
-rssa topic remove 'sports'
-
-rssa object tag   <id> 'sports'
-rssa object untag <id> 'sports'
-
-rssa search 'btc news'
-rssa search 'btc' --topic 'sports politics'
 
 rssa plugin list
 
@@ -125,7 +124,7 @@ rssa
 # Desktop app: the same engine, in the background, with a window.
 # See crates/rssa-desktop/README.md — it is built separately.
 
-# Serve the news service to an AI agent over MCP, on stdin/stdout.
+# Serve the crawler to an AI agent over MCP, on stdin/stdout.
 rssa mcp
 rssa mcp --read-only     # only the tools that read
 
@@ -144,13 +143,18 @@ fetches.
 gets its own timer. Cron expressions, `@hourly`-style macros and `@every 15m`
 intervals all work.
 
+An event is addressed by its URL everywhere — the CLI, the API, the TUI and
+MCP — because the URL *is* its identity: canonicalized on the way in, unique in
+the store, and the same one a search hit or a listing shows you. There is no
+id to look up first.
+
 ### Jobs
 
 Work that runs **outside** the crawl, on its own budget. The engine is built for
-time to first item — a 30-second job timeout, bounded channels, per-host
+time to first event — a 30-second job timeout, bounded channels, per-host
 politeness — and a job is the opposite of that in every respect: it may take an
-hour, sweep the whole graph, or call a model. The boundary that makes both safe
-is that **the engine never waits on a job**.
+hour, sweep the whole database, or call a model. The boundary that makes both
+safe is that **the engine never waits on a job**.
 
 | | |
 |---|---|
@@ -158,8 +162,6 @@ is that **the engine never waits on a job**.
 | `optimise-schedule` | Learns the best time to crawl each URI and writes it back |
 | `deep-crawl` | Walks a site and caches the pages, with no pipeline — the corpus you write rules against |
 | `analyse-corpus` | Reads that corpus and proposes URI patterns and rules |
-| `incomplete-objects` | Which properties are absent, per type — what rule to write next |
-| `orphan-sweep` | Promoted objects nothing points at any more |
 
 A job is asked for **by name**, never by command line, and its arguments are
 checked against what it declares — an unknown key is refused rather than
@@ -181,20 +183,27 @@ the short ones, and exits non-zero if the job failed, so a cron entry notices.
   APIs, with more than one allowed per URI.
 - **Discovery** — `rssa feed scan` finds the feeds a site advertises and tracks
   them as children of the page they were found on.
-- **A pipeline** that keys every item and drops what is already stored before
-  it becomes an object, then canonicalizes URLs and detects language.
+- **One event per story.** A URL already stored is touched, not re-run: the
+  assembly step asks the store once per run, and only new events go through
+  the pipeline. What re-arrives merges into the stored row — non-empty fields
+  win, `extra` merges key by key, provenance unions, and your read and starred
+  flags are kept.
+- **Extraction rules** — CSS, XPath, regex, attribute and JSON-LD rules per
+  feed, filling the event's own fields or anything else under a name of your
+  choosing in `extra`. Shipped rulesets cover HTML metadata, microdata, Open
+  Graph, schema.org and Twitter cards.
+- **A pipeline** of stages that canonicalizes URLs, detects language (a site's
+  declared language outranks the guess), fetches the full article a feed
+  truncated, and marks an event it doubts `valid = false` rather than dropping
+  it — so a person can overrule it.
 - **Pluggable exporters** — SurrealDB, NATS, JSONL and webhooks, all at once if
   you like.
-- **An MCP server** — `rssa mcp` gives an AI agent 25 tools over the same API,
-  with a `--read-only` mode that serves only the ten that read. See
+- **An MCP server** — `rssa mcp` gives an AI agent 18 tools over the same API,
+  with a `--read-only` mode that serves only the nine that read. See
   [docs/mcp.md](docs/mcp.md).
-- **Topics** — tags you create and apply by hand, from the CLI or the TUI's
-  picker. Nothing derives them.
-- **Full-text search** with BM25 ranking and topic scoping.
-- **Full-article extraction** — an optional stage that fetches each article and
-  recovers the body its feed truncated.
-- **Retention** — configurable pruning of objects and run history, so the
-  database does not grow without bound. Starred objects are never deleted.
+- **Full-text search** with BM25 ranking over titles and summaries.
+- **Retention** — configurable pruning of events and run history, so the
+  database does not grow without bound. Starred events are never deleted.
 - **A live TUI** driven by a server-sent event stream, not by polling.
 
 ## Documentation
@@ -203,12 +212,12 @@ Diagram-first, in [`docs/`](docs/README.md):
 
 | | |
 |---|---|
-| [Architecture](docs/architecture.md) | The process boundary, and why the clients are thin |
+| [Architecture](docs/architecture.md) | The process boundary, why the clients are thin, and the shape the engine follows |
 | [Engine](docs/engine.md) | The five lanes, the three watchers, and shutdown ordering |
 | [Messaging](docs/messaging.md) | Channel topology, message types, backpressure |
 | [Plugins](docs/plugins.md) | The registry, the three traits, writing your own |
 | [Downloaders](docs/downloaders.md) | `feed`, `html`, `jsonapi`, and discovery |
-| [Pipeline](docs/pipeline.md) | Merge semantics and the stage chain |
+| [Pipeline](docs/pipeline.md) | How an item becomes an event, and the stage chain |
 | [Scheduler](docs/scheduler.md) | Several schedules per feed, jitter, backoff |
 | [Data model](docs/data-model.md) | Tables, indexes, and what they guarantee |
 | [Configuration](docs/config.md) | `config.toml`, and where it is found |
@@ -216,6 +225,7 @@ Diagram-first, in [`docs/`](docs/README.md):
 | [Import and export](docs/portable.md) | The portable format, and why everything is keyed by natural identity |
 | [HTTP API](docs/api.md) | Endpoints and the live event stream |
 | [TUI](docs/tui.md) | Screen layout and key bindings |
+| [MCP](docs/mcp.md) | Serving the crawler to AI agents, and the tool list |
 | [Extending rssa](docs/contributing.md) | Standards, guards, and how to add a plugin |
 
 ## Writing a plugin
@@ -227,7 +237,7 @@ use rssa_core::plugin::*;
 impl Exporter for MyExporter {
     async fn export(&self, batch: &Batch) -> rssa_core::Result<ExportReport> {
         // …
-        Ok(ExportReport::exported(batch.objects.len()))
+        Ok(ExportReport::exported(batch.events.len()))
     }
 }
 
@@ -266,13 +276,13 @@ cargo fmt --all
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
 ```
 
-The end-to-end suite in
-`crates/rssa-server/tests/e2e.rs` boots a
-real server against an in-memory database, serves real documents from a local
-origin, and drives the whole thing through the real HTTP client — the same path
-`rssa feed create` takes. It covers fetching, deduplication, merging across two
-downloaders, discovery, backoff, search, topics and the API's error messages,
-and runs in under a second.
+The integration suites under `crates/*/tests` boot a real engine against an
+in-memory database, serve real documents from a local origin, and drive it
+through the real HTTP client — the same path `rssa feed create` takes. They
+cover fetching, deduplication before the pipeline, assembly across two
+downloaders, discovery, backoff, search and the API's error messages.
+[docs/contributing.md](docs/contributing.md) lists the guards — the tests that
+exist to stop one class of mistake recurring — and what each is for.
 
 ## Releases
 
@@ -292,10 +302,11 @@ gh workflow run release.yml --ref v0.1.1 -f tag=v0.1.1
 crates/
   rssa-core/     types, plugin traits, registry, message bus, config
   rssa-store/    SurrealDB: migrations and repositories
-  rssa-plugins/  the built-in downloaders, stages and exporters
+  rssa-plugins/  the built-in downloaders, stages, exporters and jobs
   rssa-server/   the engine lanes and the axum API
   rssa-client/   the typed HTTP + SSE client
-  rssa/          the binary: CLI and TUI
+  rssa/          the binary: CLI, TUI and MCP server
+  rssa-desktop/  the Tauri window; outside the workspace, built on its own
 migrations/      *.surql, embedded at compile time
 docs/            diagram-first documentation
 config/          the commented default config.toml

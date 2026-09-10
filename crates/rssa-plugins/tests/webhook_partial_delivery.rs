@@ -23,7 +23,7 @@
 //! `failed` into a note on the run and an unhealthy URI, and that note is the
 //! only way an operator learns a slice of every batch is being dropped.
 
-use rssa_core::model::Object;
+use rssa_core::model::{DomainId, Event, UriId};
 use rssa_core::plugin::{Batch, Exporter};
 use rssa_plugins::exporters::webhook::{WebhookExporter, WebhookOptions};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -79,7 +79,13 @@ fn batch_of(n: usize) -> Batch {
         run_id: uuid::Uuid::nil(),
         uri: rssa_core::model::UriId::new("u"),
         domain: rssa_core::model::DomainId::new("d"),
-        objects: (0..n).map(|_| Object::empty("article")).collect(),
+        events: (0..n)
+            .map(|i| {
+                let mut e = Event::new(UriId::new("u"), DomainId::new("d"), chrono::Utc::now());
+                e.url = format!("https://example.com/{i}");
+                e
+            })
+            .collect(),
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),

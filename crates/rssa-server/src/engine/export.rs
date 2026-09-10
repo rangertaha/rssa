@@ -28,14 +28,9 @@ pub struct Named {
 /// No cancellation token: exporting a batch already fetched, merged and
 /// pipelined is work we always want finished, and the lane's exit is its input
 /// closing. See [`super::lane`] for what the token arm here used to lose.
-pub async fn run(
-    exporters: Arc<Vec<Named>>,
-    mut input: mpsc::Receiver<Batch>,
-    events: EventBus,
-    store: rssa_store::Store,
-) {
+pub async fn run(exporters: Arc<Vec<Named>>, mut input: mpsc::Receiver<Batch>, events: EventBus) {
     while let Some(batch) = input.recv().await {
-        export_batch(&exporters, &batch, &events, &store).await;
+        export_batch(&exporters, &batch, &events).await;
     }
 
     // Buffering exporters must be given the chance to write out.
@@ -46,12 +41,7 @@ pub async fn run(
     }
 }
 
-async fn export_batch(
-    exporters: &[Named],
-    batch: &Batch,
-    events: &EventBus,
-    store: &rssa_store::Store,
-) {
+async fn export_batch(exporters: &[Named], batch: &Batch, events: &EventBus) {
     let started = std::time::Instant::now();
     let mut stats = batch.stats.clone();
     let mut primary_error: Option<String> = None;
@@ -103,21 +93,13 @@ async fn export_batch(
         }
     }
 
-    // Object ids let the TUI prepend what just landed without refetching.
-    let mut ids = Vec::new();
+    // The stored events' URLs let the TUI prepend what just landed without
+    // refetching.
     if primary_error.is_none() && stats.stored > 0 {
-        for object in &batch.objects {
-            if let Ok(Some(id)) = store.objects().id_by_key(&object.key).await {
-                ids.push(id);
-            }
-        }
-    }
-
-    if !ids.is_empty() {
-        events.publish(Event::ObjectsStored {
+        events.publish(Event::EventsStored {
             run_id: batch.run_id,
             uri: batch.uri.clone(),
-            objects: ids,
+            events: batch.events.iter().map(|e| e.url.clone()).collect(),
             at: Utc::now(),
         });
     }

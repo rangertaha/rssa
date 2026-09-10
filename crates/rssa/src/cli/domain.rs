@@ -7,7 +7,7 @@ use rssa_client::{Client, DomainQuery};
 
 #[derive(Debug, Subcommand)]
 pub enum DomainCommand {
-    /// List domains with their feed and object totals.
+    /// List domains with their feed and event totals.
     ///
     /// A shipped installation knows about thousands of sites, most of them
     /// with no feed yet, so this is limited by default and the filters are

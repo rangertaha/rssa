@@ -97,9 +97,8 @@ top-level `Cargo.toml`, which keeps the GTK/WebKit system dependencies off the
 daemon's build), so **`cargo test --workspace` at the root does not run these**.
 They have to be run here, and forgetting is easy.
 
-> **There are currently none.** They were removed with the rest of the suite
-> during the entity-graph refactor (`da18720`). What was there is worth
-> restoring, and the seam that made it possible should be preserved when it is:
+> **There are currently none.** What was there is worth restoring, and the
+> seam that made it possible should be preserved when it is:
 > the command bodies live as methods on `Running` rather than inside the
 > `#[tauri::command]` functions, because a command can only be called by a
 > webview and nothing in a test can construct a `State`. The tests started a

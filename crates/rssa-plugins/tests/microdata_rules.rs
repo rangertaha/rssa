@@ -28,7 +28,6 @@ fn rule(kind: RuleKind, field: &str, value: &str, priority: i32) -> ExtractRule 
         priority,
         validation: None,
         normalizer: None,
-        target: None,
         rules: Vec::new(),
     }
 }
@@ -331,10 +330,9 @@ fn the_defaults_read_an_open_graph_page() {
     );
     assert_eq!(found.get("lang").map(String::as_str), Some("fr"));
     assert_eq!(
-        found.get("published_at").map(String::as_str),
+        found.get("published").map(String::as_str),
         Some("2026-09-08T09:00:00Z"),
-        "`published_at` is the property the enum could not name, which is why \
-         rules are keyed by property now"
+        "a date, normalized on the way in"
     );
     assert_eq!(
         found.get("author"),
@@ -360,7 +358,7 @@ fn the_defaults_read_a_json_ld_page() {
          `Organization` sitting above it in the same graph"
     );
     assert_eq!(
-        found.get("published_at").map(String::as_str),
+        found.get("published").map(String::as_str),
         Some("2026-09-08T09:00:00Z")
     );
     assert_eq!(found.get("lang").map(String::as_str), Some("en"));
@@ -399,7 +397,7 @@ fn a_placeholder_date_falls_through_rather_than_stopping_the_chain() {
     </head></html>"#;
     let found = extract_for_test(&rssa_data::microdata(), page);
     assert_eq!(
-        found.get("published_at").map(String::as_str),
+        found.get("published").map(String::as_str),
         Some("2026-09-08T09:00:00Z")
     );
 }
@@ -472,14 +470,14 @@ fn the_defaults_never_overwrite_what_the_feed_already_gave() {
     // subheading, on every feed that ships full content.
     let fragment = "<div><h1>A subheading inside the body</h1><p>…</p></div>";
 
-    let mut object = rssa_core::model::Object::empty("article");
-    object.set_text("title", "The title the feed gave");
+    let mut object = event();
+    object.title = "The title the feed gave".into();
 
     rssa_plugins::stages::fields::apply_rules(&[], fragment, &mut object);
 
     assert_eq!(
-        object.text("title"),
-        Some("The title the feed gave"),
+        object.title.as_str(),
+        "The title the feed gave",
         "the shipped defaults must fill gaps, never replace. The feed's title is \
          what the publisher chose for syndication; an `<h1>` inside the body is \
          whatever the layout happened to put there."
@@ -502,8 +500,8 @@ mod schema_org_subtypes {
        "dateModified":"2026-09-08T19:11:39.033Z"}
     </script></head><body></body></html>"#;
 
-    fn extracted(document: &str) -> rssa_core::model::Object {
-        let mut object = rssa_core::model::Object::empty("article");
+    fn extracted(document: &str) -> rssa_core::model::Event {
+        let mut object = super::event();
         rssa_plugins::stages::fields::apply_rules(&[], document, &mut object);
         object
     }
@@ -511,12 +509,14 @@ mod schema_org_subtypes {
     #[test]
     fn a_newsarticle_subtype_is_read_like_a_newsarticle() {
         let found = extracted(REPORTAGE);
-        assert_eq!(found.text("title"), Some("A story someone reported"));
+        assert_eq!(found.title, "A story someone reported");
         assert_eq!(
-            found.text("modified_at"),
-            Some("2026-09-08T19:11:39.033Z"),
-            "modified_at has no source on this page but the JSON-LD, so it is \
-             the property that proves the subtype was matched"
+            found
+                .modified
+                .map(|m| m.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            Some("2026-09-08T19:11:39.033Z".to_string()),
+            "modified has no source on this page but the JSON-LD, so it is \
+             the field that proves the subtype was matched"
         );
     }
 
@@ -528,7 +528,7 @@ mod schema_org_subtypes {
                    {{"@type":"{kind}","headline":"Headline for {kind}"}}</script>"#
             );
             assert_eq!(
-                extracted(&document).text("title"),
+                Some(extracted(&document).title.as_str()),
                 Some(format!("Headline for {kind}").as_str()),
                 "`{kind}` must still match after the wildcard was introduced"
             );
@@ -547,8 +547,8 @@ mod schema_org_subtypes {
            {"@type":"BreadcrumbList","headline":"DEFINITELY NOT"}]
         </script>"#;
         assert_eq!(
-            extracted(document).text("title"),
-            None,
+            extracted(document).title,
+            "",
             "none of these is an article, so the JSON-LD rules must match none \
              of them"
         );
@@ -559,7 +559,7 @@ mod schema_org_subtypes {
         // `*Article` must not match a type that merely CONTAINS "Article".
         let document = r#"<script type="application/ld+json">
           {"@type":"ArticleCollectionPage","headline":"A listing page"}</script>"#;
-        assert_eq!(extracted(document).text("title"), None);
+        assert!(extracted(document).title.is_empty());
     }
 }
 
@@ -579,23 +579,18 @@ mod schema_org_subtypes {
 /// through anything else. The category was stored and was invisible, and
 /// nothing errored.
 mod many_valued_properties {
-    use rssa_core::entity::PropertyValue;
-
     fn categories(document: &str) -> Vec<String> {
-        let mut object = rssa_core::model::Object::empty("article");
+        let mut object = super::event();
+        object
+            .extra
+            .insert("categories".into(), serde_json::Value::Array(Vec::new()));
         rssa_plugins::stages::fields::apply_rules(&[], document, &mut object);
-        match object.properties.get("categories") {
-            Some(PropertyValue::List(values)) => values
+        match object.extra.get("categories") {
+            Some(serde_json::Value::Array(values)) => values
                 .iter()
-                .filter_map(|v| match v {
-                    PropertyValue::Text(t) => Some(t.clone()),
-                    _ => None,
-                })
+                .filter_map(|v| v.as_str().map(str::to_string))
                 .collect(),
-            Some(other) => panic!(
-                "`categories` is declared `many` and must be a List, not {other:?} \
-                 — a Text here is stored and then invisible to every reader"
-            ),
+            Some(other) => panic!("`categories` is a list and must stay one, not {other:?}"),
             None => Vec::new(),
         }
     }
@@ -639,10 +634,10 @@ mod many_valued_properties {
     }
 
     #[test]
-    fn a_single_valued_property_still_stops_at_the_first_match() {
+    fn a_single_valued_field_still_stops_at_the_first_match() {
         // The other half of the change. `title` must NOT collect: og:title wins
         // and the JSON-LD headline below it is never even evaluated.
-        let mut object = rssa_core::model::Object::empty("article");
+        let mut object = super::event();
         rssa_plugins::stages::fields::apply_rules(
             &[],
             r#"<html><head>
@@ -652,10 +647,14 @@ mod many_valued_properties {
             </head></html>"#,
             &mut object,
         );
-        assert_eq!(object.text("title"), Some("The Open Graph title"));
-        assert!(
-            matches!(object.properties.get("title"), Some(PropertyValue::Text(_))),
-            "a single-valued property must stay Text"
-        );
+        assert_eq!(object.title, "The Open Graph title");
     }
+}
+
+fn event() -> rssa_core::model::Event {
+    rssa_core::model::Event::new(
+        rssa_core::model::UriId::new("u"),
+        rssa_core::model::DomainId::new("d"),
+        chrono::Utc::now(),
+    )
 }

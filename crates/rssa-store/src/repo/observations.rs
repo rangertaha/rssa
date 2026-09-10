@@ -1,6 +1,6 @@
 //! What each URI has actually done, kept after its runs are gone.
 //!
-//! See `migrations/0014_observations.surql` for why this exists and what the
+//! See the `observation` table in `migrations/0001_init.surql` for what the
 //! counters mean. In short: `run` records everything a revisit model needs and
 //! retention deletes it, so this folds runs into a per-URI summary before the
 //! sweep takes them.
@@ -37,8 +37,8 @@ pub struct Observation {
     /// `unchanged`** — see the migration.
     pub empty_ok: u64,
     pub failed: u64,
-    /// Objects new across every folded run.
-    pub objects_new: u64,
+    /// Events new across every folded run.
+    pub events_new: u64,
     pub first_seen: Option<chrono::DateTime<chrono::Utc>>,
     pub last_yield: Option<chrono::DateTime<chrono::Utc>>,
     /// The newest run folded. Runs at or before this are never counted again.
@@ -78,7 +78,7 @@ struct ObservationRow {
     yielded: i64,
     empty_ok: i64,
     failed: i64,
-    objects_new: i64,
+    events_new: i64,
     first_seen: Option<Datetime>,
     last_yield: Option<Datetime>,
     folded_through: Option<Datetime>,
@@ -93,7 +93,7 @@ pub struct Delta {
     pub yielded: u64,
     pub empty_ok: u64,
     pub failed: u64,
-    pub objects_new: u64,
+    pub events_new: u64,
     pub first_seen: Option<chrono::DateTime<chrono::Utc>>,
     pub last_yield: Option<chrono::DateTime<chrono::Utc>>,
     pub folded_through: Option<chrono::DateTime<chrono::Utc>>,
@@ -107,7 +107,7 @@ impl Delta {
     /// distinction the table exists for is actually made:
     ///
     /// - `Unchanged` — the server answered 304.
-    /// - anything with new objects — yielded, and its hour is recorded.
+    /// - anything with new events — yielded, and its hour is recorded.
     /// - `Failed` — a fetch failure, which is neither evidence about the
     ///   publisher's rate nor about our rules.
     /// - `Ok` with nothing new — the suspicious one.
@@ -132,9 +132,9 @@ impl Delta {
             None => run.started_at,
         });
 
-        if run.objects_new > 0 {
+        if run.events_new > 0 {
             self.yielded += 1;
-            self.objects_new += run.objects_new;
+            self.events_new += run.events_new;
             self.last_yield = Some(match self.last_yield {
                 Some(last) => last.max(run.started_at),
                 None => run.started_at,
@@ -231,7 +231,7 @@ impl Observations<'_> {
             yielded: existing.as_ref().map_or(0, |o| o.yielded) + delta.yielded,
             empty_ok: existing.as_ref().map_or(0, |o| o.empty_ok) + delta.empty_ok,
             failed: existing.as_ref().map_or(0, |o| o.failed) + delta.failed,
-            objects_new: existing.as_ref().map_or(0, |o| o.objects_new) + delta.objects_new,
+            events_new: existing.as_ref().map_or(0, |o| o.events_new) + delta.events_new,
             first_seen: earliest(
                 existing.as_ref().and_then(|o| o.first_seen),
                 delta.first_seen,
@@ -253,7 +253,7 @@ impl Observations<'_> {
                 "UPSERT type::record($tb, $id) SET
                      uri = type::record($utb, $uid),
                      fetches = $fetches, unchanged = $unchanged, yielded = $yielded,
-                     empty_ok = $empty_ok, failed = $failed, objects_new = $objects_new,
+                     empty_ok = $empty_ok, failed = $failed, events_new = $events_new,
                      first_seen = $first_seen, last_yield = $last_yield,
                      folded_through = $folded_through, hour_of_week = $hours",
             )
@@ -268,7 +268,7 @@ impl Observations<'_> {
             .bind(("yielded", merged.yielded as i64))
             .bind(("empty_ok", merged.empty_ok as i64))
             .bind(("failed", merged.failed as i64))
-            .bind(("objects_new", merged.objects_new as i64))
+            .bind(("events_new", merged.events_new as i64))
             .bind(("first_seen", merged.first_seen.map(Datetime::from)))
             .bind(("last_yield", merged.last_yield.map(Datetime::from)))
             .bind(("folded_through", merged.folded_through.map(Datetime::from)))
@@ -386,7 +386,7 @@ fn decode(r: ObservationRow) -> Observation {
         yielded: r.yielded.max(0) as u64,
         empty_ok: r.empty_ok.max(0) as u64,
         failed: r.failed.max(0) as u64,
-        objects_new: r.objects_new.max(0) as u64,
+        events_new: r.events_new.max(0) as u64,
         first_seen: r.first_seen.map(Into::into),
         last_yield: r.last_yield.map(Into::into),
         folded_through: r.folded_through.map(Into::into),

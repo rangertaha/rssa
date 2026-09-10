@@ -11,7 +11,7 @@ async function refresh() {
   try {
     const s = await invoke("status");
     $("counts").textContent =
-      `${s.feeds} feed${s.feeds === 1 ? "" : "s"} · ${s.objects} object${s.objects === 1 ? "" : "s"}` +
+      `${s.feeds} feed${s.feeds === 1 ? "" : "s"} · ${s.events} event${s.events === 1 ? "" : "s"}` +
       (s.unhealthy ? ` · ${s.unhealthy} failing` : "");
     // Which engine this is matters: quitting stops one the app started, and
     // leaves a daemon it joined still fetching.
@@ -24,7 +24,7 @@ async function refresh() {
     problem(s.error);
 
     drawFeeds(await invoke("feeds"));
-    drawObjects(await invoke("objects"));
+    drawEvents(await invoke("events"));
   } catch (e) {
     problem(String(e));
   }
@@ -48,7 +48,7 @@ function drawFeeds(feeds) {
     tr.insertCell().textContent = (f.schedules ?? []).join(", ");
     const stored = tr.insertCell();
     stored.className = "num";
-    stored.textContent = f.object_count;
+    stored.textContent = f.event_count;
 
     const state = tr.insertCell();
     state.className = "state" + (f.status === "ok" || f.status === "new" ? "" : " err");
@@ -64,32 +64,31 @@ function drawFeeds(feeds) {
   }
 }
 
-// An object's fields live in `properties`, keyed by whatever its type declares,
-// rather than at the top level. `title` and `url` are what an `article` calls
-// them; a different kind may not have either, so both are guarded.
-function drawObjects(objects) {
-  const box = $("objects");
+// An event is one story: its URL is its identity, `title` and `summary` are
+// what the site said, and `published` is the site's clock — `collected` is
+// ours, and stands in when the site gave no date.
+function drawEvents(events) {
+  const box = $("events");
   box.textContent = "";
-  if (!objects.length) {
+  if (!events.length) {
     const empty = document.createElement("div");
     empty.className = "empty";
-    empty.textContent = "Nothing fetched yet.";
+    empty.textContent = "Nothing collected yet.";
     box.append(empty);
     return;
   }
 
-  for (const o of objects.slice(0, 25)) {
-    const p = o.properties ?? {};
+  for (const e of events.slice(0, 25)) {
     const row = document.createElement("div");
     row.className = "item";
     const link = document.createElement("a");
-    link.href = p.url ?? "#";
+    link.href = e.url;
     link.target = "_blank";
     link.rel = "noreferrer";
-    link.textContent = p.title ?? p.full_name ?? p.name ?? "(untitled)";
+    link.textContent = e.title || "(untitled)";
     const when = document.createElement("div");
     when.className = "when";
-    when.textContent = new Date(p.published_at ?? o.fetched_at).toLocaleString();
+    when.textContent = new Date(e.published ?? e.collected).toLocaleString();
     row.append(link, when);
     box.append(row);
   }

@@ -5,8 +5,8 @@
 //! It was in the lane, as a semaphore around each fetch job, and that counts
 //! the wrong thing: **one fetch job is not one request.**
 //!
-//! - The `extract` stage fetches the article behind every new object — twenty
-//!   objects from one feed is twenty requests to one server, from inside a
+//! - The `extract` stage fetches the article behind every new event — twenty
+//!   events from one feed is twenty requests to one server, from inside a
 //!   single job that took a single permit.
 //! - A crawler will fetch a page per link it follows.
 //! - A redirect is another request. So is a `robots.txt` lookup.

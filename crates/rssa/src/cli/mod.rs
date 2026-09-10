@@ -5,16 +5,12 @@
 //! opens the database, so it behaves identically against a local daemon and a
 //! remote one.
 
-pub mod classifier;
 pub mod domain;
 pub mod event;
 pub mod feed;
 pub mod format;
 pub mod job;
-pub mod mapping;
-pub mod object;
 pub mod seed;
-pub mod topic;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -23,7 +19,7 @@ use std::path::PathBuf;
 #[command(
     name = "rssa",
     version,
-    about = "A global news service — crawls news sites and builds a typed entity graph",
+    about = "A news crawler — fetches feeds and pages on a schedule and collects events",
     long_about = None,
     after_help = "Run `rssa` with no arguments to open the TUI.",
     disable_help_subcommand = true
@@ -77,34 +73,14 @@ pub enum Command {
     #[command(subcommand)]
     Domain(domain::DomainCommand),
 
-    /// Read stored objects and change their read and starred flags.
-    #[command(subcommand)]
-    Object(object::ObjectCommand),
-
-    /// Manage topics.
-    #[command(subcommand)]
-    Topic(topic::TopicCommand),
-
-    /// What crawls collected, as the feeds said it.
+    /// What crawls collected, and the reader's flags on it.
     #[command(subcommand)]
     Event(event::EventCommand),
 
-    /// Review what the classifier made of the values items carry.
-    ///
-    /// Every short value an item carries — a byline, a publisher, a place —
-    /// is matched against stored objects. Until reviews have trained it, the
-    /// classifier proposes and a reviewer decides; each review is a lesson.
-    #[command(subcommand)]
-    Mapping(mapping::MappingCommand),
-
-    /// The models behind `rssa mapping`: show, train, reindex.
-    #[command(subcommand)]
-    Classifier(classifier::ClassifierCommand),
-
     /// Run a maintenance job now.
     ///
-    /// Jobs are the work that is not fetching: folding observations into
-    /// objects, re-timing the schedule, crawling deeply, sweeping orphans.
+    /// Jobs are the work that is not fetching: folding observations, re-timing
+    /// the schedule, crawling deeply.
     /// They run IN THE DAEMON — the store is embedded and single-writer, so a
     /// job run from here could not open the database at all — which is why this
     /// returns as soon as the work has started unless `--wait` says otherwise.
@@ -118,28 +94,23 @@ pub enum Command {
 
     /// Write what rssa crawls to a portable file.
     ///
-    /// Entity types, sites, URIs and their extraction rules, as JSON Lines in
-    /// dependency order. Meant to be read, diffed, kept in version control and
-    /// imported elsewhere — importing is an upsert keyed on natural identity
-    /// (host, URL, object key, topic name), so a curated list merges into an
-    /// installation that already has data.
+    /// Sites, URIs and their extraction rules, as JSON Lines in dependency
+    /// order. Meant to be read, diffed, kept in version control and imported
+    /// elsewhere — importing is an upsert keyed on natural identity (host,
+    /// URL), so a curated list merges into an installation that already has
+    /// data.
     ///
-    /// `--objects` and `--links` add the extracted graph. Even then this is not
-    /// a database backup: it carries no fetch history and no read or starred
-    /// flags.
+    /// `--events` adds what was collected. Even then this is not a database
+    /// backup: it carries no fetch history and no read or starred flags.
     Export {
         /// Write here instead of standard output.
         #[arg(long, short, value_name = "FILE")]
         out: Option<std::path::PathBuf>,
 
-        /// Include extracted objects. Off by default — the definition is the
-        /// small, shareable thing, and objects can be millions of rows.
+        /// Include collected events. Off by default — the definition is the
+        /// small, shareable thing, and events can be millions of rows.
         #[arg(long)]
-        objects: bool,
-
-        /// Include the edges between objects. Implies --objects.
-        #[arg(long)]
-        links: bool,
+        events: bool,
     },
 
     /// Build a portable export from a published feed directory.
@@ -163,15 +134,10 @@ pub enum Command {
         file: String,
     },
 
-    /// Full-text search across stored objects.
+    /// Full-text search across collected events.
     Search {
         /// The query.
         query: String,
-
-        /// Restrict to these topics; space-separated, as in
-        /// `--topic 'sports politics'`.
-        #[arg(long, value_name = "NAMES")]
-        topic: Option<String>,
 
         #[arg(long, default_value_t = 20)]
         limit: usize,

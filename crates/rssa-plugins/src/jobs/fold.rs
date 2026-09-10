@@ -1,6 +1,6 @@
 //! Fold run history into per-URI observations, before retention deletes it.
 //!
-//! `run` already records what a revisit model needs — status, how many objects
+//! `run` already records what a revisit model needs — status, how many events
 //! were new, when the fetch started — one row per fetch. And retention deletes
 //! it, so a model that must learn "this paper publishes at 06:00 on weekdays"
 //! finds three weeks of history.

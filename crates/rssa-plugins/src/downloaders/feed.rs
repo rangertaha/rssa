@@ -242,7 +242,7 @@ pub(crate) fn links_in(document: &scraper::Html, base: &Url) -> Vec<Url> {
 /// Every WordPress site advertises one beside its article feed, and a great
 /// many advertise one **per post**. They are valid feeds, they parse, and they
 /// are never news — so without this a scan tracks them, polls them for ever,
-/// and fills the object table with readers arguing.
+/// and fills the event table with readers arguing.
 ///
 /// It matters at scale rather than on one site: the shipped seed carries 15,428
 /// sites with no feed, and `rssa domain scan` is meant to be run across them.

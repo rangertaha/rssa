@@ -40,7 +40,7 @@ use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerInfo};
 use rmcp::{tool, tool_handler, tool_router, ErrorData, ServerHandler, ServiceExt};
-use rssa_client::{Client, ClientError, CreateFeed, ObjectQuery, UpdateFeed};
+use rssa_client::{Client, ClientError, CreateFeed, EventQuery, UpdateFeed};
 use schemars::JsonSchema;
 use serde::Deserialize;
 
@@ -230,19 +230,14 @@ pub struct SetDomainEnabledArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListObjects {
-    /// Only objects of this entity type, e.g. `article` or `person`. Omit for
-    /// every kind — each object carries its own `kind`, which is how to see
-    /// which types are actually in use. A kind no type declares is refused
-    /// rather than answered with an empty list, so a typo says so.
-    pub kind: Option<String>,
-    /// Only objects from this feed (URL or id).
+pub struct ListEvents {
+    /// Only what this feed (URL or id) collected.
     pub feed: Option<String>,
-    /// Only objects tagged with this topic (name, slug or id).
-    pub topic: Option<String>,
-    /// Only unread objects.
+    /// Only what this site's feeds collected (host or id).
+    pub domain: Option<String>,
+    /// Only unread events.
     pub unread: Option<bool>,
-    /// Only starred objects.
+    /// Only starred events.
     pub starred: Option<bool>,
     /// How many to return. Defaults to the server's page size.
     pub limit: Option<usize>,
@@ -251,94 +246,31 @@ pub struct ListObjects {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct ObjectRef {
-    /// The object's id, as `list_objects` and `search` report it.
-    pub object: String,
+pub struct EventRef {
+    /// The event's URL, as `list_events` and `search` report it.
+    pub url: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-pub struct SetObjectFlags {
-    /// The object's id.
-    pub object: String,
+pub struct SetEventFlags {
+    /// The event's URL.
+    pub url: String,
     /// Mark read or unread. Omit to leave it alone.
     pub read: Option<bool>,
     /// Star or unstar. Omit to leave it alone.
     pub starred: Option<bool>,
+    /// Your verdict: `false` says this is not a story (a terms page, a
+    /// duplicate, noise); `true` overrules a stage that doubted it. Omit to
+    /// leave it alone.
+    pub valid: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SearchArgs {
-    /// Full-text query.
+    /// Full-text query over titles and summaries.
     pub query: String,
-    /// Narrow to one topic.
-    pub topic: Option<String>,
     /// How many hits. Defaults to 20.
     pub limit: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct TopicArgs {
-    /// The topic's name, slug or id.
-    pub topic: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct CreateTopicArgs {
-    /// The display name, e.g. `sports`.
-    pub name: String,
-    /// What the topic is for, in your own words.
-    pub description: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct RenameTopicArgs {
-    /// The topic to rename, by name, slug or id.
-    pub from: String,
-    /// Its new display name. Objects keep their tag.
-    pub to: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ListMappings {
-    /// `unreviewed` (the queue), `valid` or `invalid`. Omit for every row.
-    pub status: Option<String>,
-    /// `proposed`, `mapped`, `created` or `none`.
-    pub decision: Option<String>,
-    /// Only values of this property, e.g. `author`.
-    pub property: Option<String>,
-    pub limit: Option<usize>,
-    pub offset: Option<usize>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct MappingRef {
-    /// The mapping's id, as `list_mappings` reports it.
-    pub mapping: String,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct ReviewMapping {
-    /// The mapping's id.
-    pub mapping: String,
-    /// Whether the value names an object. `false` says it names nothing, or
-    /// that what the classifier did with it was wrong.
-    pub valid: bool,
-    /// The object the value names, from the mapping's `candidates` or from
-    /// `search`. Give this OR `kind`.
-    pub target: Option<String>,
-    /// The kind to create an object of, when no object exists for it yet.
-    pub kind: Option<String>,
-    /// The relationship from the item's kind to the target. Needed only when
-    /// the catalog has more than one to the target's kind.
-    pub relation: Option<String>,
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
-pub struct TagArgs {
-    /// The object's id.
-    pub object: String,
-    /// The topic's name, slug or id. It must already exist.
-    pub topic: String,
 }
 
 #[tool_router(router = tool_router)]
@@ -392,19 +324,20 @@ impl Rssa {
         ok(self.client.domains().await.map_err(failed)?)
     }
 
-    /// List stored objects, newest first, narrowed by type, feed, topic or
-    /// flag.
-    #[tool(annotations(read_only_hint = true, title = "List objects"))]
-    async fn list_objects(
+    /// List collected events, most recently collected first, narrowed by
+    /// feed, site or flag. Each carries its URL (the identity), title,
+    /// summary, dates, and `extra` — the body, byline, language and whatever
+    /// the site's extraction rules pulled out.
+    #[tool(annotations(read_only_hint = true, title = "List events"))]
+    async fn list_events(
         &self,
-        Parameters(args): Parameters<ListObjects>,
+        Parameters(args): Parameters<ListEvents>,
     ) -> Result<CallToolResult, ErrorData> {
-        let objects = self
+        let events = self
             .client
-            .objects(&ObjectQuery {
-                kind: args.kind,
+            .events(&EventQuery {
                 feed: args.feed,
-                topic: args.topic,
+                domain: args.domain,
                 unread: args.unread.unwrap_or(false),
                 starred: args.starred.unwrap_or(false),
                 limit: args.limit.unwrap_or(0),
@@ -412,37 +345,30 @@ impl Rssa {
             })
             .await
             .map_err(failed)?;
-        ok(objects)
+        ok(events)
     }
 
-    /// One object in full, with its properties, topics and provenance.
-    #[tool(annotations(read_only_hint = true, title = "Get an object"))]
-    async fn get_object(
+    /// One event in full, by URL.
+    #[tool(annotations(read_only_hint = true, title = "Get an event"))]
+    async fn get_event(
         &self,
-        Parameters(args): Parameters<ObjectRef>,
+        Parameters(args): Parameters<EventRef>,
     ) -> Result<CallToolResult, ErrorData> {
-        ok(self.client.object(&args.object).await.map_err(failed)?)
+        ok(self.client.event(&args.url).await.map_err(failed)?)
     }
 
-    /// Full-text search across stored objects, ranked, optionally within a
-    /// topic.
-    #[tool(annotations(read_only_hint = true, title = "Search objects"))]
+    /// Full-text search across collected events, ranked.
+    #[tool(annotations(read_only_hint = true, title = "Search events"))]
     async fn search(
         &self,
         Parameters(args): Parameters<SearchArgs>,
     ) -> Result<CallToolResult, ErrorData> {
         let hits = self
             .client
-            .search(&args.query, args.topic.as_deref(), args.limit.unwrap_or(20))
+            .search(&args.query, args.limit.unwrap_or(20))
             .await
             .map_err(failed)?;
         ok(hits)
-    }
-
-    /// List the topic vocabulary: names, slugs and descriptions.
-    #[tool(annotations(read_only_hint = true, title = "List topics"))]
-    async fn list_topics(&self) -> Result<CallToolResult, ErrorData> {
-        ok(self.client.topics().await.map_err(failed)?)
     }
 
     /// List the downloader, stage and exporter plugins this server has.
@@ -455,56 +381,6 @@ impl Rssa {
     #[tool(annotations(read_only_hint = true, title = "Server stats"))]
     async fn stats(&self) -> Result<CallToolResult, ErrorData> {
         ok(self.client.stats().await.map_err(failed)?)
-    }
-
-    /// The review queue: values items carried (a byline, a publisher, a
-    /// place) and what the classifier made of each — linked to an object,
-    /// made into one, or proposed with the nearest candidates for you to
-    /// decide. Reviewing with `review_mapping` is how the classifier learns.
-    #[tool(annotations(read_only_hint = true, title = "List mappings"))]
-    async fn list_mappings(
-        &self,
-        Parameters(args): Parameters<ListMappings>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let decision = match args.decision.as_deref() {
-            Some(d) => Some(rssa_core::model::MappingDecision::parse(d).ok_or_else(|| {
-                ErrorData::invalid_params(
-                    "decision must be proposed, mapped, created or none".to_string(),
-                    None,
-                )
-            })?),
-            None => None,
-        };
-        let rows = self
-            .client
-            .mappings(&rssa_core::model::MappingFilter {
-                status: args.status,
-                decision,
-                property: args.property,
-                limit: args.limit.unwrap_or(50),
-                offset: args.offset.unwrap_or(0),
-            })
-            .await
-            .map_err(failed)?;
-        ok(rows)
-    }
-
-    /// One mapping in full: the value, where it was seen, the topics it was
-    /// seen with, the nearest objects with their similarity, and what the
-    /// classifier predicted.
-    #[tool(annotations(read_only_hint = true, title = "Get a mapping"))]
-    async fn get_mapping(
-        &self,
-        Parameters(args): Parameters<MappingRef>,
-    ) -> Result<CallToolResult, ErrorData> {
-        ok(self.client.mapping(&args.mapping).await.map_err(failed)?)
-    }
-
-    /// The classifier's models — trained or not, on how many reviews, how
-    /// accurate held-out — and the size of the review queue.
-    #[tool(annotations(read_only_hint = true, title = "Classifier status"))]
-    async fn classifier(&self) -> Result<CallToolResult, ErrorData> {
-        ok(self.client.classifier().await.map_err(failed)?)
     }
 
     // ---- writing -------------------------------------------------------
@@ -618,9 +494,7 @@ impl Rssa {
         ok(self.client.fetch_feed(&args.feed).await.map_err(failed)?)
     }
 
-    /// Stop tracking a feed. Objects only this feed found go with it; an
-    /// object another feed also found, or one an article elsewhere still
-    /// links to, stays.
+    /// Stop tracking a feed. The events it collected go with it.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -671,8 +545,8 @@ impl Rssa {
         ok(domain)
     }
 
-    /// Remove a site and every feed beneath it. Objects only those feeds
-    /// found go with them; one another site also found stays.
+    /// Remove a site and every feed beneath it, and the events those feeds
+    /// collected.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -689,172 +563,24 @@ impl Rssa {
         ok(serde_json::json!({ "removed": args.domain }))
     }
 
-    /// Mark an object read or unread, starred or not. The two are independent.
+    /// Mark an event read or unread, starred or not, and record a verdict on
+    /// it. The three are independent; omit what should not change.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = false,
         idempotent_hint = true,
-        title = "Flag an object"
+        title = "Flag an event"
     ))]
-    async fn set_object_flags(
+    async fn set_event_flags(
         &self,
-        Parameters(args): Parameters<SetObjectFlags>,
+        Parameters(args): Parameters<SetEventFlags>,
     ) -> Result<CallToolResult, ErrorData> {
-        let object = self
+        let event = self
             .client
-            .set_object_flags(&args.object, args.read, args.starred)
+            .set_event_flags(&args.url, args.read, args.starred, args.valid)
             .await
             .map_err(failed)?;
-        ok(object)
-    }
-
-    /// Say what a value means. `valid` with a `target` links every object
-    /// that carried the value to it; `valid` with a `kind` (and a `relation`
-    /// if the catalog has several) creates the object first; `valid: false`
-    /// says the value names nothing, and takes back an edge the classifier
-    /// made. Refused, with the reason, when the catalog cannot apply it.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = false,
-        title = "Review a mapping"
-    ))]
-    async fn review_mapping(
-        &self,
-        Parameters(args): Parameters<ReviewMapping>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let review = rssa_core::model::Review {
-            valid: args.valid,
-            target: args.target.map(rssa_core::model::ObjectId::new),
-            kind: args.kind,
-            relation: args.relation,
-        };
-        ok(self
-            .client
-            .review_mapping(&args.mapping, &review)
-            .await
-            .map_err(failed)?)
-    }
-
-    /// Refit the classifier on every reviewed mapping. Each model is scored
-    /// held-out and replaces the live one only if it is not worse; the
-    /// result says what happened to each.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = false,
-        idempotent_hint = true,
-        title = "Train the classifier"
-    ))]
-    async fn train_classifier(&self) -> Result<CallToolResult, ErrorData> {
-        ok(self.client.train_classifier().await.map_err(failed)?)
-    }
-
-    /// Put a topic on an object.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = false,
-        idempotent_hint = true,
-        title = "Tag an object"
-    ))]
-    async fn tag_object(
-        &self,
-        Parameters(args): Parameters<TagArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        self.client
-            .tag_object(&args.object, &args.topic)
-            .await
-            .map_err(failed)?;
-        ok(serde_json::json!({ "object": args.object, "topic": args.topic, "tagged": true }))
-    }
-
-    /// Take a topic off an object.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = false,
-        idempotent_hint = true,
-        title = "Untag an object"
-    ))]
-    async fn untag_object(
-        &self,
-        Parameters(args): Parameters<TagArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        self.client
-            .untag_object(&args.object, &args.topic)
-            .await
-            .map_err(failed)?;
-        ok(serde_json::json!({ "object": args.object, "topic": args.topic, "tagged": false }))
-    }
-
-    /// Add a topic to the vocabulary. Nothing derives topics; they are applied
-    /// by hand, or by you.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = false,
-        title = "Create a topic"
-    ))]
-    async fn create_topic(
-        &self,
-        Parameters(args): Parameters<CreateTopicArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let topic = self
-            .client
-            .create_topic(&args.name, args.description.as_deref())
-            .await
-            .map_err(failed)?;
-        ok(topic)
-    }
-
-    /// Change what a topic says it is for. Omit the description to clear it.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = false,
-        idempotent_hint = true,
-        title = "Describe a topic"
-    ))]
-    async fn describe_topic(
-        &self,
-        Parameters(args): Parameters<CreateTopicArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let topic = self
-            .client
-            .describe_topic(&args.name, args.description.as_deref())
-            .await
-            .map_err(failed)?;
-        ok(topic)
-    }
-
-    /// Rename a topic. The objects tagged with it keep their tag.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = false,
-        title = "Rename a topic"
-    ))]
-    async fn rename_topic(
-        &self,
-        Parameters(args): Parameters<RenameTopicArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        let topic = self
-            .client
-            .rename_topic(&args.from, &args.to)
-            .await
-            .map_err(failed)?;
-        ok(topic)
-    }
-
-    /// Delete a topic and take it off every object carrying it.
-    #[tool(annotations(
-        read_only_hint = false,
-        destructive_hint = true,
-        title = "Remove a topic"
-    ))]
-    async fn remove_topic(
-        &self,
-        Parameters(args): Parameters<TopicArgs>,
-    ) -> Result<CallToolResult, ErrorData> {
-        self.client
-            .remove_topic(&args.topic)
-            .await
-            .map_err(failed)?;
-        ok(serde_json::json!({ "removed": args.topic }))
+        ok(event)
     }
 }
 
@@ -864,14 +590,14 @@ impl ServerHandler for Rssa {
         ServerInfo::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("rssa", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "rssa is a global news service. Feeds are fetched on a schedule and \
-                 what they yield is stored as typed OBJECTS — an `article` by \
-                 default, and whatever else the entity catalog declares. \
-                 `search` and `list_objects` are how you read them, `list_feeds` \
-                 and `create_feed` how you manage what is tracked. Topics are \
-                 tags applied by hand — nothing derives them, so `create_topic` \
-                 and `tag_object` are how an object gets one. Objects and feeds \
-                 are addressable by id, and feeds by URL as well.",
+                "rssa is a news crawler. Feeds are fetched on a schedule and \
+                 what they yield is stored as EVENTS: one per story, keyed by \
+                 its URL, with a title, summary, dates and an `extra` bag of \
+                 everything else the site said. `search` and `list_events` are \
+                 how you read them, `set_event_flags` how you mark one read, \
+                 starred, or invalid; `list_feeds` and `create_feed` are how \
+                 you manage what is tracked. Events are addressed by URL, \
+                 feeds by URL or id.",
             )
     }
 }

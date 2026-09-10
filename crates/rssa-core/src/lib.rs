@@ -12,17 +12,12 @@
 //! ```
 
 pub mod bus;
-pub mod classify;
 pub mod config;
-pub mod derive;
-pub mod entity;
 pub mod error;
-pub mod merge;
 pub mod model;
 pub mod plugin;
 pub mod portable;
 pub mod registry;
 pub mod schedule;
-pub mod vector;
 
 pub use error::{Error, Result};

@@ -6,7 +6,7 @@
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use rssa_client::{Feed, Job, JobRunSummary, PluginInfo, SearchHit};
-use rssa_core::model::{display_status, Domain, ExtractRule, Object, Run, Topic, UriStatus};
+use rssa_core::model::{display_status, Domain, Event, ExtractRule, Run, UriStatus};
 use std::io::Write;
 
 pub fn print_json<T: serde::Serialize>(value: &T) -> Result<()> {
@@ -155,14 +155,14 @@ pub fn print_feeds_filtered(feeds: &[Feed], filtered: bool) {
                 join(&f.schedules),
                 ago(f.last_run),
                 until(f.next_run),
-                f.object_count.to_string(),
+                f.event_count.to_string(),
                 status_label(display_status(f.enabled, f.status)).to_string(),
             ]
         })
         .collect();
 
     table(
-        &["ID", "URL", "SCHEDULE", "LAST", "NEXT", "OBJECTS", "ST"],
+        &["ID", "URL", "SCHEDULE", "LAST", "NEXT", "EVENTS", "ST"],
         &rows,
     );
 
@@ -207,30 +207,6 @@ fn retry_note(feed: &Feed) -> String {
         // next comes round, which is the NEXT column on the row above.
         _ => String::new(),
     }
-}
-
-pub fn print_topics(topics: &[Topic]) {
-    if topics.is_empty() {
-        println!("No topics. Add one with `rssa topic create <name>`.");
-        return;
-    }
-
-    let rows: Vec<[String; _]> = topics
-        .iter()
-        .map(|t| {
-            [
-                t.name.clone(),
-                t.slug.clone(),
-                t.usage.to_string(),
-                t.description.clone().unwrap_or_default(),
-            ]
-        })
-        .collect();
-
-    // USED is what makes the vocabulary reviewable: a topic nobody has applied
-    // is a topic to rename or delete, and there is no other way to tell one
-    // from a topic in daily use.
-    table(&["NAME", "SLUG", "USED", "DESCRIPTION"], &rows);
 }
 
 /// A feed's extraction rules, as the three columns they are written in.
@@ -287,9 +263,9 @@ pub fn print_search(hits: &[SearchHit]) {
         .map(|h| {
             [
                 format!("{:.2}", h.score),
-                ago(h.object.published_at().or(Some(h.object.fetched_at))),
-                truncate(h.object.title(), 70),
-                h.object.url().to_string(),
+                ago(h.event.published.or(Some(h.event.collected))),
+                truncate(&h.event.title, 70),
+                h.event.url.clone(),
             ]
         })
         .collect();
@@ -297,7 +273,7 @@ pub fn print_search(hits: &[SearchHit]) {
     table(&["SCORE", "WHEN", "TITLE", "URL"], &rows);
 }
 
-/// Objects as a table: when, headline, link.
+/// Events as a table: flags, when, headline, link.
 ///
 /// The date column is the published time and falls back to the fetched one,
 /// because a feed that omits `pubDate` would otherwise leave a column of dashes
@@ -306,13 +282,13 @@ pub fn print_search(hits: &[SearchHit]) {
 ///
 /// An empty result means two different things and the difference matters:
 /// `filtered` says the caller narrowed the request, so the store may be full
-/// of things that simply did not match — a mistyped `--status`, a `--topic`
+/// of things that simply did not match — a mistyped `--status`, a `--domain`
 /// that does not exist. Telling someone with 50,000 stored items to go and
 /// create their first feed is worse than saying nothing.
 ///
 /// It lives here, taking the flag rather than reading it off the data, because
 /// this is the second printer to get it wrong: `feed list` was fixed and
-/// `object list` still said "No objects. Track a feed…" for
+/// `event list` still said "No events. Track a feed…" for
 /// `--feed … --unread`. Every list printer routes its empty case through this.
 pub fn print_empty(filtered: bool, nothing_at_all: &str) {
     println!("{}", empty_message(filtered, nothing_at_all));
@@ -328,106 +304,95 @@ pub fn empty_message(filtered: bool, nothing_at_all: &str) -> &str {
 }
 
 /// `filtered` is whether the caller narrowed the list — see [`print_empty`].
-pub fn print_objects(objects: &[Object], filtered: bool) {
-    if objects.is_empty() {
+pub fn print_events(events: &[Event], filtered: bool) {
+    if events.is_empty() {
         print_empty(
             filtered,
-            "No objects. Track a feed with `rssa feed create <url>`.",
+            "No events. Track a feed with `rssa feed create <url>`.",
         );
         return;
     }
-
-    let rows: Vec<[String; _]> = objects
+    let rows: Vec<[String; 5]> = events
         .iter()
-        .map(|o| {
+        .map(|e| {
             [
-                ago(o.published_at().or(Some(o.fetched_at))),
-                truncate(o.title(), 70),
-                o.url().to_string(),
+                // Mutt's flag column: `N` for new, `*` for starred, `!` for
+                // doubted.
+                format!(
+                    "{}{}{}",
+                    if e.read { " " } else { "N" },
+                    if e.starred { "*" } else { " " },
+                    if e.valid { " " } else { "!" }
+                ),
+                ago(e.published.or(Some(e.collected))),
+                truncate(&e.title, 60),
+                truncate(&e.url, 50),
+                e.provenance.join(","),
             ]
         })
         .collect();
-
-    table(&["WHEN", "TITLE", "URL"], &rows);
+    table(&["", "WHEN", "TITLE", "URL", "VIA"], &rows);
 }
 
-/// One object in full.
-///
-/// Not a table: this is the verb a reader reaches for to actually *read* the
-/// piece, so the body gets the whole width and the metadata sits above it in
-/// the order it is usually wanted.
-///
-/// The named properties come first because they are what a reader of an article
-/// expects; **every other declared property is then printed too**, because a
-/// type is declared at runtime and a printer that only knows the article's
-/// eight would show a `person` as a name and nothing else.
-pub fn print_object(object: &Object) {
-    println!("{}", object.title());
-    if !object.url().is_empty() {
-        println!("{}", object.url());
-    }
+/// One event in full.
+pub fn print_event(event: &Event) {
+    println!("{}", event.title);
+    println!("{}", event.url);
     println!();
 
     let mut facts: Vec<(String, String)> = Vec::new();
-    facts.push(("kind".into(), object.kind.clone()));
-    if let Some(author) = object.author() {
+    if let Some(author) = event.author() {
         facts.push(("author".into(), author.to_string()));
     }
     facts.push((
         "published".into(),
-        match object.published_at() {
+        match event.published {
             Some(at) => format!("{at} ({} ago)", ago(Some(at))),
-            None => format!("unknown, fetched {} ago", ago(Some(object.fetched_at))),
+            None => format!("unknown, collected {} ago", ago(Some(event.collected))),
         },
     ));
-    facts.push(("provenance".into(), join(&object.provenance)));
-    if let Some(lang) = object.lang() {
+    if let Some(at) = event.modified {
+        facts.push(("modified".into(), format!("{at} ({} ago)", ago(Some(at)))));
+    }
+    facts.push((
+        "collected".into(),
+        format!("{} ago", ago(Some(event.collected))),
+    ));
+    facts.push(("via".into(), join(&event.provenance)));
+    if let Some(lang) = event.lang() {
         facts.push(("lang".into(), lang.to_string()));
     }
-
-    // Whatever else the type declared. `title`, `summary` and `content` are
-    // shown elsewhere on this screen and would only repeat themselves here.
-    const SHOWN: &[&str] = &[
-        "title",
-        "full_name",
-        "name",
-        "url",
-        "homepage",
-        "author",
-        "published_at",
-        "lang",
-        "summary",
-        "content",
-    ];
-    for (name, value) in &object.properties {
-        if SHOWN.contains(&name.as_str()) {
+    facts.push((
+        "flags".into(),
+        [
+            if event.read { "read" } else { "unread" },
+            if event.starred { "starred" } else { "" },
+            if event.valid { "" } else { "doubted" },
+        ]
+        .iter()
+        .filter(|f| !f.is_empty())
+        .copied()
+        .collect::<Vec<_>>()
+        .join(", "),
+    ));
+    // Everything else in `extra`, except what is shown elsewhere on this
+    // screen.
+    for (name, value) in &event.extra {
+        if matches!(name.as_str(), "author" | "lang" | "content" | "media") {
             continue;
         }
-        facts.push((name.clone(), property(value)));
+        facts.push((name.clone(), compact_json(value)));
     }
-
     let width = facts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
     for (key, value) in &facts {
         println!("{key:width$}  {value}");
     }
 
-    // The extract stage fills `content`; without it a feed's own summary is all
-    // there is. Showing whichever exists beats an empty screen.
-    if let Some(body) = object.content().or_else(|| object.summary()) {
+    // The extract stage fills `content`; without it a feed's own summary is
+    // all there is. Showing whichever exists beats an empty screen.
+    if let Some(body) = event.content().or(event.summary.as_deref()) {
         println!();
         println!("{body}");
-    }
-}
-
-/// A property value on one line.
-fn property(value: &rssa_core::entity::PropertyValue) -> String {
-    use rssa_core::entity::PropertyValue as V;
-    match value {
-        V::Text(s) => s.clone(),
-        V::Int(n) => n.to_string(),
-        V::Float(f) => f.to_string(),
-        V::Bool(b) => b.to_string(),
-        V::List(items) => items.iter().map(property).collect::<Vec<_>>().join(", "),
     }
 }
 
@@ -442,9 +407,8 @@ fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<[String; 4]> {
         .iter()
         .map(|d| {
             let owned: Vec<&Feed> = feeds.iter().filter(|f| f.domain == d.id.as_str()).collect();
-            // The site's own count: distinct objects its feeds found. Summing
-            // the feeds counted a story every section feed carries once each.
-            let items: u64 = d.object_count;
+            // The site's own count, derived per read.
+            let items: u64 = d.event_count;
             let failing = owned.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [
@@ -472,7 +436,7 @@ pub fn print_domains(domains: &[Domain], feeds: &[Feed], filtered: bool) {
     }
 
     table(
-        &["HOST", "FEEDS", "OBJECTS", "FAILING"],
+        &["HOST", "FEEDS", "EVENTS", "FAILING"],
         &domain_rows(domains, feeds),
     );
 }
@@ -490,8 +454,8 @@ pub fn print_runs(runs: &[Run]) {
                 ago(Some(r.started_at)),
                 format!("{:?}", r.status).to_lowercase(),
                 format!("{:?}", r.trigger).to_lowercase(),
-                r.objects_found.to_string(),
-                r.objects_new.to_string(),
+                r.events_found.to_string(),
+                r.events_new.to_string(),
                 r.error.clone().unwrap_or_default(),
             ]
         })
@@ -671,203 +635,4 @@ pub fn confirm(question: &str) -> Result<bool> {
     let mut answer = String::new();
     std::io::stdin().read_line(&mut answer)?;
     Ok(matches!(answer.trim().to_lowercase().as_str(), "y" | "yes"))
-}
-
-/// The review queue, one row per value.
-pub fn print_mappings(rows: &[rssa_core::model::Mapping]) {
-    if rows.is_empty() {
-        println!("Nothing to review.");
-        return;
-    }
-    let table_rows: Vec<[String; 7]> = rows
-        .iter()
-        .map(|m| {
-            [
-                m.id.to_string(),
-                m.property.clone(),
-                truncate(&m.input, 32),
-                m.decision.as_str().to_string(),
-                match (&m.target, &m.kind) {
-                    (Some(t), Some(k)) => format!("{k} {t}"),
-                    (Some(t), None) => t.to_string(),
-                    (None, Some(k)) => format!("{k}?"),
-                    (None, None) => m
-                        .candidates
-                        .first()
-                        .map(|c| format!("{} {} ({:.2})", c.kind, c.object, c.score))
-                        .unwrap_or_else(|| "·".into()),
-                },
-                format!("{:.2}", m.score),
-                match m.valid {
-                    Some(true) => "valid".into(),
-                    Some(false) => "invalid".into(),
-                    None => format!("· ×{}", m.count),
-                },
-            ]
-        })
-        .collect();
-    table(
-        &[
-            "ID",
-            "PROPERTY",
-            "INPUT",
-            "DECISION",
-            "TARGET / NEAREST",
-            "SCORE",
-            "REVIEW",
-        ],
-        &table_rows,
-    );
-}
-
-/// One mapping, with what a reviewer needs to decide it.
-pub fn print_mapping(m: &rssa_core::model::Mapping) {
-    println!("{}  {} = {:?}", m.id, m.property, m.input);
-    println!();
-    let mut facts: Vec<(String, String)> = vec![
-        ("decision".into(), m.decision.as_str().into()),
-        ("score".into(), format!("{:.2}", m.score)),
-        (
-            "review".into(),
-            match m.valid {
-                Some(true) => "valid".into(),
-                Some(false) => "invalid".into(),
-                None => "unreviewed".into(),
-            },
-        ),
-        (
-            "seen".into(),
-            format!("{} time(s) on {} object(s)", m.count, m.sources.len()),
-        ),
-        ("from".into(), m.source_kind.clone()),
-    ];
-    if let Some(t) = &m.target {
-        facts.push(("target".into(), t.to_string()));
-    }
-    if let Some(k) = &m.kind {
-        facts.push(("kind".into(), k.clone()));
-    }
-    if let Some(r) = &m.relation {
-        facts.push(("relation".into(), r.clone()));
-    }
-    if let Some(u) = &m.uri {
-        facts.push(("uri".into(), u.to_string()));
-    }
-    if !m.topics.is_empty() {
-        facts.push((
-            "topics".into(),
-            m.topics
-                .iter()
-                .map(|t| format!("{} ×{}", t.name, t.freq))
-                .collect::<Vec<_>>()
-                .join(", "),
-        ));
-    }
-    let width = facts.iter().map(|(k, _)| k.len()).max().unwrap_or(0);
-    for (k, v) in &facts {
-        println!("{k:>width$}  {v}");
-    }
-    if !m.candidates.is_empty() {
-        println!();
-        println!("Nearest objects:");
-        for c in &m.candidates {
-            println!("  {:.2}  {}  {}", c.score, c.kind, c.object);
-        }
-    }
-    println!();
-    println!(
-        "Review with: rssa mapping review {} --valid --target <object>   (or --kind <type>, or --invalid)",
-        m.id
-    );
-}
-
-pub fn print_classifier(s: &rssa_core::model::ClassifierStatus) {
-    println!("vector space   {}", s.space);
-    println!(
-        "queue          {} unreviewed, {} valid, {} invalid",
-        s.unreviewed, s.valid, s.invalid
-    );
-    if s.unembedded > 0 {
-        println!(
-            "unembedded     {} object(s) — run `rssa classifier reindex`",
-            s.unembedded
-        );
-    }
-    println!();
-    let rows: Vec<[String; 5]> = s
-        .models
-        .iter()
-        .map(|m| {
-            [
-                m.decision.as_str().to_string(),
-                if m.is_trained() {
-                    "trained".into()
-                } else {
-                    "untrained".into()
-                },
-                m.samples.to_string(),
-                if m.is_trained() {
-                    format!("{:.2}", m.accuracy)
-                } else {
-                    "·".into()
-                },
-                if m.is_trained() {
-                    format!("{:.2}", m.threshold)
-                } else {
-                    "·".into()
-                },
-            ]
-        })
-        .collect();
-    table(
-        &["DECISION", "STATE", "SAMPLES", "ACCURACY", "THRESHOLD"],
-        &rows,
-    );
-}
-
-pub fn print_training(r: &rssa_core::model::TrainReport) {
-    for o in &r.outcomes {
-        match (&o.accuracy, o.promoted) {
-            (Some(a), true) => println!(
-                "{}: fitted on {} reviewed row(s), held-out accuracy {:.2} — promoted",
-                o.decision.as_str(),
-                o.samples,
-                a
-            ),
-            (Some(a), false) => println!(
-                "{}: fitted on {} row(s), held-out accuracy {:.2} — kept the live model ({})",
-                o.decision.as_str(),
-                o.samples,
-                a,
-                o.reason.as_deref().unwrap_or("")
-            ),
-            (None, _) => println!(
-                "{}: not trained — {}",
-                o.decision.as_str(),
-                o.reason.as_deref().unwrap_or("nothing to learn from")
-            ),
-        }
-    }
-}
-
-/// What crawls collected, most recent first.
-pub fn print_events(events: &[rssa_core::model::Event]) {
-    if events.is_empty() {
-        println!("Nothing collected yet.");
-        return;
-    }
-    let rows: Vec<[String; 4]> = events
-        .iter()
-        .map(|e| {
-            [
-                ago(Some(e.collected)),
-                e.published
-                    .map(|p| ago(Some(p)))
-                    .unwrap_or_else(|| "·".into()),
-                truncate(&e.title, 60),
-                truncate(&e.url, 50),
-            ]
-        })
-        .collect();
-    table(&["COLLECTED", "PUBLISHED", "TITLE", "URL"], &rows);
 }

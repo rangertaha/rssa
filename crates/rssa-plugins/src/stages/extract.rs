@@ -21,7 +21,7 @@
 
 use async_trait::async_trait;
 use futures::stream::{FuturesUnordered, StreamExt};
-use rssa_core::model::Object;
+use rssa_core::model::Event;
 use rssa_core::plugin::*;
 use rssa_core::Result;
 use scraper::{Html, Selector};
@@ -113,15 +113,12 @@ impl Extract {
         Self { options }
     }
 
-    /// Whether this object is worth a request.
-    fn needs_body(&self, object: &Object) -> bool {
-        if object.text("url").unwrap_or_default().trim().is_empty() {
+    /// Whether this event is worth a request.
+    fn needs_body(&self, event: &Event) -> bool {
+        if event.url.trim().is_empty() {
             return false;
         }
-        let have = object
-            .text("content")
-            .map(|c| c.chars().count())
-            .unwrap_or(0);
+        let have = event.content().map(|c| c.chars().count()).unwrap_or(0);
         have < self.options.min_content_chars
     }
 
@@ -210,18 +207,12 @@ impl Stage for Extract {
         &META
     }
 
-    /// Articles. It fetches `url` and fills `content` — an article's body,
-    /// recovered from the page its feed truncated.
-    fn types(&self) -> &'static [&'static str] {
-        &["article"]
-    }
-
     async fn process(&self, ctx: &PipeCtx, mut batch: Batch) -> Result<Batch> {
         let wanted: Vec<usize> = batch
-            .objects
+            .events
             .iter()
             .enumerate()
-            .filter(|(_, object)| self.needs_body(object))
+            .filter(|(_, event)| self.needs_body(event))
             .map(|(i, _)| i)
             .collect();
 
@@ -245,10 +236,7 @@ impl Stage for Extract {
                 }
                 let Some(index) = pending.next() else { break };
 
-                let url = batch.objects[index]
-                    .text("url")
-                    .unwrap_or_default()
-                    .to_string();
+                let url = batch.events[index].url.clone();
                 let http = ctx.http.clone();
                 inflight.push(async move {
                     let parsed = url::Url::parse(&url).ok();
@@ -296,15 +284,15 @@ impl Stage for Extract {
                     // fetch) lost them for a 210-character notice, permanently:
                     // every later poll recognises the item as stored, so
                     // `extract` never runs on it again.
-                    let have = batch.objects[index]
-                        .text("content")
+                    let have = batch.events[index]
+                        .content()
                         .map(|c| c.chars().count())
                         .unwrap_or(0);
                     if body.chars().count() > have {
-                        batch.objects[index].set_text("content", body);
+                        batch.events[index].set_text("content", body);
                     } else {
                         tracing::debug!(
-                            url = batch.objects[index].text("url").unwrap_or_default(),
+                            url = batch.events[index].url,
                             "keeping the feed's body; the article page yielded less"
                         );
                     }
@@ -322,7 +310,7 @@ impl Stage for Extract {
                 // wrote — so with `extract` before it, every key was empty and
                 // this silently dropped the markup it had just paid a request
                 // for.
-                let key = Batch::markup_key(&batch.objects[index]).to_string();
+                let key = Batch::markup_key(&batch.events[index]).to_string();
                 if !key.is_empty() {
                     batch.markup.insert(key, truncate(&markup, MARKUP_CHARS));
                 }

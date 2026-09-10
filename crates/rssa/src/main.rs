@@ -107,26 +107,14 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
 
         Command::Domain(command) => cli::domain::run(client, command, json).await,
 
-        Command::Object(command) => cli::object::run(client, command, json).await,
-
-        Command::Topic(command) => cli::topic::run(client, command, json).await,
-
         Command::Event(command) => cli::event::run(client, command, json).await,
-
-        Command::Mapping(command) => cli::mapping::run(client, command, json).await,
-
-        Command::Classifier(command) => cli::classifier::run(client, command, json).await,
 
         Command::Run(args) => cli::job::run_job(client, args, json).await,
 
         Command::Job(command) => cli::job::run(client, command, json).await,
 
-        Command::Export {
-            out,
-            objects,
-            links,
-        } => {
-            let jsonl = client.export(objects, links).await?;
+        Command::Export { out, events } => {
+            let jsonl = client.export(events).await?;
             match out {
                 Some(path) => {
                     std::fs::write(&path, &jsonl)
@@ -166,8 +154,8 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
                 // Named individually, because "created 2000" hides which half
                 // of a two-thousand-site list actually arrived. The list comes
                 // from the report rather than being written out here — spelling
-                // the fields out at the call site is how objects and links came
-                // to be counted in the total and missing from the breakdown.
+                // the fields out at the call site is how counts came to be in
+                // the total and missing from the breakdown.
                 for (label, n) in report.created_counts() {
                     if n > 0 {
                         println!("  {n} {label}");
@@ -183,12 +171,8 @@ async fn dispatch(client: &Client, command: Command, json: bool) -> Result<()> {
             Ok(())
         }
 
-        Command::Search {
-            query,
-            topic,
-            limit,
-        } => {
-            let hits = client.search(&query, topic.as_deref(), limit).await?;
+        Command::Search { query, limit } => {
+            let hits = client.search(&query, limit).await?;
             if json {
                 // The whole hit, not a projection: dropping `score` put the
                 // BM25 ranking the table displays out of reach of a script.

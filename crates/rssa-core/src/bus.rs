@@ -7,21 +7,21 @@
 //! ```text
 //!                    watch<ConfigSnapshot>              CancellationToken
 //!                          | (all tasks)                    | (all tasks)
-//!  +-----------+ mpsc<FetchJob>  +--------------+ mpsc<DownloadResult> +---------+
-//!  | Scheduler |---- cap 1024 -->| Downloader   |------- cap 512 ----->|  Merge  |
-//!  +-----------+                 | pool         |                      |  task   |
-//!        ^                       +--------------+                      +----+----+
-//!        | mpsc<SchedulerCmd>                                               |
-//!        | (API mutations)                                      mpsc<Batch> | cap 256
-//!  +-----+-----+                                                           v
-//!  |   axum    |                                                   +---------------+
-//!  |    API    |                                                   |   Pipeline    |
-//!  +-----------+                                                   +-------+-------+
-//!        ^                                                    mpsc<Batch>  | cap 256
-//!        | broadcast<Event>                                                v
-//!  +-----+------+  SSE   +-----+                                  +-----------------+
-//!  | /v1/events |<-------| TUI |                                  | Exporter fanout |
-//!  +------------+        +-----+                                  +-----------------+
+//!  +-----------+ mpsc<FetchJob>  +--------------------------+
+//!  | Scheduler |---- cap 1024 -->| Downloader pool          |
+//!  +-----------+                 | + assembly (one per run) |
+//!        ^                       +------------+-------------+
+//!        | mpsc<SchedulerCmd>                 |
+//!        | (API mutations)        mpsc<Batch> | cap 256
+//!  +-----+-----+                              v
+//!  |   axum    |                      +---------------+
+//!  |    API    |                      |   Pipeline    |
+//!  +-----------+                      +-------+-------+
+//!        ^                     mpsc<Batch>    | cap 256
+//!        | broadcast<Event>                   v
+//!  +-----+------+  SSE   +-----+     +-----------------+
+//!  | /v1/stream |<-------| TUI |     | Exporter fanout |
+//!  +------------+        +-----+     +-----------------+
 //! ```
 //!
 //! Backpressure differs per hop, deliberately:
@@ -30,13 +30,13 @@
 //!   on a full queue, so an overloaded engine drops the job, records it as
 //!   [`RunStatus::Skipped`] and emits an event, rather than skewing every
 //!   subsequent fire time.
-//! * **Downloaders -> Merge -> Pipeline -> Exporters** use `send().await`, so a
+//! * **Downloaders -> Pipeline -> Exporters** use `send().await`, so a
 //!   slow exporter genuinely throttles fetching instead of growing the heap.
 //! * **Events** are a `broadcast` and are lossy by design: a lagging TUI misses
 //!   frames, it never stalls the engine.
 
-use crate::model::{DomainId, ObjectId, RunStatus, Trigger, Uri, UriId};
-use crate::plugin::{Batch, BatchStats, Fetched, Health, PluginKind};
+use crate::model::{RunStatus, Trigger, Uri, UriId};
+use crate::plugin::{Batch, BatchStats, Health, PluginKind};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -78,22 +78,6 @@ impl FetchJob {
     pub fn url(&self) -> &Url {
         &self.uri.url
     }
-}
-
-/// Downloader pool -> merge task. One result per (job, downloader) pair, so the
-/// merge task knows how many to expect.
-#[derive(Debug)]
-pub struct DownloadResult {
-    pub run_id: Uuid,
-    pub uri: UriId,
-    /// Carried on the result rather than looked up, so the merge task cannot
-    /// work from a stale snapshot of which source belongs to which domain.
-    pub domain: DomainId,
-    /// Name of the downloader plugin that produced this.
-    pub downloader: String,
-    /// How many results the merge task should wait for on this run.
-    pub expected: usize,
-    pub outcome: Result<Fetched, DownloadError>,
 }
 
 /// A downloader failure, flattened for transport across the channel.
@@ -200,10 +184,11 @@ pub enum Event {
     },
     /// A batch reached the exporters. Carries item ids so the TUI can prepend
     /// them to its list without refetching.
-    ObjectsStored {
+    EventsStored {
         run_id: Uuid,
         uri: UriId,
-        objects: Vec<ObjectId>,
+        /// The stored events' keys.
+        events: Vec<String>,
         at: DateTime<Utc>,
     },
     /// A job reported how far it has got.
@@ -325,12 +310,12 @@ pub struct Metrics {
     /// Jobs waiting in the fetch queue, against its capacity.
     pub queue_depth: u32,
     pub queue_capacity: u32,
-    pub objects_per_min: f64,
+    pub events_per_min: f64,
     pub error_rate: f64,
     pub sources_total: u64,
     pub sources_failing: u64,
     pub sources_backoff: u64,
-    pub objects_total: u64,
+    pub events_total: u64,
     pub uptime_secs: u64,
 }
 

@@ -4,9 +4,9 @@
 //! which view is active, what is selected, how sorting and filtering interact —
 //! can be tested without a terminal.
 
-use rssa_client::{Client, Feed, ObjectQuery, PluginInfo};
-use rssa_core::bus::{Event, Metrics};
-use rssa_core::model::{Domain, Object, Topic, UriStatus};
+use rssa_client::{Client, EventQuery, Feed, PluginInfo};
+use rssa_core::bus::{Event as Signal, Metrics};
+use rssa_core::model::{Domain, Event, UriStatus};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -14,19 +14,17 @@ use std::time::{Duration, Instant};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum View {
     Feeds,
-    Objects,
+    Events,
     Domains,
-    Topics,
     Plugins,
     Log,
 }
 
 impl View {
-    pub const ALL: [View; 6] = [
+    pub const ALL: [View; 5] = [
         View::Feeds,
-        View::Objects,
+        View::Events,
         View::Domains,
-        View::Topics,
         View::Plugins,
         View::Log,
     ];
@@ -34,9 +32,8 @@ impl View {
     pub fn title(self) -> &'static str {
         match self {
             View::Feeds => "Feeds",
-            View::Objects => "Objects",
+            View::Events => "Events",
             View::Domains => "Domains",
-            View::Topics => "Topics",
             View::Plugins => "Plugins",
             View::Log => "Log",
         }
@@ -60,7 +57,7 @@ pub enum SortBy {
     Schedule,
     LastRun,
     NextRun,
-    Objects,
+    Events,
     Status,
 }
 
@@ -70,7 +67,7 @@ impl SortBy {
         SortBy::Schedule,
         SortBy::LastRun,
         SortBy::NextRun,
-        SortBy::Objects,
+        SortBy::Events,
         SortBy::Status,
     ];
 
@@ -80,7 +77,7 @@ impl SortBy {
             SortBy::Schedule => "sched",
             SortBy::LastRun => "last",
             SortBy::NextRun => "next",
-            SortBy::Objects => "objects",
+            SortBy::Events => "events",
             SortBy::Status => "status",
         }
     }
@@ -104,49 +101,19 @@ pub enum Mode {
     ///
     /// It carries a scroll because it does not fit: forty lines of keys into
     /// an overlay sized to a fraction of the terminal meant that on 80x24
-    /// everything from the Objects block down — `m`, `*`, `o`, `t`, the Topics
+    /// everything from the Events block down — `m`, `*`, `o`, `!`,
     /// keys, `F10`, the reader's own keys, and even the "any key to close"
     /// line — was drawn off the bottom with no scrollbar, no ellipsis and no
     /// hint that there was more.
     Help { scroll: u16 },
-    /// Typing an answer to a question — a new topic's name, a description.
+    /// The pager: one event, full screen, scrolled.
     ///
-    /// The prompt carries what it is for, so one input path serves every
-    /// question and none of them needs its own mode.
-    Prompt(Prompt),
-    /// Choosing topics for one object, pinned by its id.
-    ///
-    /// The cursor moves over the topic list and Space toggles each on or off
-    /// for that object, so tagging is a state you can see rather than a command
-    /// you have to remember the syntax of.
-    ///
-    /// **The cursor is the mode's own, not `App::selected`.** It borrowed the
-    /// index cursor at first, and `App::selected` belongs to the object list:
-    /// every background refresh and every `ObjectsStored` event runs
-    /// `clamp_selection`, which clamps it to the number of *objects*. With three
-    /// objects on screen and twelve topics, sitting on topic 8 for thirty
-    /// seconds moved the highlight to topic 2 on its own, and the next Space
-    /// tagged whatever it had landed on. An overlay's cursor indexes the
-    /// overlay's list; nothing else may touch it.
-    Tagging {
-        object: String,
-        cursor: usize,
-        /// The pager scroll to return to, when the tagger was opened from the
-        /// reader. `None` when it was opened from the index.
-        ///
-        /// Without it, tagging an article you were reading dropped you back to
-        /// the top of the index — the article closed by a keystroke that says
-        /// nothing about closing it.
-        reading: Option<u16>,
-    },
-    /// The pager: one object, full screen, scrolled.
-    ///
-    /// Pinned by id, not by the cursor. It used to re-resolve the article from
-    /// `selected` on every frame, and the object list is reloaded underneath it —
-    /// by `ObjectsStored` from the event stream, and by the 30-second refresh. Two
-    /// new objects arriving while you read meant the pane silently switched to a
+    /// Pinned by URL, not by the cursor. It used to re-resolve the story from
+    /// `selected` on every frame, and the event list is reloaded underneath it —
+    /// by `EventsStored` from the live stream, and by the 30-second refresh. Two
+    /// new events arriving while you read meant the pane silently switched to a
     /// different story, and `*` and `o` then starred and opened that one.
-    Reading { object: String, scroll: u16 },
+    Reading { event: String, scroll: u16 },
     /// Awaiting y/n for a destructive action.
     Confirming(Confirm),
 }
@@ -154,38 +121,12 @@ pub enum Mode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Confirm {
     DeleteFeed { id: String, url: String },
-    DeleteTopic { name: String },
 }
 
-/// A question the TUI is waiting for an answer to.
+/// What the Events view is currently displaying.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Prompt {
-    pub kind: PromptKind,
-    pub buffer: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PromptKind {
-    /// Create a topic with the name typed.
-    NewTopic,
-    /// Set this topic's description to the text typed; empty clears it.
-    DescribeTopic { name: String },
-}
-
-impl PromptKind {
-    /// What to put above the input box.
-    pub fn label(&self) -> String {
-        match self {
-            PromptKind::NewTopic => "New topic name".to_string(),
-            PromptKind::DescribeTopic { name } => format!("Description for `{name}`"),
-        }
-    }
-}
-
-/// What the Objects view is currently displaying.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ObjectsSource {
-    /// The newest objects, optionally scoped to one feed.
+pub enum EventsSource {
+    /// The newest events, optionally scoped to one feed.
     Recent,
     /// The results of a search, which nothing else may overwrite.
     Search(String),
@@ -215,27 +156,26 @@ pub struct App {
     pub filter: String,
 
     pub feeds: Vec<Feed>,
-    pub objects: Vec<Object>,
+    pub events: Vec<Event>,
     /// The domain records feeds hang off. Held so the Domains view can group by
     /// the real `Feed.domain -> Domain.id` relation instead of guessing from URLs.
     pub domains: Vec<Domain>,
-    pub topics: Vec<Topic>,
     pub plugins: Vec<PluginInfo>,
     pub metrics: Metrics,
     pub log: VecDeque<LogLine>,
 
     /// Selected row in the active view.
     pub selected: usize,
-    /// What the Objects view is currently showing.
+    /// What the Events view is currently showing.
     ///
-    /// `objects` used to be a bare slot that three writers overwrote — the 30s
-    /// resync, every `ObjectsStored` event, and a search — with no agreement
+    /// `events` used to be a bare slot that three writers overwrote — the 30s
+    /// resync, every `EventsStored` signal, and a search — with no agreement
     /// about what was in it. So search results were silently replaced by the
-    /// scoped feed's newest objects a few seconds after they appeared, under a
+    /// scoped feed's newest events a few seconds after they appeared, under a
     /// stationary cursor, with nothing on screen saying the list had changed.
     /// Naming the source lets each writer refuse to clobber the others.
-    pub objects_showing: ObjectsSource,
-    /// When set, the Objects view is scoped to this feed.
+    pub events_showing: EventsSource,
+    /// When set, the Events view is scoped to this feed.
     pub scoped_feed: Option<String>,
     /// Show the DOMAIN -> URI -> URI tree rather than a flat list (F5).
     pub tree: bool,
@@ -262,14 +202,13 @@ impl App {
             sort_reversed: false,
             filter: String::new(),
             feeds: Vec::new(),
-            objects: Vec::new(),
+            events: Vec::new(),
             domains: Vec::new(),
-            topics: Vec::new(),
             plugins: Vec::new(),
             metrics: Metrics::default(),
             log: VecDeque::with_capacity(256),
             selected: 0,
-            objects_showing: ObjectsSource::Recent,
+            events_showing: EventsSource::Recent,
             scoped_feed: None,
             tree: false,
             running: std::collections::HashSet::new(),
@@ -298,22 +237,21 @@ impl App {
         //
         // A search is showing what the user asked for, so a periodic resync
         // must not silently swap it for something else.
-        let objects = (self.objects_showing == ObjectsSource::Recent).then(|| ObjectQuery {
+        let events = (self.events_showing == EventsSource::Recent).then(|| EventQuery {
             feed: self.scoped_feed.clone(),
             limit: 200,
             ..Default::default()
         });
 
-        let (feeds, objects, domains, topics, plugins, metrics) = tokio::join!(
+        let (feeds, events, domains, plugins, metrics) = tokio::join!(
             self.client.feeds(),
             async {
-                match &objects {
-                    Some(query) => Some(self.client.objects(query).await),
+                match &events {
+                    Some(query) => Some(self.client.events(query).await),
                     None => None,
                 }
             },
             self.client.domains(),
-            self.client.topics(),
             self.client.plugins(),
             self.client.stats(),
         );
@@ -328,14 +266,11 @@ impl App {
                 self.log(LogLevel::Error, format!("could not list feeds: {e}"));
             }
         }
-        if let Some(Ok(objects)) = objects {
-            self.objects = objects;
+        if let Some(Ok(events)) = events {
+            self.events = events;
         }
         if let Ok(domains) = domains {
             self.domains = domains;
-        }
-        if let Ok(topics) = topics {
-            self.topics = topics;
         }
         if let Ok(plugins) = plugins {
             self.plugins = plugins;
@@ -367,20 +302,20 @@ impl App {
     }
 
     /// Fold one engine event into the state.
-    pub async fn apply(&mut self, event: Event) {
+    pub async fn apply(&mut self, event: Signal) {
         self.connected = true;
 
         match event {
-            Event::Metrics(metrics) => self.metrics = metrics,
+            Signal::Metrics(metrics) => self.metrics = metrics,
 
-            Event::RunStarted {
+            Signal::RunStarted {
                 uri: source, url, ..
             } => {
                 self.log(LogLevel::Info, format!("fetching {url}"));
                 self.mark_running(&source.0);
             }
 
-            Event::RunFinished {
+            Signal::RunFinished {
                 uri: source,
                 status,
                 stats,
@@ -441,7 +376,7 @@ impl App {
 
             // We fell behind the event stream, so anything derived from it may
             // be stale. Reload rather than guess which parts.
-            Event::Lagged { missed, .. } => {
+            Signal::Lagged { missed, .. } => {
                 self.log(
                     LogLevel::Warn,
                     format!("missed {missed} event(s) — refreshing"),
@@ -449,18 +384,18 @@ impl App {
                 self.refresh().await;
             }
 
-            Event::ObjectsStored { .. } => {
-                // Cheaper and simpler than splicing ids into the list, and the
-                // object view is only ever a few hundred rows. Skipped while a
+            Signal::EventsStored { .. } => {
+                // Cheaper and simpler than splicing URLs into the list, and the
+                // event view is only ever a few hundred rows. Skipped while a
                 // search is showing, for the same reason `refresh` skips it.
-                if self.objects_showing == ObjectsSource::Recent {
-                    let query = ObjectQuery {
+                if self.events_showing == EventsSource::Recent {
+                    let query = EventQuery {
                         feed: self.scoped_feed.clone(),
                         limit: 200,
                         ..Default::default()
                     };
-                    if let Ok(objects) = self.client.objects(&query).await {
-                        self.objects = objects;
+                    if let Ok(events) = self.client.events(&query).await {
+                        self.events = events;
                         // Every other list mutation clamps; this one did not,
                         // stranding the cursor past the end of a shorter list
                         // where k/Up appeared dead and actions silently no-op'd.
@@ -469,7 +404,7 @@ impl App {
                 }
             }
 
-            Event::JobDropped {
+            Signal::JobDropped {
                 uri: source,
                 reason,
                 ..
@@ -485,14 +420,14 @@ impl App {
                 )
             }
 
-            Event::UriUpdated { uri: source, .. } => self.refresh_feed(&source.0).await,
+            Signal::UriUpdated { uri: source, .. } => self.refresh_feed(&source.0).await,
 
-            Event::UriRemoved { uri: source, .. } => {
+            Signal::UriRemoved { uri: source, .. } => {
                 self.feeds.retain(|f| f.id != source.0);
                 self.clamp_selection();
             }
 
-            Event::UriDiscovered { url, .. } => {
+            Signal::UriDiscovered { url, .. } => {
                 self.log(LogLevel::Info, format!("discovered {url}"));
                 self.refresh().await;
             }
@@ -501,7 +436,7 @@ impl App {
             // reports once per page and would otherwise push everything else
             // out of a scrollback the user is reading for feed outcomes; the
             // status line is exactly the transient surface this wants.
-            Event::JobProgress {
+            Signal::JobProgress {
                 job,
                 done,
                 total,
@@ -522,7 +457,7 @@ impl App {
 
             // The outcome does go to the log: it is the one line that answers
             // "did that job work?" after the run is over.
-            Event::JobFinished {
+            Signal::JobFinished {
                 job,
                 status,
                 summary,
@@ -540,7 +475,7 @@ impl App {
                 self.log(level, format!("job {job} {status}: {detail}"));
             }
 
-            Event::PluginHealth { name, health, .. } => {
+            Signal::PluginHealth { name, health, .. } => {
                 if !matches!(health, rssa_core::plugin::Health::Ok) {
                     self.log(LogLevel::Warn, format!("plugin {name}: {health:?}"));
                 }
@@ -634,7 +569,7 @@ impl App {
                 SortBy::Schedule => a.schedules.join(",").cmp(&b.schedules.join(",")),
                 SortBy::LastRun => a.last_run.cmp(&b.last_run),
                 SortBy::NextRun => a.next_run.cmp(&b.next_run),
-                SortBy::Objects => a.object_count.cmp(&b.object_count),
+                SortBy::Events => a.event_count.cmp(&b.event_count),
                 SortBy::Status => status_rank(a.status).cmp(&status_rank(b.status)),
             };
             // A stable tiebreak, so rows do not swap places between frames when
@@ -700,14 +635,14 @@ impl App {
         out
     }
 
-    pub fn visible_objects(&self) -> Vec<&Object> {
+    pub fn visible_events(&self) -> Vec<&Event> {
         let needle = self.filter.to_lowercase();
-        self.objects
+        self.events
             .iter()
-            .filter(|i| {
+            .filter(|e| {
                 needle.is_empty()
-                    || i.title().to_lowercase().contains(&needle)
-                    || i.url().to_lowercase().contains(&needle)
+                    || e.title.to_lowercase().contains(&needle)
+                    || e.url.to_lowercase().contains(&needle)
             })
             .collect()
     }
@@ -717,7 +652,7 @@ impl App {
     /// The join is on the domain record id a feed carries, never on its URL
     /// text. Matching hosts by substring looked equivalent and is not: a feed on
     /// `notexample.com` contains the string `example.com`, so it was counted
-    /// under both hosts and every FEEDS and OBJECTS figure on the row was inflated.
+    /// under both hosts and every FEEDS and EVENTS figure on the row was inflated.
     ///
     /// Sorted by host so the row order is stable between frames, which is what
     /// keeps the cursor pointing at the row it pointed at last frame.
@@ -737,7 +672,7 @@ impl App {
         groups.sort_by(|a, b| a.0.cmp(&b.0));
 
         // A feed whose domain record is missing would otherwise be silently
-        // dropped, and its objects with it, leaving totals that do not add up and
+        // dropped, and its events with it, leaving totals that do not add up and
         // no clue why. Collect them into one labelled row instead — the label
         // says the state is unexpected rather than pretending it is a host.
         let orphans: Vec<&Feed> = self
@@ -758,9 +693,8 @@ impl App {
             // Tree mode reorders the feed rows but never adds or drops one, so
             // either ordering gives the same count.
             View::Feeds => self.visible_feeds().len(),
-            View::Objects => self.visible_objects().len(),
+            View::Events => self.visible_events().len(),
             View::Domains => self.domain_groups().len(),
-            View::Topics => self.topics.len(),
             View::Plugins => self.plugins.len(),
             View::Log => self.log.len(),
         }
@@ -840,26 +774,29 @@ impl App {
         }
     }
 
-    pub fn selected_object(&self) -> Option<Object> {
-        self.visible_objects()
-            .get(self.selected)
-            .map(|i| (*i).clone())
+    /// Put a freshly written event back in the list it came from, by URL.
+    pub fn replace_event(&mut self, updated: Event) {
+        if let Some(existing) = self.events.iter_mut().find(|e| e.url == updated.url) {
+            *existing = updated;
+        }
     }
 
-    /// The object an action applies to: the one being read if the reader is open,
-    /// and otherwise the one under the cursor.
+    pub fn selected_event(&self) -> Option<Event> {
+        self.visible_events()
+            .get(self.selected)
+            .map(|e| (*e).clone())
+    }
+
+    /// The event an action applies to: the one being read if the reader is
+    /// open, and otherwise the one under the cursor.
     ///
-    /// Every object action goes through this rather than through
-    /// [`selected_object`](Self::selected_object), so an action taken while reading
-    /// cannot land on a different article than the one on screen.
-    pub fn focused_object(&self) -> Option<Object> {
+    /// Every event action goes through this rather than through
+    /// [`selected_event`](Self::selected_event), so an action taken while
+    /// reading cannot land on a different story than the one on screen.
+    pub fn focused_event(&self) -> Option<Event> {
         match &self.mode {
-            Mode::Reading { object: id, .. } => self
-                .objects
-                .iter()
-                .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == id))
-                .cloned(),
-            _ => self.selected_object(),
+            Mode::Reading { event: url, .. } => self.events.iter().find(|e| &e.url == url).cloned(),
+            _ => self.selected_event(),
         }
     }
 }

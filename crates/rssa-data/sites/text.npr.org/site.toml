@@ -17,7 +17,7 @@ words — and worth keeping as a fixture because it is the clearest example in \
 the corpus of what the defaults CANNOT do.
 
 The date is left alone deliberately. It reads `Tuesday, September 8, 2026 • \
-5:00 AM EDT`, and `published_at` is stored as RFC 3339; a rule that extracted \
+5:00 AM EDT`, and `published` is stored as RFC 3339; a rule that extracted \
 it would produce a string nothing downstream can parse, which is worse than an \
 absent date because it looks like a date. Extracting it needs a format the \
 rules cannot express yet.
@@ -52,16 +52,16 @@ file = "article.html"
 url = "https://text.npr.org/nx-s1-5957838"
 recorded = "2026-09-08"
 
-# Proof that the defaults do not invent what is not there. `published_at` has no
+# Proof that the defaults do not invent what is not there. `published` has no
 # machine-readable source on this page, and the `time[datetime]` and JSON-LD
 # rules must come up empty rather than matching something else.
 # `icon` is here for a different reason from the rest, and a good one. The page
 # DOES declare an icon — inline, as a 400-byte base64 data: URI, to save a
 # request. The rule refuses it, because storing the image itself on every
-# article object from this site for ever is not what a favicon is worth. This
+# event from this site for ever is not what a favicon is worth. This
 # asserts the refusal; without it, the rule would look like it simply found
 # nothing.
-expect_absent = ["published_at", "icon", "image"]
+expect_absent = ["published", "icon", "image"]
 
 [fixtures.expect]
 title = "The search for Austin Tice: Inside one of the biggest missing-person cases of our time"

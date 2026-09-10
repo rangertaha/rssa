@@ -22,7 +22,7 @@
 //!
 //! What that exposes is worth stating rather than assuming. These are eleven
 //! integers about rssa's own workload: how many fetches are in flight, how many
-//! feeds are failing, how many objects are stored. They carry no article
+//! feeds are failing, how many events are stored. They carry no article
 //! content, no feed URLs, no tokens, and nothing about who is reading what.
 //! The same reasoning already applies to `/healthz`, which reports the version.
 //!
@@ -35,8 +35,8 @@
 //! `rssa_` prefix, base units, `_total` only on counters that only go up. A
 //! metric's name is a contract with every dashboard and alert built on it, so
 //! renaming one later is a breaking change for people who cannot see this
-//! source — which is why `objects_per_min` is exposed as
-//! `rssa_objects_stored_total` and a rate rather than as a per-minute gauge:
+//! source — which is why `events_per_min` is exposed as
+//! `rssa_events_stored_total` and a rate rather than as a per-minute gauge:
 //! the rate is Prometheus's job, and a gauge of it would be rssa's answer to a
 //! question the scraper is going to ask differently anyway.
 
@@ -120,16 +120,16 @@ pub fn render(m: &Metrics) -> String {
             value: m.sources_backoff as f64,
         },
         Family {
-            name: "rssa_objects_stored_total",
-            help: "Objects in the database.",
+            name: "rssa_events_stored_total",
+            help: "Events in the database.",
             kind: "gauge",
-            value: m.objects_total as f64,
+            value: m.events_total as f64,
         },
         Family {
-            name: "rssa_objects_per_minute",
-            help: "Objects stored per minute over the last five minutes.",
+            name: "rssa_events_per_minute",
+            help: "Events stored per minute over the last five minutes.",
             kind: "gauge",
-            value: m.objects_per_min,
+            value: m.events_per_min,
         },
         Family {
             name: "rssa_error_rate",

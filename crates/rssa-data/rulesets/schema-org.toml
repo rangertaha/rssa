@@ -139,42 +139,42 @@ priority = 10
 # ---------------------------------------------------------------------- dates
 
 [[rules]]
-field = "published_at"
+field = "published"
 type = "jsonld"
 value = "*NewsArticle/datePublished"
 priority = 10
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "published_at"
+field = "published"
 type = "jsonld"
 value = "*Article/datePublished"
 priority = 10
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "published_at"
+field = "published"
 type = "jsonld"
 value = "*Posting/datePublished"
 priority = 10
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "modified_at"
+field = "modified"
 type = "jsonld"
 value = "*NewsArticle/dateModified"
 priority = 10
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "modified_at"
+field = "modified"
 type = "jsonld"
 value = "*Article/dateModified"
 priority = 10
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "modified_at"
+field = "modified"
 type = "jsonld"
 value = "*Posting/dateModified"
 priority = 10
@@ -192,36 +192,42 @@ field = "image"
 type = "jsonld"
 value = "*NewsArticle/image.url"
 priority = 10
+normalizer = "url"
 
 [[rules]]
 field = "image"
 type = "jsonld"
 value = "*NewsArticle/image"
 priority = 9
+normalizer = "url"
 
 [[rules]]
 field = "image"
 type = "jsonld"
 value = "*Article/image.url"
 priority = 10
+normalizer = "url"
 
 [[rules]]
 field = "image"
 type = "jsonld"
 value = "*Article/image"
 priority = 9
+normalizer = "url"
 
 [[rules]]
 field = "image"
 type = "jsonld"
 value = "*Posting/image.url"
 priority = 10
+normalizer = "url"
 
 [[rules]]
 field = "image"
 type = "jsonld"
 value = "*Posting/image"
 priority = 9
+normalizer = "url"
 
 # ----------------------------------------------------------------------- lang
 
@@ -261,14 +267,14 @@ value = '[itemprop="author"] [itemprop="name"]'
 priority = 5
 
 [[rules]]
-field = "published_at"
+field = "published"
 type = "attr"
 value = '[itemprop="datePublished"]@content'
 priority = 5
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "modified_at"
+field = "modified"
 type = "attr"
 value = '[itemprop="dateModified"]@content'
 priority = 5
@@ -285,18 +291,21 @@ field = "image"
 type = "jsonld"
 value = "*NewsArticle/thumbnailUrl"
 priority = 8
+normalizer = "url"
 
 [[rules]]
 field = "image"
 type = "jsonld"
 value = "*Article/thumbnailUrl"
 priority = 8
+normalizer = "url"
 
 [[rules]]
 field = "image"
 type = "jsonld"
 value = "*Posting/thumbnailUrl"
 priority = 8
+normalizer = "url"
 
 # ----------------------------------------------------------------- articleBody
 #

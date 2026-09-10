@@ -19,10 +19,9 @@ static META: PluginMeta = PluginMeta {
 #[serde(default, deny_unknown_fields)]
 pub struct NatsOptions {
     pub url: String,
-    /// Subject to publish on. `{domain}`, `{source}` and `{kind}` are
-    /// substituted, so subscribers can filter by publisher or by type. The
-    /// domain and source are the RUN's — the site and URI that were fetched —
-    /// since an object carries no site of its own and may be found by several.
+    /// Subject to publish on. `{domain}` and `{source}` are
+    /// substituted, so subscribers can filter by publisher or by feed. The
+    /// domain and source are the RUN's — the site and URI that were fetched.
     pub subject: String,
 }
 
@@ -63,16 +62,14 @@ impl NatsExporter {
             .await
     }
 
-    fn subject_for(&self, batch: &Batch, object: &rssa_core::model::Object) -> String {
+    fn subject_for(&self, batch: &Batch) -> String {
         // `{source}` keeps its name: it is a documented placeholder in an
         // operator's config, and renaming it to `{uri}` would break every
-        // subject template silently. `{kind}` is new, because a subscriber
-        // routing on article-versus-person is the first thing anyone will want.
+        // subject template silently.
         self.options
             .subject
             .replace("{domain}", batch.domain.as_str())
             .replace("{source}", batch.uri.as_str())
-            .replace("{kind}", &object.kind)
     }
 }
 
@@ -85,7 +82,7 @@ const FLUSH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 #[async_trait]
 impl Exporter for NatsExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        if batch.objects.is_empty() {
+        if batch.events.is_empty() {
             return Ok(ExportReport::default());
         }
 
@@ -106,12 +103,12 @@ impl Exporter for NatsExporter {
         // timeout for exactly this reason and the publish above it was left
         // without one.
         let publish_all = async {
-            for item in &batch.objects {
+            for item in &batch.events {
                 let payload = serde_json::to_vec(item).map_err(|e| {
                     Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}"))
                 })?;
                 client
-                    .publish(self.subject_for(batch, item), payload.into())
+                    .publish(self.subject_for(batch), payload.into())
                     .await
                     .map_err(|e| Error::transient(NAME, anyhow::anyhow!("publishing: {e}")))?;
             }
@@ -172,7 +169,7 @@ impl Exporter for NatsExporter {
             }
         }
 
-        Ok(ExportReport::exported(batch.objects.len()))
+        Ok(ExportReport::exported(batch.events.len()))
     }
 
     async fn flush(&self) -> Result<()> {

@@ -52,6 +52,7 @@ impl Pipeline {
             http: self.http.clone(),
             cancel: cancel.clone(),
         };
+        let run_id = batch.run_id;
 
         for stage in &self.stages {
             // Out of time. Returning the batch here would return it
@@ -63,54 +64,11 @@ impl Pipeline {
             }
             // An empty batch cannot become non-empty, so stop early rather than
             // paying for every remaining stage.
-            if batch.objects.is_empty() {
+            if batch.events.is_empty() {
                 break;
             }
 
             let name = stage.meta().name;
-            let run_id = batch.run_id;
-
-            // A stage sees only the object TYPES it declared, and the rest are
-            // held back rather than handed to it.
-            //
-            // This is the whole point of `Stage::types`. Handing a `person` to
-            // a stage written for articles is what let a declared type be
-            // stored, queried and never processed, silently: the stage looked
-            // for a property called `content`, found none, and did nothing.
-            // Splitting here means a stage's property names are true of
-            // everything it is given, and the objects it will not touch are
-            // known rather than lost among the ones it will.
-            // Split, keeping each held object's POSITION so rejoining does not
-            // reorder the batch. Appending them at the end would work today —
-            // a batch is single-type — and would silently shuffle the first
-            // mixed batch anybody produces, which is the shape this whole
-            // change exists to make impossible.
-            let mut mine = Vec::new();
-            let mut held: Vec<(usize, rssa_core::model::Object)> = Vec::new();
-            for (position, object) in std::mem::take(&mut batch.objects).into_iter().enumerate() {
-                if stage.handles(&object.kind) {
-                    mine.push(object);
-                } else {
-                    held.push((position, object));
-                }
-            }
-
-            if mine.is_empty() {
-                // Nothing of this stage's type in the batch. Not a failure —
-                // a `person`-only batch legitimately has no article stages to
-                // run — but worth saying, because "the stage did nothing" and
-                // "the stage was not given anything" look identical afterwards.
-                tracing::debug!(
-                    stage = name,
-                    run = %run_id,
-                    kinds = ?kinds_of(&held.iter().map(|(_, o)| o.clone()).collect::<Vec<_>>()),
-                    "no objects of this stage's type; skipped"
-                );
-                batch.objects = held.into_iter().map(|(_, object)| object).collect();
-                continue;
-            }
-
-            batch.objects = mine;
             // Through `lane::guarded`: a stage that panics used to take this
             // lane's task with it, and the export lane, and merge, silently.
             batch = super::lane::guarded(name, stage.process(&ctx, batch))
@@ -119,30 +77,6 @@ impl Pipeline {
                     tracing::warn!(stage = name, run = %run_id, "stage failed: {e}");
                     e
                 })?;
-            // Back in, at the positions they held. A stage may have dropped or
-            // reordered its OWN objects — `normalize` and `language` both do — and
-            // the ones it never saw are unaffected by that, so each is put back
-            // where it was, as far as the shortened list allows.
-            for (position, object) in held {
-                let at = position.min(batch.objects.len());
-                batch.objects.insert(at, object);
-            }
-        }
-
-        // Which types nothing handled. An object that reaches the exporters
-        // untouched is a legitimate outcome — it is storage for a type no stage
-        // was written for — but it is one worth being able to see, because the
-        // alternative reading is that somebody's stage is misconfigured.
-        let unhandled = kinds_of(&batch.objects)
-            .into_iter()
-            .filter(|kind| !self.stages.iter().any(|s| s.handles(kind)))
-            .collect::<Vec<_>>();
-        if !unhandled.is_empty() {
-            tracing::debug!(
-                run = %batch.run_id,
-                kinds = ?unhandled,
-                "objects of these types passed through unprocessed: no stage handles them"
-            );
         }
 
         Ok(batch)
@@ -198,7 +132,7 @@ async fn process_one(
 
         match pipeline.process(batch, cancel.clone()).await {
             Ok(processed) => {
-                if processed.objects.is_empty() {
+                if processed.events.is_empty() {
                     // Everything was a duplicate or was filtered out. Report the
                     // run here, since the exporter lane will never see it.
                     events.publish(rssa_core::bus::Event::RunFinished {
@@ -272,12 +206,4 @@ async fn process_one(
     }
 
     ControlFlow::Continue(())
-}
-
-/// The distinct object types in a set, for a log line.
-fn kinds_of(objects: &[rssa_core::model::Object]) -> Vec<String> {
-    let mut kinds: Vec<String> = objects.iter().map(|o| o.kind.clone()).collect();
-    kinds.sort();
-    kinds.dedup();
-    kinds
 }

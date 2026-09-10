@@ -47,17 +47,23 @@ pub trait Downloader: Send + Sync {
 pub trait Stage: Send + Sync {
     fn meta(&self) -> &'static PluginMeta;
     async fn process(&self, ctx: &PipeCtx, batch: Batch) -> Result<Batch>;
+    async fn health(&self) -> Health { Health::Ok }
 }
 
 #[async_trait]
 pub trait Exporter: Send + Sync {
     async fn export(&self, batch: &Batch) -> Result<ExportReport>;
     async fn flush(&self) -> Result<()> { Ok(()) }
+    async fn health(&self) -> Health { Health::Ok }
 }
 ```
 
-A stage returning fewer objects than it was given *is* filtering — there is no
-separate filter concept to learn.
+A `Batch` carries `events: Vec<Event>` — everything one run of one URI
+produced that the store did not already hold — plus the run's counters. A
+stage returning fewer events than it was given *is* filtering; there is no
+separate filter concept to learn, but a drop has to say why: call
+`batch.record_drops(NAME, reason, before)` with the length before the
+removal, and the reason reaches the run's stats and the TUI.
 
 ## What a downloader is given, and what it returns
 
@@ -143,10 +149,10 @@ struct Echo;
 #[async_trait::async_trait]
 impl Exporter for Echo {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        for object in &batch.objects {
-            println!("{}", object.title());
+        for event in &batch.events {
+            println!("{}", event.title);
         }
-        Ok(ExportReport::exported(batch.objects.len()))
+        Ok(ExportReport::exported(batch.events.len()))
     }
 }
 
@@ -156,7 +162,7 @@ static META: PluginMeta = PluginMeta {
     name: "echo",
     kind: PluginKind::Exporter,
     version: env!("CARGO_PKG_VERSION"),
-    description: "prints object titles",
+    description: "prints event titles to stdout",
 };
 
 impl ExporterFactory for EchoFactory {
@@ -216,11 +222,14 @@ rssa plugin list
 ```
 KIND        NAME         VERSION  ENABLED  DESCRIPTION
 downloader  feed         0.1.0    yes      Parses RSS 2.0, Atom, RDF and JSON Feed documents
-downloader  html         0.1.0    yes      Scrapes articles and discovers feeds and sub-URIs
-downloader  jsonapi      0.1.0    no       Reads items from a JSON HTTP endpoint
+downloader  html         0.1.0    yes      Scrapes articles and discovers feeds and sub-URIs from an HTML page
+downloader  jsonapi      0.1.0    no       Reads items from a JSON HTTP endpoint using a configurable field mapping
+downloader  sitemap      0.1.0    yes      Reads sitemap.xml — the site's own list of its URLs
 stage       normalize    0.1.0    yes      Canonicalizes URLs, cleans text and settles timestamps
+stage       language     0.1.0    yes      Detects the language of each item
 …
-exporter    surrealdb    0.1.0    yes      Stores objects in the embedded SurrealDB database
+exporter    surrealdb    0.1.0    yes      Stores events in the embedded SurrealDB database
+exporter    jsonl        0.1.0    no       Writes one JSON object per event, to a file or stdout
 ```
 
 Each row carries whether the config enables it and what the running instance

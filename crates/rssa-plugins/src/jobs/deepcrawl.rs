@@ -21,8 +21,8 @@
 //! of re-fetching a publisher's ten thousand pages every time a selector is
 //! wrong.
 //!
-//! Storing objects would require rules that do not exist yet, and would put
-//! provisional extractions in the graph. Caching separates "I have the bytes"
+//! Storing events would require rules that do not exist yet, and would put
+//! provisional extractions in the database. Caching separates "I have the bytes"
 //! from "I know what they mean", and only the first is expensive.
 //!
 //! That is also the polite order: one pass over a site, then as many

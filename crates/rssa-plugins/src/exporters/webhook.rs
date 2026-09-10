@@ -127,17 +127,17 @@ impl WebhookExporter {
 #[async_trait]
 impl Exporter for WebhookExporter {
     async fn export(&self, batch: &Batch) -> Result<ExportReport> {
-        if batch.objects.is_empty() {
+        if batch.events.is_empty() {
             return Ok(ExportReport::default());
         }
 
         if self.options.batch {
             // One request for the whole batch, so it genuinely is
             // all-or-nothing and `?` says exactly the right thing.
-            let body = serde_json::to_value(&batch.objects)
+            let body = serde_json::to_value(&batch.events)
                 .map_err(|e| Error::plugin(NAME, anyhow::anyhow!("serializing items: {e}")))?;
             self.post(&body).await?;
-            return Ok(ExportReport::exported(batch.objects.len()));
+            return Ok(ExportReport::exported(batch.events.len()));
         }
 
         // ONE ITEM'S FAILURE DOES NOT THROW THE BATCH AWAY.
@@ -169,7 +169,7 @@ impl Exporter for WebhookExporter {
         let mut first_error: Option<String> = None;
         let mut failed = 0u64;
 
-        for (sent, item) in batch.objects.iter().enumerate() {
+        for (sent, item) in batch.events.iter().enumerate() {
             let outcome = match serde_json::to_value(item) {
                 Ok(body) => self.post(&body).await,
                 Err(e) => Err(Error::plugin(
@@ -189,7 +189,7 @@ impl Exporter for WebhookExporter {
                         // Everything not yet attempted is undelivered, and
                         // saying so is the difference between a run that looks
                         // healthy and one that reports what it lost.
-                        failed += (batch.objects.len() - sent) as u64;
+                        failed += (batch.events.len() - sent) as u64;
                         break;
                     }
                     failed += 1;

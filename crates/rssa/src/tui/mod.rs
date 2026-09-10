@@ -86,7 +86,7 @@ async fn event_loop(terminal: &mut Terminal, client: Client) -> Result<()> {
 
     // The live stream. If it cannot be opened the TUI still works, just without
     // live updates, so this is a warning rather than a failure.
-    let mut events = match client.events().await {
+    let mut events = match client.stream().await {
         Ok(stream) => Some(stream),
         Err(e) => {
             app.set_status(format!("live updates unavailable: {e}"));
@@ -96,7 +96,7 @@ async fn event_loop(terminal: &mut Terminal, client: Client) -> Result<()> {
 
     // A reconnect in flight, on its own task.
     //
-    // Never inline in a `select!` arm. `events()` opens a connection, and an
+    // Never inline in a `select!` arm. `stream()` opens a connection, and an
     // arm's body must return before the loop can poll again — so calling it
     // from the arm that draws and reads keys froze the terminal for the whole
     // connect attempt. Against a host that drops SYNs that is the kernel's
@@ -192,7 +192,7 @@ async fn event_loop(terminal: &mut Terminal, client: Client) -> Result<()> {
                     && tokio::time::Instant::now() >= next_attempt
                 {
                     let client = client.clone();
-                    reconnecting = Some(tokio::spawn(async move { client.events().await }));
+                    reconnecting = Some(tokio::spawn(async move { client.stream().await }));
                 }
 
                 terminal.draw(|frame| draw::render(frame, &mut app))?;

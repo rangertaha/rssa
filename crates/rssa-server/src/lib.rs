@@ -47,10 +47,7 @@ impl Server {
         let url = config.database_url(data_dir);
         ensure_data_dir(&url)?;
         tracing::info!(database = %url, "opening the database");
-        let store = Store::connect(&url, &config.database)
-            .await?
-            .with_classifier(config.classifier.clone())
-            .with_embedder(rssa_plugins::embedder(&config.classifier)?);
+        let store = Store::connect(&url, &config.database).await?;
 
         let registry = Arc::new(rssa_plugins::registry(store.clone())?);
         let cancel = CancellationToken::new();

@@ -1,4 +1,4 @@
-//! A stage that removes objects says which stage and why.
+//! A stage that removes events says which stage and why.
 //!
 //! # The bug this is written against, in its own words
 //!
@@ -24,7 +24,7 @@
 //! the whole of what this buys, and it is why the reason names the CONFIGURED
 //! value rather than just the rule.
 
-use rssa_core::model::{Object, UriId};
+use rssa_core::model::{DomainId, Event, UriId};
 use rssa_core::plugin::{Batch, PipeCtx, Stage};
 use rssa_plugins::stages::language::{Language, LanguageOptions};
 
@@ -37,24 +37,24 @@ fn ctx() -> PipeCtx {
 }
 
 /// Articles as the BBC's feed produces them: BCP-47, with a region.
-fn british(n: usize) -> Vec<Object> {
+fn british(n: usize) -> Vec<Event> {
     (0..n)
         .map(|i| {
-            let mut o = Object::empty("article");
-            o.set_text("title", format!("Story {i}"));
-            o.set_text("url", format!("https://bbc.co.uk/news/{i}"));
-            o.set_text("lang", "en-GB");
-            o
+            let mut e = Event::new(UriId::new("u"), DomainId::new("d"), chrono::Utc::now());
+            e.title = format!("Story {i}");
+            e.url = format!("https://bbc.co.uk/news/{i}");
+            e.set_text("lang", "en-GB");
+            e
         })
         .collect()
 }
 
-fn batch(objects: Vec<Object>) -> Batch {
+fn batch(events: Vec<Event>) -> Batch {
     Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new("u"),
-        domain: rssa_core::model::DomainId::new("d"),
-        objects,
+        domain: DomainId::new("d"),
+        events,
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),
@@ -75,7 +75,7 @@ async fn a_filtered_batch_reports_the_configured_value_it_was_filtered_against()
         .await
         .expect("the stage runs");
 
-    assert!(out.objects.is_empty(), "all forty were dropped");
+    assert!(out.events.is_empty(), "all forty were dropped");
     assert_eq!(out.stats.filtered, 40);
 
     let dropped = out.stats.dropped.first().expect("a reason was recorded");
@@ -110,7 +110,7 @@ async fn a_stage_that_dropped_nothing_says_nothing() {
         .await
         .expect("the stage runs");
 
-    assert_eq!(out.objects.len(), 5, "`en` keeps `en-GB`");
+    assert_eq!(out.events.len(), 5, "`en` keeps `en-GB`");
     assert!(out.stats.dropped.is_empty());
     assert_eq!(
         out.stats.describe(),
@@ -125,8 +125,8 @@ fn the_count_cannot_drift_from_the_removal() {
     // number it did not actually drop — the shape that lets a counter and the
     // thing it counts come apart.
     let mut b = batch(british(10));
-    let before = b.objects.len();
-    b.objects.truncate(3);
+    let before = b.events.len();
+    b.events.truncate(3);
     b.record_drops("somewhere", "a reason", before);
 
     assert_eq!(b.stats.filtered, 7);

@@ -3,7 +3,7 @@
 //! The layout is htop's: meters at the top, a dense table in the middle, an
 //! F-key footer at the bottom.
 
-use super::app::{App, Confirm, LogLevel, Mode, ObjectsSource, View};
+use super::app::{App, Confirm, EventsSource, LogLevel, Mode, View};
 use crate::cli::format::{ago, status_label, truncate, until};
 use ratatui::layout::{Alignment, Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -55,11 +55,8 @@ pub fn render(frame: &mut Frame, app: &mut App) {
         return;
     }
 
-    match &app.mode {
-        Mode::Confirming(confirm) => confirm_overlay(frame, confirm, area),
-        Mode::Prompt(prompt) => prompt_overlay(frame, prompt, area),
-        Mode::Tagging { object, cursor, .. } => tag_overlay(frame, app, object, *cursor, area),
-        _ => {}
+    if let Mode::Confirming(confirm) = &app.mode {
+        confirm_overlay(frame, confirm, area);
     }
 }
 
@@ -136,9 +133,9 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
     meter(
         frame,
         cols[0],
-        "Objects/min",
-        (m.objects_per_min / 100.0).min(1.0),
-        &format!("{:.0}", m.objects_per_min),
+        "Events/min",
+        (m.events_per_min / 100.0).min(1.0),
+        &format!("{:.0}", m.events_per_min),
         Color::Magenta,
     );
     meter(
@@ -180,11 +177,8 @@ fn header(frame: &mut Frame, app: &App, area: Rect) {
                     Color::DarkGray
                 }),
             ),
-            Span::styled("      Objects ", Style::default().fg(Color::DarkGray)),
-            Span::styled(
-                thousands(m.objects_total),
-                Style::default().fg(Color::White),
-            ),
+            Span::styled("      Events ", Style::default().fg(Color::DarkGray)),
+            Span::styled(thousands(m.events_total), Style::default().fg(Color::White)),
         ])),
         rows[2],
     );
@@ -243,9 +237,8 @@ fn meter(frame: &mut Frame, area: Rect, label: &str, ratio: f64, value: &str, co
 fn body(frame: &mut Frame, app: &mut App, area: Rect) {
     match app.view {
         View::Feeds => feeds_table(frame, app, area),
-        View::Objects => objects_table(frame, app, area),
+        View::Events => events_table(frame, app, area),
         View::Domains => domains_table(frame, app, area),
-        View::Topics => topics_table(frame, app, area),
         View::Plugins => plugins_table(frame, app, area),
         View::Log => log_view(frame, app, area),
     }
@@ -316,7 +309,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
                         Color::DarkGray
                     },
                 )),
-                Cell::from(f.object_count.to_string()),
+                Cell::from(f.event_count.to_string()),
                 // A fetch in flight outranks the stored status: an
                 // htop-shaped display is opened to see what is happening NOW,
                 // and the stored status describes the last run, not this one.
@@ -356,7 +349,7 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(8),
             Constraint::Length(5),
         ],
-        ["ID", "FEED", "SCHEDULE", "LAST", "NEXT", "OBJECTS", "ST"],
+        ["ID", "FEED", "SCHEDULE", "LAST", "NEXT", "EVENTS", "ST"],
     )
     .block(table_block(title))
     .row_highlight_style(
@@ -368,49 +361,50 @@ fn feeds_table(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
 }
 
-fn objects_table(frame: &mut Frame, app: &mut App, area: Rect) {
-    let objects = app.visible_objects();
+fn events_table(frame: &mut Frame, app: &mut App, area: Rect) {
+    let events = app.visible_events();
 
-    if objects.is_empty() {
+    if events.is_empty() {
         frame.render_widget(
-            Paragraph::new(objects_empty_reason(app))
+            Paragraph::new(events_empty_reason(app))
                 .alignment(Alignment::Center)
-                .block(table_block(" Objects ".into()))
+                .block(table_block(" Events ".into()))
                 .style(Style::default().fg(Color::DarkGray)),
             area,
         );
         return;
     }
 
-    let rows: Vec<[Cell; _]> = objects
+    let rows: Vec<[Cell; _]> = events
         .iter()
-        .map(|i| {
-            let style = if i.read {
+        .map(|e| {
+            let style = if !e.valid {
+                Style::default().fg(Color::Red)
+            } else if e.read {
                 Style::default().fg(Color::DarkGray)
             } else {
                 Style::default().fg(Color::White)
             };
             [
-                // Mutt's flag column: `N` for a new article, `*` for one
-                // you have flagged, both when both. Two characters that tell
-                // you the state of a row without reading anything else.
+                // Mutt's flag column: `N` for a new story, `*` for one you
+                // have flagged, `!` for one doubted. Three characters that
+                // tell you the state of a row without reading anything else.
                 Cell::from(format!(
-                    "{}{}",
-                    if i.read { " " } else { "N" },
-                    if i.starred { "*" } else { " " }
+                    "{}{}{}",
+                    if e.read { " " } else { "N" },
+                    if e.starred { "*" } else { " " },
+                    if e.valid { " " } else { "!" }
                 ))
-                .style(if i.starred {
+                .style(if e.starred {
                     Style::default().fg(Color::Yellow)
                 } else {
                     Style::default().fg(Color::Cyan)
                 }),
-                Cell::from(ago(i.published_at().or(Some(i.fetched_at))))
+                Cell::from(ago(e.published.or(Some(e.collected))))
                     .style(Style::default().fg(Color::DarkGray)),
-                Cell::from(i.title().to_string()).style(style),
-                // The object's tags, resolved to names. Shown because a tag
-                // you cannot see is a tag you will apply twice.
-                Cell::from(topic_names(app, i)).style(Style::default().fg(Color::Green)),
-                Cell::from(i.provenance.join(",")).style(Style::default().fg(Color::DarkGray)),
+                Cell::from(e.title.clone()).style(style),
+                Cell::from(super::app::short_url(&e.url)).style(Style::default().fg(Color::Blue)),
+                Cell::from(e.provenance.join(",")).style(Style::default().fg(Color::DarkGray)),
             ]
         })
         .collect();
@@ -418,15 +412,15 @@ fn objects_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let table = table(
         rows,
         [
-            Constraint::Length(2),
+            Constraint::Length(3),
             Constraint::Length(6),
             Constraint::Min(30),
-            Constraint::Length(16),
+            Constraint::Length(28),
             Constraint::Length(12),
         ],
-        ["", "WHEN", "TITLE", "TOPICS", "VIA"],
+        ["", "WHEN", "TITLE", "URL", "VIA"],
     )
-    .block(table_block(index_title(app, objects.len())))
+    .block(table_block(index_title(app, events.len())))
     .row_highlight_style(
         Style::default()
             .bg(Color::Blue)
@@ -441,11 +435,11 @@ fn objects_table(frame: &mut Frame, app: &mut App, area: Rect) {
 /// The feed you drilled into, or the search you ran, or everything — with the
 /// unread count, which is the number a reader actually looks for.
 fn index_title(app: &App, shown: usize) -> String {
-    let unread = app.visible_objects().iter().filter(|i| !i.read).count();
+    let unread = app.visible_events().iter().filter(|e| !e.read).count();
 
-    let what = match &app.objects_showing {
-        ObjectsSource::Search(q) => format!("search: {q}"),
-        ObjectsSource::Recent => match app.scoped_feed.as_deref() {
+    let what = match &app.events_showing {
+        EventsSource::Search(q) => format!("search: {q}"),
+        EventsSource::Recent => match app.scoped_feed.as_deref() {
             Some(id) => app
                 .feeds
                 .iter()
@@ -460,21 +454,7 @@ fn index_title(app: &App, shown: usize) -> String {
         },
     };
 
-    format!(" {what} — {shown} objects, {unread} new ")
-}
-
-/// An object's topics as names, in the order the topic list holds them.
-///
-/// The object stores ids; the names live on `app.topics`, which the same refresh
-/// loads. A tag whose topic has been deleted simply does not appear, which is
-/// the truth — the delete took it off the object too.
-fn topic_names(app: &App, object: &rssa_core::model::Object) -> String {
-    app.topics
-        .iter()
-        .filter(|t| object.topics.contains(&t.id))
-        .map(|t| t.name.as_str())
-        .collect::<Vec<_>>()
-        .join(",")
+    format!(" {what} — {shown} events, {unread} new ")
 }
 
 fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -486,22 +466,21 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows: Vec<[Cell; _]> = groups
         .iter()
         .map(|(host, feeds)| {
-            // The site's own count where there is a site record: distinct
-            // objects its feeds found. Summing the feeds counted a story every
-            // section feed carries once each. The orphan row has no record,
-            // and the sum is the best it can say.
-            let objects: u64 = app
+            // The site's own count where there is a site record. The orphan
+            // row has no record, and the sum of its feeds is the best it can
+            // say.
+            let events: u64 = app
                 .domains
                 .iter()
                 .find(|d| d.host == *host)
-                .map(|d| d.object_count)
-                .unwrap_or_else(|| feeds.iter().map(|f| f.object_count).sum());
+                .map(|d| d.event_count)
+                .unwrap_or_else(|| feeds.iter().map(|f| f.event_count).sum());
             let failing = feeds.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [
                 Cell::from(host.clone()),
                 Cell::from(feeds.len().to_string()),
-                Cell::from(objects.to_string()),
+                Cell::from(events.to_string()),
                 Cell::from(if failing > 0 {
                     failing.to_string()
                 } else {
@@ -524,7 +503,7 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
             Constraint::Length(9),
             Constraint::Length(8),
         ],
-        ["DOMAIN", "FEEDS", "OBJECTS", "FAILING"],
+        ["DOMAIN", "FEEDS", "EVENTS", "FAILING"],
     )
     .block(table_block(format!(" Domains ({}) ", groups.len())))
     .row_highlight_style(
@@ -548,50 +527,6 @@ fn health_cell(health: &rssa_core::plugin::Health) -> (&'static str, Color) {
         Health::Degraded { .. } => ("degraded", Color::Yellow),
         Health::Down { .. } => ("down", Color::Red),
     }
-}
-
-fn topics_table(frame: &mut Frame, app: &mut App, area: Rect) {
-    let rows: Vec<[Cell; _]> = app
-        .topics
-        .iter()
-        .map(|t| {
-            [
-                Cell::from(t.name.clone()),
-                Cell::from(t.slug.clone()).style(Style::default().fg(Color::DarkGray)),
-                Cell::from(t.usage.to_string()).style(Style::default().fg(Color::Cyan)),
-                Cell::from(t.description.clone().unwrap_or_default())
-                    .style(Style::default().fg(Color::Gray)),
-            ]
-        })
-        .collect();
-
-    if rows.is_empty() {
-        frame.render_widget(
-            Paragraph::new("No topics yet. Press n to add one.")
-                .block(table_block(" Topics ".to_string())),
-            area,
-        );
-        return;
-    }
-
-    let table = table(
-        rows,
-        [
-            Constraint::Length(24),
-            Constraint::Length(24),
-            Constraint::Length(6),
-            Constraint::Min(20),
-        ],
-        ["NAME", "SLUG", "USED", "DESCRIPTION"],
-    )
-    .block(table_block(format!(" Topics ({}) ", app.topics.len())))
-    .row_highlight_style(
-        Style::default()
-            .bg(Color::Blue)
-            .add_modifier(Modifier::BOLD),
-    );
-
-    frame.render_stateful_widget(table, area, &mut selected_state(app.selected));
 }
 
 fn plugins_table(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -736,24 +671,24 @@ fn header_row<const N: usize>(labels: [&str; N]) -> Row<'static> {
     )
 }
 
-/// Why the Objects list is empty, which is not always "there are no objects".
+/// Why the Events list is empty, which is not always "there are no events".
 ///
-/// It used to say "No objects yet." whichever it was. A search with no hits
+/// It used to say "No events yet." whichever it was. A search with no hits
 /// leaves the list empty and pinned — neither the 30-second resync nor
-/// `ObjectsStored` reloads it while a search is showing — and the "0 results"
+/// `EventsStored` reloads it while a search is showing — and the "0 results"
 /// status expires after five seconds. What was left on screen told a user with
-/// thousands of stored objects that the database was empty, with no hint that a
+/// thousands of stored events that the database was empty, with no hint that a
 /// search was still in force or that Esc would clear it.
-fn objects_empty_reason(app: &App) -> String {
-    match &app.objects_showing {
-        ObjectsSource::Search(q) => format!("No objects match \"{q}\". Esc to clear the search."),
-        ObjectsSource::Recent if !app.filter.is_empty() => {
+fn events_empty_reason(app: &App) -> String {
+    match &app.events_showing {
+        EventsSource::Search(q) => format!("No events match \"{q}\". Esc to clear the search."),
+        EventsSource::Recent if !app.filter.is_empty() => {
             format!(
-                "No objects match \"{}\". Esc to clear the filter.",
+                "No events match \"{}\". Esc to clear the filter.",
                 app.filter
             )
         }
-        ObjectsSource::Recent => "No objects yet.".to_string(),
+        EventsSource::Recent => "No events yet.".to_string(),
     }
 }
 
@@ -813,23 +748,15 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
             ("F9", "Del"),
             ("F10", "Quit"),
         ],
-        View::Objects => &[
+        View::Events => &[
             ("F1", "Help"),
             ("F3", "Search"),
             ("F4", "Filter"),
             ("Enter", "Read"),
-            ("t", "Tag"),
             ("m", "Read/Unread"),
             ("*", "Star"),
+            ("!", "Valid"),
             ("o", "Open"),
-            ("F10", "Quit"),
-        ],
-        View::Topics => &[
-            ("F1", "Help"),
-            ("n", "New"),
-            ("e", "Describe"),
-            ("F9", "Del"),
-            ("Tab", "View"),
             ("F10", "Quit"),
         ],
         View::Domains | View::Plugins | View::Log => &[
@@ -860,7 +787,7 @@ fn footer(frame: &mut Frame, app: &App, area: Rect) {
 ///
 /// It used to be an overlay at 70% by 80% of the terminal with no scroll and no
 /// cursor, and the text is forty lines: on 80x24 it showed the first dozen keys
-/// and silently cut everything else — the Objects block, the Topics block, the
+/// and silently cut everything else — the Events block, the
 /// reader's own keys, and the line telling you how to close it. `log_view` and
 /// the tag picker window their content for exactly this reason; help did not.
 /// Full screen buys ten more lines, and the scroll covers the rest at any size.
@@ -879,7 +806,7 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
         Line::from("  ↑ ↓ / k j         move"),
         Line::from("  PgUp PgDn         page"),
         Line::from("  Home End / g G    first / last"),
-        Line::from("  Enter             drill in (feed → its objects, object → read)"),
+        Line::from("  Enter             drill in (feed → its events, event → read)"),
         Line::from("  q / Esc           back out one level (q quits at the top)"),
         Line::from(""),
         Line::from(Span::styled(
@@ -894,21 +821,13 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
         Line::from("  F9 / d            delete (asks first)"),
         Line::from(""),
         Line::from(Span::styled(
-            "  Objects view only",
+            "  Events view only",
             Style::default().fg(Color::Green),
         )),
         Line::from("  m                 mark read / unread"),
         Line::from("  *                 star"),
+        Line::from("  !                 mark valid / invalid"),
         Line::from("  o                 open in $BROWSER"),
-        Line::from("  t                 choose this object's topics"),
-        Line::from(""),
-        Line::from(Span::styled(
-            "  Topics view only",
-            Style::default().fg(Color::Green),
-        )),
-        Line::from("  n                 new topic"),
-        Line::from("  e                 edit its description"),
-        Line::from("  F9 / d            delete (asks first)"),
         Line::from(""),
         Line::from("  F3 / /            search"),
         Line::from("  F4                filter"),
@@ -916,13 +835,13 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
         Line::from("  F10               quit from anywhere"),
         Line::from(""),
         Line::from(Span::styled(
-            "  Reading an object",
+            "  Reading an event",
             Style::default().fg(Color::Green),
         )),
         Line::from("  Space / -         page down / up"),
         Line::from("  J / K             next / previous article"),
         Line::from("  o                 open in $BROWSER"),
-        Line::from("  t                 topics"),
+        Line::from("  !                 mark valid / invalid"),
         Line::from(""),
         Line::from(Span::styled(
             "  j/k or Space to scroll · any other key closes",
@@ -959,13 +878,13 @@ fn help_overlay(frame: &mut Frame, scroll: u16, area: Rect) -> u16 {
 /// width, so the clamped value goes back to the caller rather than being
 /// guessed at in the key handler.
 fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
-    let Some(object) = app.focused_object() else {
-        // The object was pruned, or scrolled out of the loaded window, while it
+    let Some(event) = app.focused_event() else {
+        // The event was pruned, or scrolled out of the loaded window, while it
         // was open. Say so rather than rendering an empty box — and above all
-        // rather than quietly showing whatever article now occupies this row.
+        // rather than quietly showing whatever story now occupies this row.
         frame.render_widget(Clear, area);
         frame.render_widget(
-            Paragraph::new("This object is no longer in the list.\n\nq to go back.")
+            Paragraph::new("This event is no longer in the list.\n\nq to go back.")
                 .block(Block::default().borders(Borders::ALL).title(" Reader "))
                 .wrap(Wrap { trim: false }),
             area,
@@ -976,29 +895,35 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
 
     let mut text = vec![
         Line::from(Span::styled(
-            object.title().to_string(),
+            event.title.clone(),
             Style::default()
                 .fg(Color::White)
                 .add_modifier(Modifier::BOLD),
         )),
         Line::from(Span::styled(
-            object.url().to_string(),
+            event.url.clone(),
             Style::default().fg(Color::Blue),
         )),
     ];
 
     let mut meta = Vec::new();
-    if let Some(author) = object.author() {
+    if let Some(author) = event.author() {
         meta.push(format!("by {author}"));
     }
-    if let Some(published) = object.published_at() {
+    if let Some(published) = event.published {
         meta.push(ago(Some(published)));
     }
-    if !object.provenance.is_empty() {
-        meta.push(format!("via {}", object.provenance.join(", ")));
+    if let Some(modified) = event.modified {
+        meta.push(format!("updated {}", ago(Some(modified))));
     }
-    if let Some(lang) = object.lang() {
+    if !event.provenance.is_empty() {
+        meta.push(format!("via {}", event.provenance.join(", ")));
+    }
+    if let Some(lang) = event.lang() {
         meta.push(lang.to_string());
+    }
+    if !event.valid {
+        meta.push("marked invalid".to_string());
     }
     if !meta.is_empty() {
         text.push(Line::from(Span::styled(
@@ -1008,9 +933,9 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
     }
 
     text.push(Line::from(""));
-    let body = object
+    let body = event
         .content()
-        .or_else(|| object.summary())
+        .or(event.summary.as_deref())
         .unwrap_or("(no content stored — press o to open it in a browser)");
     for line in body.lines() {
         text.push(Line::from(line.to_string()));
@@ -1018,15 +943,15 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
 
     // Where in the feed this article is, the way mutt names the message.
     let position = app
-        .visible_objects()
+        .visible_events()
         .iter()
-        .position(|i| i.id == object.id)
-        .map(|at| format!(" {}/{} ", at + 1, app.visible_objects().len()))
+        .position(|e| e.url == event.url)
+        .map(|at| format!(" {}/{} ", at + 1, app.visible_events().len()))
         .unwrap_or_default();
 
     let paragraph = Paragraph::new(text)
         .block(Block::default().borders(Borders::ALL).title(format!(
-            "{position}— q back · Space page · J/K next/prev · o open · t tag "
+            "{position}— q back · Space page · J/K next/prev · o open · ! valid "
         )))
         .wrap(Wrap { trim: true });
 
@@ -1049,114 +974,11 @@ fn pager(frame: &mut Frame, app: &App, scroll: u16, area: Rect) -> u16 {
     scroll
 }
 
-/// A one-line question with what has been typed so far.
-fn prompt_overlay(frame: &mut Frame, prompt: &super::app::Prompt, area: Rect) {
-    let area = centered_fixed(area, 60, 5);
-    frame.render_widget(Clear, area);
-    frame.render_widget(
-        Paragraph::new(vec![
-            Line::from(Span::styled(
-                format!("{}_", prompt.buffer),
-                Style::default().fg(Color::White),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Enter to save, Esc to cancel",
-                Style::default().fg(Color::DarkGray),
-            )),
-        ])
-        .block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(format!(" {} ", prompt.kind.label())),
-        ),
-        area,
-    );
-}
-
-/// The topic picker: every topic, with the ones this object carries marked.
-///
-/// The whole list is shown rather than only what is set, because the question
-/// a person has open is "which of my tags belong on this?" — and answering it
-/// from a list of what is already there is answering a different one.
-/// The topic picker.
-///
-/// Windowed around the cursor. Without that, a vocabulary longer than the
-/// terminal drew the first N topics and nothing else: moving past N moved a
-/// highlight that had left the screen, and Space toggled a topic the user
-/// could not see. `log_view` windows for the same reason.
-fn tag_overlay(frame: &mut Frame, app: &App, object: &str, cursor: usize, area: Rect) {
-    let carried: Vec<_> = app
-        .objects
-        .iter()
-        .find(|i| i.id.as_ref().is_some_and(|k| k.as_str() == object))
-        .map(|i| i.topics.clone())
-        .unwrap_or_default();
-
-    let height = (app.topics.len() as u16 + 4).min(area.height.saturating_sub(2));
-    let area = centered_fixed(area, 50, height.max(5));
-    frame.render_widget(Clear, area);
-
-    // Two rows of the box are its borders and two more are the blank line and
-    // the hint below the list, so that is what the topics have left.
-    let visible = area.height.saturating_sub(4).max(1) as usize;
-    let first = cursor.saturating_sub(visible.saturating_sub(1));
-
-    let mut lines: Vec<Line> = Vec::new();
-    for (i, topic) in app.topics.iter().enumerate().skip(first).take(visible) {
-        let on = carried.contains(&topic.id);
-        let mark = if on { "[x] " } else { "[ ] " };
-        let style = if i == cursor {
-            Style::default()
-                .bg(Color::Blue)
-                .add_modifier(Modifier::BOLD)
-        } else if on {
-            Style::default().fg(Color::Green)
-        } else {
-            Style::default().fg(Color::Gray)
-        };
-        lines.push(Line::from(Span::styled(
-            format!("{mark}{}", topic.name),
-            style,
-        )));
-    }
-    lines.push(Line::from(""));
-    let hint = if app.topics.len() > visible {
-        format!(
-            "{}/{} · Space toggles, Esc closes",
-            cursor + 1,
-            app.topics.len()
-        )
-    } else {
-        "Space toggles, Esc closes".to_string()
-    };
-    lines.push(Line::from(Span::styled(
-        hint,
-        Style::default().fg(Color::DarkGray),
-    )));
-
-    frame.render_widget(
-        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" Topics ")),
-        area,
-    );
-}
-
 fn confirm_overlay(frame: &mut Frame, confirm: &Confirm, area: Rect) {
     let text = match confirm {
-        Confirm::DeleteTopic { name } => vec![
-            Line::from(Span::styled(
-                format!("Delete the topic `{name}`?"),
-                Style::default().fg(Color::White),
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                "Objects keep their other tags; this one comes off them.",
-                Style::default().fg(Color::Gray),
-            )),
-        ],
         Confirm::DeleteFeed { url, .. } => vec![
             Line::from(Span::styled(
-                "Delete this feed and every object only it found?",
+                "Delete this feed and every event it collected?",
                 Style::default().fg(Color::White),
             )),
             Line::from(""),

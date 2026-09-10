@@ -13,7 +13,7 @@ Defined in [`rssa-core/src/bus.rs`](../crates/rssa-core/src/bus.rs).
 | Message | Hop | Carries |
 |---|---|---|
 | `FetchJob` | scheduler → downloaders | The URI, which schedule fired, why |
-| `Batch` | downloaders → pipeline → exporters | The objects, plus counters accumulated along the way |
+| `Batch` | downloaders → pipeline → exporters | The run's new events, plus counters accumulated along the way and the reasons for any drops |
 | `SchedulerCmd` | API → scheduler | Upsert, remove, fetch-now, reload |
 | `Event` | anywhere → everywhere | What just happened, for the bookkeeper and the TUI |
 
@@ -50,7 +50,7 @@ non-event; a TUI that stalls the engine is not.
 ```toml
 [engine]
 fetch_jobs       = 1024   # scheduler → downloaders
-batches          = 256    # merge → pipeline → exporters
+batches          = 256    # downloaders → pipeline → exporters
 events           = 1024   # the broadcast bus
 scheduler_cmds   = 64     # API → scheduler
 ```

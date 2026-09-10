@@ -6,10 +6,10 @@
 //!
 //! Two deliberate asymmetries:
 //!
-//! * **Object pruning is off by default.** Deleting a user's archive because they
+//! * **Event pruning is off by default.** Deleting a user's archive because they
 //!   never read the config would be the wrong surprise. Run history is on,
 //!   because it is pure bookkeeping nobody is attached to.
-//! * **Starred objects are never deleted**, whatever the window says. The user
+//! * **Starred events are never deleted**, whatever the window says. The user
 //!   marked them precisely so they would not go.
 
 use rssa_core::config::RetentionConfig;
@@ -23,7 +23,7 @@ pub async fn run(store: Store, config: RetentionConfig, cancel: CancellationToke
     }
 
     tracing::info!(
-        objects = ?config.objects,
+        events = ?config.events,
         runs = ?config.runs,
         every = ?config.interval,
         "retention sweep enabled"
@@ -47,28 +47,17 @@ pub async fn run(store: Store, config: RetentionConfig, cancel: CancellationToke
 async fn sweep(store: &Store, config: &RetentionConfig) {
     let now = chrono::Utc::now();
 
-    if !config.objects.is_zero() {
-        match chrono::Duration::from_std(config.objects) {
+    if !config.events.is_zero() {
+        match chrono::Duration::from_std(config.events) {
             // `prune_before` reports what its own delete removed, so a zero
-            // here means nothing had aged out — not, as it once could, that
-            // ingestion happened to replace the rows the sweep took. A quiet
-            // sweep is the common case, so it is only worth a debug line.
-            Ok(window) => {
-                match store.objects().prune_before(now - window).await {
-                    Ok(0) => {
-                        tracing::debug!("no objects older than {:?} to prune", config.objects)
-                    }
-                    Ok(n) => tracing::info!("pruned {n} object(s) older than {:?}", config.objects),
-                    Err(e) => tracing::warn!("pruning objects failed: {e}"),
-                }
-                // What arrived is kept as long as what was made of it.
-                match store.events().prune_before(now - window).await {
-                    Ok(0) => {}
-                    Ok(n) => tracing::info!("pruned {n} event(s) older than {:?}", config.objects),
-                    Err(e) => tracing::warn!("pruning events failed: {e}"),
-                }
-            }
-            Err(e) => tracing::warn!("retention.objects is not a usable duration: {e}"),
+            // here means nothing had aged out. A quiet sweep is the common
+            // case, so it is only worth a debug line.
+            Ok(window) => match store.events().prune_before(now - window).await {
+                Ok(0) => tracing::debug!("no events older than {:?} to prune", config.events),
+                Ok(n) => tracing::info!("pruned {n} event(s) older than {:?}", config.events),
+                Err(e) => tracing::warn!("pruning events failed: {e}"),
+            },
+            Err(e) => tracing::warn!("retention.events is not a usable duration: {e}"),
         }
     }
 

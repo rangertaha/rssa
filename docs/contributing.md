@@ -43,23 +43,16 @@ covers all of it, so audit a guard the way you audit the code it guards.
 
 | Guard | Stops |
 |---|---|
-| [`derived_columns_are_real.rs`](../crates/rssa-core/tests/derived_columns_are_real.rs) | The four columns the store derives from an object's properties (`name`, `text`, `url`, `published_at`) missing from the schema, or a column of the retired binding spine left in it. |
-| [`schemafull_fields_are_defined.rs`](../crates/rssa-store/tests/schemafull_fields_are_defined.rs) | A row field with no `DEFINE FIELD`, **and** a defined column no repository ever writes. Two shapes of the same silent loss. Applies `REMOVE TABLE`/`REMOVE FIELD` in order, so a dropped table stops being demanded; exempts fields a read *projects* (`->tagged->topic AS topics`), read out of the repository's own SQL so deleting the projection un-exempts the field. |
+| [`events_are_what_was_collected.rs`](../crates/rssa-store/tests/events_are_what_was_collected.rs) | An event row that is not what the crawl collected: a re-arrival that fails to refresh `collected`, a second row for one URL, a starred event pruned by retention, or an event left behind when its URI is deleted. |
+| [`schemafull_fields_are_defined.rs`](../crates/rssa-store/tests/schemafull_fields_are_defined.rs) | A row field with no `DEFINE FIELD`, **and** a defined column no repository ever writes. Two shapes of the same silent loss: a SCHEMAFULL table discards what it was not told about, and a column nothing writes reads back as its default for ever. Applies `REMOVE TABLE`/`REMOVE FIELD` in order, so a dropped table stops being demanded. |
 | [`rule_priority.rs`](../crates/rssa-plugins/tests/rule_priority.rs) | A rule chain that stops short-circuiting, or a validation regex that stops being honoured. |
 | [`http_cache.rs`](../crates/rssa-plugins/tests/http_cache.rs) | A cache that stores diligently and never serves a hit. Every assertion counts requests reaching the transport, because the returned bytes are identical either way. |
 | [`queries_use_their_indexes.rs`](../crates/rssa-store/tests/queries_use_their_indexes.rs) | A query that stopped using the index it was written for. Asserts on `EXPLAIN`, because an unindexed query returns exactly the right answer and only gets slower as the table grows. |
-| [`the_catalog_gate_is_the_only_door.rs`](../crates/rssa-store/tests/the_catalog_gate_is_the_only_door.rs) | A second way to write an object or an edge. `TypedObject`/`ValidEdge` make an invalid one unconstructable; a raw `CREATE object` or `->link->` elsewhere reopens the door and looks like ordinary SQL in review. |
-| `cascade_behaviour` in [`repo/mod.rs`](../crates/rssa-store/src/repo/mod.rs) | A cascade written against what SurrealDB does rather than what it is believed to do. Measures that a `RELATION` edge is cascaded when its endpoint is deleted, that a `record<T>` link is not, and that `DELETE <edge> WHERE in IN $array` deletes nothing — the form the domain cascade was first written in. `edges_touching_each` renders the `FOR` form so the inert spelling has no producer. |
+| `cascade_lists` in [`repo/mod.rs`](../crates/rssa-store/src/repo/mod.rs) | A table with a `record<uri>` field that `URI_DEPENDENTS` does not name. Deleting a URI cascades to exactly that list, so a new table pointing at `uri` and left off it keeps rows pointing at a record that is gone. Read out of the migration, so the list cannot drift from the schema. |
 | [`plugin_methods_have_callers.rs`](../crates/rssa-core/tests/plugin_methods_have_callers.rs) | A plugin trait method nothing invokes. `Exporter::flush` was declared, documented, implemented and never called, so SIGTERM discarded the buffer. |
 | [`the_shipped_config_is_usable.rs`](../crates/rssa-core/tests/the_shipped_config_is_usable.rs) | A `config.default.toml` the daemon refuses to start on, disagrees with `Config::default()`, or whose commented examples name keys that no longer exist. It is written verbatim on first run. |
-| [`the_agent_surface_is_documented.rs`](../crates/rssa/tests/the_agent_surface_is_documented.rs) | An MCP tool or HTTP route that exists only in the source — and a documented tool that no longer exists, which an agent will call. |
+| [`the_agent_surface_is_documented.rs`](../crates/rssa/tests/the_agent_surface_is_documented.rs) | An MCP tool, HTTP route or SSE frame that exists only in the source — and a documented tool that no longer exists, which an agent will call. |
 | [`prometheus_exposition.rs`](../crates/rssa-server/tests/prometheus_exposition.rs) | A malformed `/metrics` body. A scraper rejects the WHOLE scrape over one bad line, so every metric leaves the dashboard while the daemon stays healthy and silent. |
-
-> **The earlier guard set was deleted with the rest of the suite** during the
-> entity-graph refactor (`da18720`), because it was written against `Item`,
-> `ItemField` and the embedded-rules model that the refactor removed. Every one
-> of them has now been rewritten against the new model, and the table above has
-> grown four more that the refactor itself made necessary.
 
 **Three ways a guard passes without guarding anything**, all found by
 reintroducing the defect rather than by reading the test:
@@ -90,7 +83,7 @@ all of them:
 
 | Found by running it | The suite said |
 |---|---|
-| `object.extra` overwritten with `{}`, discarding every podcast enclosure | green |
+| An event's `extra` overwritten with `{}`, discarding every podcast enclosure | green |
 | Imported URI titles and domain tags silently dropped | green |
 | The import report lost to a client timeout | green |
 | Icelandic articles filed as Welsh | green |
@@ -112,8 +105,8 @@ recorded nowhere, and nobody can repeat them.
 - **A daemon lifecycle** — start on a free port, wait for `/healthz`, tear down,
   and fail loudly rather than hanging when it does not come up.
 - **The whole chain, asserted on the database**: seed, enable, fetch, and check
-  the objects that land — properties, language, provenance, dedupe on a second
-  fetch, and the counters.
+  the events that land — the fixed fields, `extra`, language, provenance,
+  dedupe on a second fetch, and the counters.
 - **The paths that only exist end to end**: `domain scan` creating nothing when
   the page is refused; a WebSub delivery triggering a fetch; an export
   round-tripping through a second daemon; the shipped seed applying on first
@@ -123,8 +116,9 @@ It is slow by nature, so it belongs behind `--ignored` or a feature, run in CI
 and before a release rather than on every `cargo test`. The point is that the
 runs which have been finding everything become repeatable, and stay run.
 
-The first three guard **one class**, which recurred four times before it was
-cornered:
+`schemafull_fields_are_defined`, `plugin_methods_have_callers` and
+`the_agent_surface_is_documented` guard **one class**, which recurred four
+times before it was cornered:
 *a value computed, or a capability declared, that nothing consumes* — so the
 feature reports success while silently not existing. It appeared as an event
 with no publisher, a struct field with no reader, and a trait method with no

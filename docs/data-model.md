@@ -12,10 +12,8 @@ distinction in the whole model:
 
 | Half | Tables | What it is |
 |---|---|---|
-| **Infrastructure** | `domain`, `uri`, `rule`, `run`, `topic` | What rssa crawls, how to read it, and how it went |
-| **Events** | `event` | What crawls collected, as the feeds said it — one row per story, keyed like the object it became |
-| **The graph** | `objtype`, `prop`, `reltype`, `object`, `found`, `link`, `tagged`, `located_in` | What it found, and where |
-| **Classification** | `mapping`, `classifier` | How values came to mean objects — the review queue, the training set, the models. See [classifier.md](classifier.md) |
+| **Infrastructure** | `domain`, `uri`, `rule`, `run`, `observation`, `subscription`, `jrun` | What rssa crawls, how to read it, and how it went |
+| **Events** | `event` | What crawls collected, as the feeds said it — one row per story, keyed by its URL |
 
 The first half is the crawl surface, and it reads as a chain:
 
@@ -28,28 +26,24 @@ example.com  ──>  /feed.xml         ──>  <rule>…
 
 A domain has many URIs — feeds and pages alike, differing only in the downloader
 that reads them — and a URI has many rules. All three are tables, so all three
-are queryable; the rules were a JSON array on the URI until the third node was
-made real.
+are queryable.
 
-Only the second half is typed by the catalog, and it is the only half that
-holds what a crawl found. There is no `item` table: an article is an `object` of
-kind `article`, its properties are whatever the catalog says an article has, and
-its topics are `tagged` edges.
+The second half is one table. A crawl produces events and nothing else: a
+story is a row with a fixed handful of columns and an `extra` bag for
+everything the feed, a stage or an extraction rule added. Nothing about an
+event is declared anywhere but on the event.
 
-The two halves meet at one edge, `uri -found-> object`, and **only** there. An
-object carries no URI and no domain of its own, because it is not specific to
-a website: the same story is carried by a publisher's main feed and its section
-feed, the same person is named in bylines on three sites, and a column on the
-object could hold one of those and lose the rest. One `found` edge per URI
-whose crawl reached the object holds them all.
+The two halves meet through two record links, `event.uri` and `event.domain`:
+which URI most recently collected the story, and which site it came from. That
+is the whole join.
 
 > **A trap this schema has fallen into three times.** A `SCHEMAFULL` table
 > *silently discards* a field it was never told about, so a Rust struct can gain
 > a field, compile, lint and pass every test while the database drops it on
-> every write. It cost `Uri::weight`, `Domain::weight` and `Domain::lang`. Two
-> shapes: no `DEFINE FIELD`, or a column no repository ever writes.
+> every write. Two shapes: no `DEFINE FIELD`, or a column no repository ever
+> writes.
 > [`schemafull_fields_are_defined.rs`](../crates/rssa-store/tests/schemafull_fields_are_defined.rs)
-> now checks both.
+> parses the migrations and checks every row struct against them, both ways.
 
 ## The tables
 
@@ -58,14 +52,24 @@ one, because `example.com:8080` and `example.com` serve different things.
 
 That key is derived in exactly one place, `DomainKey::of` in
 [`rssa-store`](../crates/rssa-store/src/repo/domains.rs), and the repository
-accepts nothing else. It used to be worked out by hand at each call site, and
-the copies disagreed about the port: creating a feed on `host:8099` filed it
-under `host` while scanning the same origin filed it under `host:8099`, so one
-site became two rows with the totals split between them. Derive the key through
-that type, or the same crack reopens.
+accepts nothing else. Worked out by hand at each call site, the copies
+disagreed about the port: creating a feed on `host:8099` filed it under `host`
+while scanning the same origin filed it under `host:8099`, so one site became
+two rows with the totals split between them. Derive the key through that type,
+or the same crack reopens.
 
 `enabled` is the site-wide switch. Setting it disables every feed beneath the
 domain *and* is stored on the domain itself, so the answer can be read back.
+`lang` is the language the site publishes in, as a BCP-47 tag; absent means
+unknown, not English. `tags` is free-form (`no-feed` is the one the seed
+uses, and `rssa domain list --tag` filters on it). `domain_lang` indexes the
+language so a per-language listing is a lookup rather than a scan.
+
+`event_count` is not a column. It is projected on every read —
+`array::len((SELECT VALUE id FROM event WHERE domain = $parent.id))` over the
+`event_domain` index — because a stored counter has to be raised and lowered
+by every writer and they drift; one definition, computed where it is read,
+cannot.
 
 **`uri`** — one URI, fetched on a schedule. Its URL is always something the
 scheduler can poll: `Uris::create` takes a `FetchableUrl`, so http(s)-with-a-
@@ -74,248 +78,242 @@ is how a `<link rel="alternate" href="ftp://…">` on a publisher's page once
 became a feed that failed on every run for ever. The interesting fields:
 
 - `downloaders[]` — more than one means their results are
-  [merged](pipeline.md).
-- `schedules[]` — one entry per `-s` flag.
-- `parent` — the source this one was discovered on, which is what forms the
+  [assembled](pipeline.md) into one set of events.
+- `schedules[]` — one entry per `-s` flag. `learned_schedule`, `learned_at`
+  and `learned_reason` are what the `optimise-schedule` job worked out; kept
+  apart from `schedules` so the operator's expression is never overwritten
+  and turning prediction off is clearing a field, not restoring config.
+- `parent` — the URI this one was discovered on, which is what forms the
   `DOMAIN → URI → URI` chain in the diagram.
 - `etag` / `last_modified` — HTTP validators, so the next fetch is conditional.
-- `status`, `failure_count`, `backoff_until` — the health machinery the
-  [scheduler](scheduler.md) reads.
+- `status`, `failure_count`, `backoff_until`, `next_run`, `last_run`,
+  `last_error` — the health machinery the [scheduler](scheduler.md) reads.
+- `config` — per-plugin options, a `FLEXIBLE` object because its shape belongs
+  to the plugin.
+- `extract_rules` — an `array<object> FLEXIBLE` column that the repository no
+  longer reads; the rules are rows in `rule` (below) and are assembled into
+  `Uri::extract_rules` on every read.
+
+`event_count` is derived the same way a domain's is, over the `event_uri`
+index — and it counts the events whose *most recent* collection was this URI.
+A story carried by a publisher's main feed and its section feed is one event,
+and it is counted under whichever of them saw it last.
+
+`uri_url` is unique: every `rssa feed` verb can address a feed by its URL
+rather than an id nobody wants to type, and tracking the same feed twice is
+refused rather than silently duplicated. `uri_domain`, `uri_parent` and
+`uri_status` serve the per-domain listing, the discovery tree and the health
+counters.
+
 **`rule`** — where a URI's fields really are, when the feed puts them inside
-HTML. A field, a kind (`css`, `xpath`, `regex`, `attr`, `jsonld`), a value and a
-priority. `parent` flattens the tree: a rule with children narrows the document
-and its children run against what it matched. `position` orders siblings, and it
-is load-bearing rather than cosmetic — equal priorities are tried in declaration
-order, which is what makes "a rule set that sets no priorities behaves as a
-plain ordered list" still true after a round trip. Applied by the
+HTML. A `field`, a `kind` (`css`, `xpath`, `regex`, `attr`, `jsonld`), a
+`value`, a `priority`, an optional `validation` regex and an optional
+`normalizer`. `parent` flattens the tree: a rule with children narrows the
+document and its children run against what it matched. `position` orders
+siblings, and it is load-bearing rather than cosmetic — equal priorities are
+tried in declaration order, which is what makes "a rule set that sets no
+priorities behaves as a plain ordered list" still true after a round trip.
+
+`field` is a free name. `title`, `summary`, `url`, `published` and `modified`
+are the event's own columns; any other name lands in the event's `extra` under
+that name. So a site's author can extract a byline, a section or a paywall
+flag without declaring anything first. Applied by the
 [`fields` stage](pipeline.md); edited with `rssa feed rules`.
 
-> These were a JSON array on the URI (`extract_rules`, an `array<object>
-> FLEXIBLE`). That worked, and it hid the third node of the model. A rule had no
-> identity, so "change this rule's priority" was read-modify-write of the whole
-> array — two agents doing it at once lost one edit with no conflict and no
-> error. `array<object> FLEXIBLE` is unvalidated by construction, so a rule with
-> a misspelled field name stored fine and did nothing. And "which sources target
-> `author`?" was a full scan and a JSON walk rather than an index.
->
-> `Uri.extract_rules` is still the assembled tree in Rust, so every reader is
-> unchanged; only where it comes from moved. One query attaches rules for a
-> whole result set, because `list()` is how the scheduler loads every source at
-> startup.
+Rules are rows rather than a JSON array on the URI because a JSON array gives
+a rule no identity: "change this rule's priority" is a read-modify-write of
+the whole array, and two agents doing it at once lose one edit with no
+conflict and no error. `Rules::set` still replaces a URI's whole set — a rule
+has no natural key, since two `css` rules on `.byline` at different priorities
+are two rules and neither is an update of the other. `rule_order` on
+`(uri, position)` is the read every scheduler startup makes, one query for
+every URI at once; `rule_field` answers "which URIs extract `author`?"
+without a scan.
 
-**`topic`** — a tag: a name, a slug and a description. Nothing derives one;
-objects carry topics because someone put them there. The count of objects
-carrying a topic is computed from the `tagged` edges on every read rather than
-kept as a column, so it cannot drift and no writer has to remember it.
+**`run`** — one fetch, with its outcome and counts: `trigger`, `status`,
+`started_at`, `finished_at`, `events_found`, `events_new`, `error`. What
+`rssa feed runs` shows. `run_started` on `started_at` is what retention's
+sweep uses; without it every sweep scanned the whole table, and the sweep is
+on by default. `run_uri_started` is the per-feed history.
 
-**`run`** — one fetch, with its outcome and counts. What `rssa feed runs` shows.
-`run_started` on `started_at` is what retention's sweep uses; without it every
-sweep scanned the whole table, and the sweep is on by default.
+**`observation`** — what each URI has done, kept after its runs are gone. Run
+history is pruned after thirty days by default, and a revisit model needs
+more than thirty days, so a job folds runs into one row per URI before the
+sweep takes them: `fetches`, `unchanged` (the publisher answered 304),
+`yielded`, `empty_ok` (a whole page fetched and nothing in it), `failed`,
+`events_new`, `first_seen`, `last_yield`, and `hour_of_week` — 168 buckets of
+how often a fetch starting in that hour found something. `folded_through` is
+the per-URI watermark that makes the fold idempotent. `observation_uri` is
+unique: one row per URI.
 
-## The entity graph
+**`subscription`** — a WebSub subscription: the `hub`, the `topic` the hub
+publishes under (the feed's own `rel="self"`, never the URL rssa fetches), the
+`secret`, the `state` (`discovered`, `pending`, `active`, `failed`,
+`disabled`), and the lease and delivery bookkeeping. One per URI
+(`subscription_uri` is unique); `subscription_lease` is what the renewal sweep
+reads and `subscription_state` what the scheduler reads. A URI with an
+`active` subscription is not polled — see [websub.md](websub.md).
 
-**`objtype`, `prop`, `reltype`** — the catalog: what an `article`
-or a `person` *is*, and which of them may be connected. Definitions live in the
-database rather than a config file so an agent can declare a type over the API
-with the same idiom it uses to write the rules that fill it. There is one way
-to change them, `Store::write_catalog`, which validates, writes and refreshes
-the in-memory snapshot every later write is checked against — three steps
-each writer used to have to remember, and one forgot the third. Properties are
-**ordered** (`order`), because that order is what the rules pane lists, an
-object renders, and the first of which is the type's identity. A property also carries a
-`label`, a `plural`, a `description` and an optional `regex`; the pattern is
-enforced at the gate, so a value that does not match is refused at
-`Catalog::object`, never stored.
+**`jrun`** — what a job did, after whoever asked has gone. A job may take an
+hour and the request that started it returns immediately, so without this
+"did that job work?" has no answer once the client disconnects. `job`,
+`args` (validated against the job's declared parameters), `status`,
+`started_at`, `finished_at`, and the job's own `summary`, `detail` and
+`error`. `job_run_job` on `(job, started_at)` is `rssa job runs <name>`.
 
-A relationship (`reltype`) is **owned by one type and points at one type**:
-`reltype.type` is the owner and `reltype.object` the far end, and the name is
-unique only within its owner, so `article.mentions_person` and
-`article.mentions_place` are two relationships rather than one with a list of
-targets. That single far end is what lets a bare string in an item resolve to
-an object — see `docs/pipeline.md`.
+## Events
 
-**`object`** — the actual extracted things. One table, not one per type: types
-are declared at runtime, so per-type tables would mean issuing `DEFINE TABLE`
-from an API call, outside the migration files every guard reads.
+**`event`** — what a crawl collected, as the feed said it. One row per story.
 
-Everything a type declares lives in the flexible `properties` column. Beside
-it the store fills four **derived** columns, by rule and never by anything a
-type says about storage: `name` is the value of the type's first property
-(its identity), `text` is every string value joined, `url` is the first
-url-kind property, `published_at` the first datetime-kind one. The rules hold
-for a type declared tomorrow exactly as for the shipped ones, so a new type is
-searchable and listable through the indexes that already exist, and adding one
-is never a schema change.
-[`derived_columns_are_real.rs`](../crates/rssa-core/tests/derived_columns_are_real.rs)
-checks those four columns against the migration.
+| Column | Type | Meaning |
+|---|---|---|
+| `url` | `string`, non-empty, unique | The story's canonical URL. **The identity.** |
+| `uri` | `record<uri>` | The URI whose crawl collected it most recently |
+| `domain` | `record<domain>` | The site it came from |
+| `title` | `string` | The headline |
+| `summary` | `none \| string` | The feed's summary, truncated by the `normalize` stage |
+| `published` | `none \| datetime` | When the **site** says it was published |
+| `collected` | `datetime` | When **we** last collected it — our clock |
+| `modified` | `none \| datetime` | When the **site** says it was last changed |
+| `extra` | `object FLEXIBLE` | Everything else, as nested JSON |
+| `provenance` | `array<string>` | Which downloaders contributed: `feed`, `html`, … |
+| `read`, `starred` | `bool` | The reader's flags |
+| `valid` | `bool`, default `true` | Good unless a stage or a person said otherwise |
 
-`property_source` records **which rule wrote each property**, as the rule's
-kind and selector (`attr:link[rel="canonical"]@href`). It is written at
-extraction time because it cannot be recovered afterwards: "the author is wrong"
-is only actionable if it resolves to a selector.
+**The three dates are three clocks.** `published` and `modified` are the
+publisher's claims and are stored as claimed, except that the `normalize`
+stage clamps a `published` in the future to now. `collected` is ours: it moves
+every time a crawl sees the story, so "what arrived in the last hour" is a
+question about `collected` and "what happened yesterday" is a question about
+`published`. `modified` is only set when the site gives one and it differs
+from `published`, so its absence means "never changed, as far as the site
+said" rather than "unknown".
 
-`key` is unique across the table and is *not* `option<string>` — a UNIQUE index
-treats two `NONE`s as a collision, so the second keyless object would be refused
-for colliding with the first. Every object has a key.
+**The URL is the identity, and the record id.** It is canonicalized by the
+`normalize` stage — tracking parameters off, host lowercased, fragment and
+trailing slash dropped — and every event is stored as
+`type::record('event', $url)`. The `event_url` unique index sits on top of
+that. So the same story from two polls, or from two feeds, or from a feed and
+the page behind it, is one row; and a story with no usable URL is not an
+event. Putting the URL in the id rather than only in an indexed column is
+what makes storing an `UPSERT` by identity and `stored_by` a point lookup by
+id — two concurrent runs of one URI race, and only the database can settle
+that.
 
-The column is `kind`, not `type`, because `type::` is SurrealQL's function
-namespace and every query here already writes `type::thing(...)`.
+**`extra` is nested JSON.** The fixed columns are kept small on purpose. What
+a downloader knew (`content`, `author`, `guid`, `image`, `categories` as an
+array, `media` as an array of `{url, mime, length, kind}`), what a stage found
+(`lang`), and what an extraction rule pulled out of a page under the rule's
+`field` name, all live here. `Event::text`, `set_text`, `list`, `content()`,
+`author()`, `lang()` and `categories()` are the readers; nothing about the
+bag is declared in the schema, which is what lets a rule extract a field no
+release knew about.
 
-**`event`** — what a crawl collected, as the feed said it: `url`, `title`,
-`summary`, `published`, and when it was `collected`, `created` and `updated`.
-One row per story, keyed by the item key — the same key `object.key` carries
-— so the object an event became is a lookup, never a link a deletion has to
-clear. A story seen again is the same row with `collected` moved on. The
-title, summary, url and date are read off the item by the same rules the
-object's derived columns use (`rssa_core::derive`), never by property name.
-Pruned with the objects; gone with the URI.
+**`valid`** is a judgement, not a filter. The `validate` stage marks an event
+that fails a URI's profile as `valid = false` and stores it anyway, because a
+suspicious story is worth a look and a dropped one is invisible. A person can
+overrule in either direction (`rssa event valid|invalid`, `PATCH /events/{url}`).
 
-**`found`** — `uri -> object`: where an object was found, one edge per URI
-whose crawl reached it, with `first_seen` and `last_seen`. The store exporter
-writes it for every object a run stores or merges into; promotion writes it
-for the person or organization a byline became, from the article's URI.
+### Storing is a merge
 
-A URI's `object_count` is the number of these edges, computed per read. It
-was a column once, raised on the fetch path by what a run created, raised on
-the import path by what an import carried, and lowered by retention by what a
-URI found — three writers that had to agree on what the number meant, and did
-not. One definition, computed where it is read, cannot drift.
+`Events::store` does not overwrite. A story reaches the store more than once —
+a later poll, a second feed, or the page behind a feed entry fetched by another
+downloader — and each arrival knows something the last did not: the feed knew
+the date and the guid, the page knew the full body. So a re-arrival is folded
+into the stored row:
 
-Three things hang off it. The **per-feed listing** (`?feed=`) is a walk of
-its `(in, first_seen)` index — what this URI found, most recently found first
-— rather than a filter over the object table. **Deduplication** asks which
-URIs found a key, so the same feed repeating itself is dropped while a second
-URI contributing to the same object goes through. And a **URI's deletion**
-follows it: an object the URI alone found goes with it, one another URI also
-found stays, and a person named on two sites survives the deletion of one.
-Before the edge, that last case had to be guessed at — promoted people were
-never deleted, for fear of taking somebody else's byline — and the ones nobody
-else had were left for a sweep that did not exist.
+- `title` and `summary` are replaced only by a non-empty value;
+- `published` and `modified` are kept unless the newcomer has them;
+- `extra` is joined key by key, the newcomer winning where both have a key;
+- `provenance` is the union;
+- `read` and `starred` are the reader's and are never touched;
+- `valid` is written, because the pipeline's stages decide it;
+- `uri`, `domain` and `collected` are always the newcomer's.
 
-**`link`** — one native `RELATION` table for object-to-object edges. A
-relationship's name and its two endpoints (`reltype.type` and
-`reltype.object`) come from `reltype`, which is data, so a table per
-relationship would be DDL generated from data.
+Nothing is ever emptied by an arrival that simply did not know it. The result
+is reported as `Stored::Created`, `Stored::Modified` (something the feed said
+changed) or `Stored::Seen` (nothing moved but `collected`), and the store
+exporter counts only `Created` as exported.
 
-**`tagged`** — `object -> topic`. Its own relation because `topic` is curated
-vocabulary rather than something the crawl finds, and `link` is declared
-`IN object OUT object`.
+Before the pipeline runs at all, the assembly asks `stored_by` which of a
+run's URLs are already here — one query per run — and `touch`es them: their
+`collected` moves to now and their `uri` becomes the URI that just saw them.
+They are counted as duplicates and dropped; only new stories go on to the
+stages. That is why `uri` means "most recent collector" and why a URI's
+`event_count` is the count of what it last saw.
+[`events_are_what_was_collected.rs`](../crates/rssa-store/tests/events_are_what_was_collected.rs)
+pins the merge and the touch.
 
-**`located_in`** — `domain | uri -> object`, where a site or a page is.
-`role` separates `based_in` (where the publisher sits) from `covers` (the ground
-it reports on): a local paper is both for one city, a wire service is based in a
-capital and covers a continent.
+### Indexes, and what each one serves
 
-> That an edge's endpoints match its declared types is enforced in **Rust**, by
-> `Catalog::edge`, not by the database. SurrealDB can say "an object" because
-> objects are one table; it cannot say "an object whose kind is place", because
-> kinds are rows.
+```sql
+DEFINE INDEX event_url            ON event FIELDS url UNIQUE;
+DEFINE INDEX event_collected      ON event FIELDS collected;
+DEFINE INDEX event_uri            ON event FIELDS uri, collected;
+DEFINE INDEX event_domain         ON event FIELDS domain, collected;
+DEFINE INDEX event_search_title   ON event FIELDS title   FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
+DEFINE INDEX event_search_summary ON event FIELDS summary FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
+```
 
-### Promotion: the properties that are really objects
+- `event_url` makes deduplication a **database guarantee** rather than a
+  hope; the assembly's `stored_by` is an optimisation on top of it.
+- `event_collected` is the default listing (`GET /events`, the TUI's events
+  view, newest first), `?since=`, the per-minute rate, and retention's
+  `collected < cutoff` scan.
+- `event_uri` is `?feed=` — one feed's events, most recently collected first
+  — and the `event_count` a URI reports.
+- `event_domain` is `?domain=` and a domain's `event_count`.
+- The two full-text indexes are `rssa search`. A full-text index covers
+  exactly one column in SurrealDB 3, so title and summary get one each and
+  the query sums their BM25 scores — a hit in the headline outranks a hit in
+  the summary.
 
-An article arrives with `author = "Paul Adams"`. That is a string in a column,
-and a string is not in the graph — "everything by Paul Adams" is a text search,
-and the same byline on a second article is an unrelated string that happens to
-match. **Promotion** turns it into a `person` object and an `authored_by` edge,
-and reaches the *same* person object both times, because the key comes from the
-name.
+`read = false` and `starred = true` are filtered without an index; they are
+always conjoined with one of the above.
 
-It is declared on the relationship, by `reltype.from_property`:
+### Deletion and retention
 
-| Relationship | From | Into | Key from |
-|---|---|---|---|
-| `authored_by` | `article.author` | `person` | `person`'s first property, `full_name` |
-| `published_by` | `article.publisher` | `organization` | `organization`'s first property, `name` |
+An event points at the URI that collected it, so deleting a URI takes its
+events with it, along with its rules, runs, observation and subscription.
+`URI_DEPENDENTS` in
+[`repo/mod.rs`](../crates/rssa-store/src/repo/mod.rs) is the one list of
+those tables; every cascade renders its `DELETE`s from it, and a unit test
+checks the list against every `record<uri>` field in the schema, because
+SurrealDB cascades nothing and a table left off the list is rows pointing at
+a record that is gone. Deleting a domain does the same for every URI beneath
+it, in one transaction, and returns the URIs it removed so the scheduler can
+be told about exactly those. Children discovered under a deleted URI are
+detached rather than deleted — they may live under another domain.
 
-That one field is the whole declaration. There is no table in the pipeline to
-keep in step — which is the point, because a table is how you get a relationship
-nothing ever builds with nothing to say so. Declaring a promoting relationship
-over the API gets promotion for it, with no release.
-
-A type's **identity is its first property** — there is no separate list to
-keep in step with the properties, and the order the type declares is the
-declaration. `Catalog::validate` enforces what promotion needs: the far type
-declares a property, and its first one holds text.
-
-**Where it runs, and why not in a pipeline stage.** `link` is `ENFORCED`, so
-both endpoints must already be rows. The article becomes a row in the store
-exporter, at the end of the lane, and not a moment earlier; a stage could only
-record an intention for something later to carry out. So it runs from the
-exporter, on the id that insert returned, through `Objects` and `Links` like
-everything else — `TypedObject` and `ValidEdge` stay the only way in.
-
-It is allowed on the crawl's budget because its worst case is statable: one
-`CREATE` and one `RELATE` per promoting relationship per object, no network and
-no model call. Contrast `mentions_person`, which comes out of the article's
-text and is therefore a **job**, never something the engine waits on.
-
-**What it will not do.** It does not *merge*: two spellings of one byline stay
-two people, and `same_as` (one per kind: `person.same_as` and so on) exists
-for claiming they are one, with a confidence and an asserter, reversibly. And it does not *split*: `"Josh Baker, Sara
-Obeidat"` becomes one person with a comma in their name, because rssa was given
-one string and cannot know whether that comma separates two people or sits
-inside one name — splitting on punctuation invents people.
+Retention prunes events whose `collected` is older than `[retention].events`
+(`"0s"`, the default, disables it — silently deleting an archive nobody asked
+to be pruned would be the wrong surprise) and **never prunes starred ones**,
+whatever the window says. It deletes in batches of a thousand so a sweep
+does not hold one transaction open over a million rows.
 
 ## Filters are written, not guarded
 
-A query names only the conditions the caller gave. `Objects::list` and
-`Objects::search` used to be one fixed statement with `($param = NONE OR …)`
-guards, which reads beautifully and cannot use an index: SurrealDB considers
-indexes only when every conjunct is ANDed, and each of those guards is an OR.
-So `?feed=<id>&limit=50` — the TUI's object view, on a timer — read every row in
-the table, bodies and all, sorted the lot in memory and returned fifty, with
-`object_uri_pub` sitting unused; and `rssa search` never let the FULLTEXT
-indexes drive the scan, using them only to test each row it had already read.
+A query names only the conditions the caller gave. `Events::list` builds its
+`WHERE` from the filters that are present, each a conjunct on an indexed
+column, rather than one fixed statement with `($param = NONE OR …)` guards.
+The guarded form reads beautifully and cannot use an index: SurrealDB
+considers indexes only when every conjunct is ANDed, and each of those guards
+is an OR — so `?feed=<id>&limit=50`, the TUI's events view on a timer, would
+read every row in the table, sort the lot in memory and return fifty.
 
 If you add a filter, add its clause to the `WHERE` the same way, and check that
-the index you expect to serve it exists below. Nothing about a *result* says
+the index you expect to serve it exists above. Nothing about a *result* says
 whether it worked — an unindexed query returns exactly the right rows and only
 gets slower — so
 [`queries_use_their_indexes.rs`](../crates/rssa-store/tests/queries_use_their_indexes.rs)
 asserts on the plan `Store::explain` reports.
 
-## The two indexes that carry the weight
-
-```sql
-DEFINE INDEX uri_url    ON uri    FIELDS url UNIQUE;
-DEFINE INDEX object_key ON object FIELDS key UNIQUE;
-```
-
-`uri_url` is why every `rssa feed` verb can address a feed by its URL rather
-than by an id nobody wants to type, and why tracking the same feed twice is
-refused rather than silently duplicated.
-
-`object_key` makes deduplication a **database guarantee** rather than a hope. The
-`dedupe` stage is an optimisation on top of it: it avoids doing work that would
-be thrown away, but correctness does not depend on it. Two concurrent runs of
-one URI race, and only the database can settle that.
-
-## Full-text search
-
-```sql
-DEFINE ANALYZER rssa_en TOKENIZERS class FILTERS lowercase, snowball(english);
-DEFINE INDEX object_search_name ON object FIELDS name FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
-DEFINE INDEX object_search_text ON object FIELDS text FULLTEXT ANALYZER rssa_en BM25 HIGHLIGHTS;
-```
-
-A full-text index covers exactly one column in SurrealDB 3, so the derived
-`name` and `text` get one each and `rssa search` sums their BM25 scores — a
-hit on the name outranks a hit in the body.
-
-Both are **derived**, which is what makes a round-trip test unable to prove
-search works: the properties bag round-trips whether or not the store filled
-them. [`objects.rs`](../crates/rssa-store/tests/objects.rs) searches instead,
-for a title and for a plain string property no type said anything about.
-
-`text` is capped at two thousand characters per object: enough for a name, a
-summary and the head of a body, which is what the query people actually type
-finds, without multiplying the index by every article's full length.
-
 ## Loosely typed columns
 
-`uri.config`, `object.properties` and `object.extra` are
-`FLEXIBLE` objects. Their shape belongs to a plugin, not to the schema, which is
-what lets a third-party downloader store whatever it needs without a migration.
+`uri.config`, `event.extra`, `jrun.args` and `jrun.detail` are `FLEXIBLE`
+objects. Their shape belongs to a plugin, a rule or a job, not to the schema,
+which is what lets a third-party downloader store whatever it needs without a
+migration.
 
 These are converted structurally rather than through serde, because SurrealDB's
 `Value` derives serde as an externally-tagged enum — a plain JSON object does
@@ -324,16 +322,17 @@ not deserialize into it, and doing it through JSON would be lossy anyway.
 Two rules keep a flexible column from costing more than the value that broke it:
 
 - **Whole integers wider than `i64` are stored as decimals, never floats.**
-  a media enclosure's `length` is a `u64` and comes from `<enclosure length="…">`
+  A media enclosure's `length` is a `u64` and comes from `<enclosure length="…">`
   verbatim, so a feed can hand over anything up to `u64::MAX`. A float would
   round it *and* stop it decoding back into the `u64` the model declares.
 - **A row that will not decode costs only itself.** Arrays are decoded element
   by element, and an unreadable element is dropped with a warning rather than
-  emptying the column — one odd enclosure must not take an object's other
+  emptying the column — one odd enclosure must not take an event's other
   enclosures with it. This is the same forward-compatibility bargain an unknown
   `status` string gets: degrade the field, keep the record, say so in the log.
 
 ## Next
 
-- [Pipeline](pipeline.md) — where object keys come from
+- [Pipeline](pipeline.md) — how what a downloader fetched becomes an event
 - [API](api.md) — how these tables are exposed
+- [Import and export](portable.md) — the same tables as a file

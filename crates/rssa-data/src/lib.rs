@@ -151,19 +151,6 @@ pub struct RuleSet {
     /// What it is for, in one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// The object type these rules build.
-    ///
-    /// Rules define extraction FOR a type: `field = "title"` means nothing
-    /// until you know that `title` is a property of `article`. A ruleset for
-    /// `/profiles/authors/…` fills `full_name` and `bio` on a `person`, and the
-    /// same names would be refused on an article.
-    ///
-    /// Defaults to `article` because every shipped ruleset builds one, and a
-    /// default that matches all present data is the honest one — but it is
-    /// declared rather than assumed, so the first `person` ruleset does not
-    /// need anything else to change.
-    #[serde(default = "article")]
-    pub object_type: String,
     /// Other rulesets this one is made of.
     ///
     /// A ruleset that follows a published specification should contain that
@@ -254,10 +241,6 @@ impl RuleSet {
         path.pop();
         Ok(out)
     }
-}
-
-fn article() -> String {
-    "article".to_string()
 }
 
 /// A shared ruleset by name, or `None` if there is no such thing.

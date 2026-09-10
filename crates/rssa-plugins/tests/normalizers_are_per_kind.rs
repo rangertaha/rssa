@@ -10,8 +10,7 @@
 //! So these tests never name a property. They name a kind and assert what
 //! happens to a value of that kind.
 
-use rssa_core::entity::{PropertyKind as K, PropertyValue};
-use rssa_plugins::normalizers::{normalize, Context};
+use rssa_plugins::normalizers::{normalize, Context, Kind as K};
 
 fn ctx() -> Context {
     Context {
@@ -22,11 +21,8 @@ fn ctx() -> Context {
     }
 }
 
-fn text(v: Option<PropertyValue>) -> Option<String> {
-    match v {
-        Some(PropertyValue::Text(s)) => Some(s),
-        _ => None,
-    }
+fn text(v: Option<serde_json::Value>) -> Option<String> {
+    v.and_then(|v| v.as_str().map(str::to_string))
 }
 
 #[test]
@@ -142,23 +138,23 @@ fn a_date_in_the_future_is_treated_as_a_guess() {
 fn the_scalar_kinds_parse_or_decline() {
     assert_eq!(
         normalize(K::Int, " 42 ", &ctx()),
-        Some(PropertyValue::Int(42))
+        Some(serde_json::Value::from(42))
     );
     assert_eq!(normalize(K::Int, "forty-two", &ctx()), None);
     assert_eq!(
         normalize(K::Float, "1.5", &ctx()),
-        Some(PropertyValue::Float(1.5))
+        Some(serde_json::Value::from(1.5))
     );
     for yes in ["true", "TRUE", "yes", "1"] {
         assert_eq!(
             normalize(K::Bool, yes, &ctx()),
-            Some(PropertyValue::Bool(true))
+            Some(serde_json::Value::Bool(true))
         );
     }
     for no in ["false", "no", "0"] {
         assert_eq!(
             normalize(K::Bool, no, &ctx()),
-            Some(PropertyValue::Bool(false))
+            Some(serde_json::Value::Bool(false))
         );
     }
     assert_eq!(

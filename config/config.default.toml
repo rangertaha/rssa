@@ -33,7 +33,7 @@ listen = "127.0.0.1:8787"
 # /metrics at the root, and Prometheus's bearer support is rarely configured.
 #
 # What it exposes is eleven integers about rssa's own workload — fetches in
-# flight, feeds failing, objects stored, uptime. No article content, no feed
+# flight, feeds failing, events stored, uptime. No article content, no feed
 # URLs, no tokens, nothing about who is reading what. That is a judgement an
 # operator may disagree with, so it is theirs to make.
 #
@@ -187,7 +187,7 @@ max_body_bytes = 16777216
 #
 # This is the one a publisher's server actually feels. `scheduler`'s limit of
 # the same shape counts fetch JOBS, and one job is not one request: the
-# `extract` stage fetches an article per object, a crawler fetches a page per
+# `extract` stage fetches an article per event, a crawler fetches a page per
 # link, and a redirect or a robots.txt lookup is another request again. All of
 # those used to go straight past the scheduler's limit.
 per_host_requests = 2
@@ -201,15 +201,6 @@ fetch_jobs = 1024
 batches = 256
 events = 1024
 scheduler_cmds = 64
-
-
-# How an item is identified before it becomes an object. Every item is keyed
-# here — the canonical URL, else the guid, else title and date — and one whose
-# key this URI has already stored is dropped before the pipeline sees it. See
-# docs/pipeline.md.
-[items]
-per_source = false   # true: the same story in two feeds is stored twice
-prefer_guid = false  # true: trust the publisher's guid over the URL
 
 
 [pipeline]
@@ -242,8 +233,8 @@ stages = ["normalize", "language"]
 # concurrency = 4
 
 
-# Downloaders produce raw items from a URI, which the pipeline turns into
-# objects. A source names the ones it wants; when
+# Downloaders produce raw items from a URI, which become events. A source
+# names the ones it wants; when
 # it names more than one, their results are merged.
 [downloaders.feed]
 # RSS 2.0, Atom, RDF and JSON Feed.
@@ -309,40 +300,13 @@ enabled = false
 enabled = true
 
 
-# How the values an item carries — a byline, a publisher, a place — come to
-# mean objects. Nothing in the code says which values map to which kinds: every
-# short value is matched against stored objects by vector similarity, and until
-# reviews have trained the classifier every match is a PROPOSAL that a person
-# (`rssa mapping review`) or an agent (the `review_mapping` MCP tool) decides.
-# Reviews are the training set; `rssa classifier train` fits it. See
-# docs/classifier.md.
-[classifier]
-enabled = true
-candidates = 5      # nearest objects considered per value, and shown to a reviewer
-neighbours = 10     # nearest reviewed rows learned from per value
-min_samples = 20    # reviews a model needs before it decides without a reviewer
-
-# Where vectors come from. "hash" is built in: offline, deterministic, good at
-# names, blind to meaning. "http" is an OpenAI-compatible /v1/embeddings
-# endpoint — Ollama serves one — which understands meaning. Vectors from two
-# embedders are never compared; after changing this, run
-# `rssa classifier reindex`.
-[classifier.embedder]
-kind = "hash"
-# url = "http://127.0.0.1:11434/v1/embeddings"
-# model = "nomic-embed-text"
-# api_key_env = "RSSA_EMBED_KEY"   # the variable's NAME; the key never goes here
-# timeout = "5s"                   # on the crawl's path, so short
-# dimensions = true                # ask for 256-wide vectors; false for a model that rejects the parameter
-
-
 # How long history is kept. Without this the database grows without bound: a
 # hundred feeds polled hourly is millions of rows a year.
 [retention]
-# Delete objects older than this. "0s" disables it, which is the default —
+# Delete events older than this. "0s" disables it, which is the default —
 # silently deleting an archive nobody asked to be pruned would be the wrong
-# surprise. Starred objects are never deleted, whatever this says.
-objects = "0s"
+# surprise. Starred events are never deleted, whatever this says.
+events = "0s"
 
 # Run history is pure bookkeeping, so it is pruned by default.
 runs = "30d"

@@ -100,8 +100,8 @@ fn the_microdata_ruleset_is_the_one_every_site_gets() {
         "author",
         "url",
         "lang",
-        "published_at",
-        "modified_at",
+        "published",
+        "modified",
         "image",
         "icon",
     ] {
@@ -137,13 +137,24 @@ fn every_rule_names_a_property_the_article_type_declares() {
     // the type by the API. These are not, so a typo — `publishedAt`, `img` —
     // would ship as a rule that compiles, prints, runs, matches, and is then
     // discarded by `Catalog::object` for naming a property nobody declared.
-    let catalog = rssa_core::entity::default_catalog();
-    let article = catalog
-        .types()
-        .iter()
-        .find(|t| t.name == "article")
-        .expect("the default catalog declares `article`");
-    let declared: Vec<&str> = article.properties.iter().map(|p| p.name.as_str()).collect();
+    // The fixed fields of an event, plus what the shipped rules put in `extra`
+    // by convention: a typo would ship as a rule that fills a name nothing
+    // reads.
+    let declared: Vec<&str> = vec![
+        "title",
+        "summary",
+        "url",
+        "published",
+        "modified",
+        "content",
+        "author",
+        "image",
+        "icon",
+        "publisher",
+        "categories",
+        "lang",
+        "guid",
+    ];
 
     for name in rssa_data::ruleset_names() {
         let set = rssa_data::ruleset(name).expect("named by the table");

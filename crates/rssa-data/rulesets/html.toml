@@ -118,14 +118,14 @@ priority = 20
 # the first one is not reliably the publication date.
 
 [[rules]]
-field = "published_at"
+field = "published"
 type = "attr"
 value = 'meta[name="date"]@content'
 priority = 20
 validation = '^\d{4}-\d{2}-\d{2}'
 
 [[rules]]
-field = "published_at"
+field = "published"
 type = "attr"
 value = "time[datetime]@datetime"
 priority = 15
@@ -147,7 +147,7 @@ validation = '^\d{4}-\d{2}-\d{2}'
 # == The icon is the site's, not the story's
 #
 # Every article from one publisher carries the same icon, so this is really a
-# property of the domain and is stored per object because that is where rules
+# property of the domain and is stored per event because that is where rules
 # can reach today. Worth fixing when rules can attach to a domain; not worth
 # skipping until then, since the icon is what a reader identifies a source by
 # and nothing else in the pipeline collects it.
@@ -157,7 +157,7 @@ validation = '^\d{4}-\d{2}-\d{2}'
 # `validation = '^(https?://|//|/|[^:]*$)'` — an address, not the image itself.
 # A `<link rel="icon" href="data:image/png;base64,iVBOR...">` is perfectly legal
 # and NPR's text-only mirror does exactly that, inlining a 400-byte PNG to save
-# a request. Stored, it puts those bytes on every article object from that site
+# a request. Stored, it puts those bytes on every event from that site
 # for ever, and no reader wants an icon badly enough to pay that.
 #
 # The pattern spells out the acceptable shapes rather than excluding `data:`,
@@ -177,6 +177,7 @@ type = "attr"
 value = 'link[rel~="icon"]@href'
 priority = 30
 validation = '^(https?://|//|/|[^:]*$)'
+normalizer = "url"
 
 # Retina-sized and usually a PNG, which makes it the better image where both
 # exist — but it is meant for a home-screen tile, so it is often the logo
@@ -188,6 +189,7 @@ type = "attr"
 value = 'link[rel~="apple-touch-icon"]@href'
 priority = 20
 validation = '^(https?://|//|/|[^:]*$)'
+normalizer = "url"
 
 # Safari's pinned-tab icon: a monochrome SVG. Sharp at any size, and the colour
 # is thrown away, so it is a last resort rather than a good one.
@@ -198,6 +200,7 @@ type = "attr"
 value = 'link[rel~="mask-icon"]@href'
 priority = 10
 validation = '^(https?://|//|/|[^:]*$)'
+normalizer = "url"
 
 # Microsoft's tile image, from the Windows 8 era. Rare, still emitted by
 # templates of that vintage, and free to read.
@@ -208,4 +211,5 @@ type = "attr"
 value = 'meta[name="msapplication-TileImage"]@content'
 priority = 5
 validation = '^(https?://|//|/|[^:]*$)'
+normalizer = "url"
 

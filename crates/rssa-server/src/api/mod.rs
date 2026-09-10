@@ -11,8 +11,8 @@
 /// sent". `Option<Option<T>>` with this deserializer does — `None` is absent,
 /// `Some(None)` is an explicit null, `Some(Some(v))` is a value.
 ///
-/// It lives here because it is needed by more than one resource. Topics had it
-/// and feeds did not, so a feed's title could be set but never cleared: sending
+/// It lives here because it is needed by more than one resource. One resource
+/// had it and feeds did not, so a feed's title could be set but never cleared: sending
 /// `null` returned 200 and silently changed nothing, and `""` stored an empty
 /// title that `adopt_title` would then refuse to replace, leaving the feed
 /// permanently unnamed. Use this for every nullable field a PATCH accepts.
@@ -69,24 +69,21 @@ mod some_option_tests {
     }
 }
 
-mod classifier;
-mod collected;
 mod domains;
 mod events;
 mod feeds;
 mod jobs;
 pub mod metrics;
-mod objects;
 mod plugins;
 mod portable;
-mod topics;
+mod stream;
 pub mod websub;
 
 use crate::engine::Engine;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, patch, post};
+use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Serialize;
 use std::sync::Arc;
@@ -120,7 +117,7 @@ pub fn router(engine: Engine) -> Router {
         .route("/export", get(portable::export))
         .route("/import", post(portable::import))
         .route("/stats", get(stats))
-        .route("/events", get(events::stream))
+        .route("/stream", get(stream::stream))
         .route("/domains", get(domains::list).post(domains::create))
         .route(
             "/domains/{id}",
@@ -136,25 +133,9 @@ pub fn router(engine: Engine) -> Router {
         )
         .route("/feeds/{id}/fetch", post(feeds::fetch_now))
         .route("/feeds/{id}/runs", get(feeds::runs))
-        .route("/objects", get(objects::list))
-        .route("/objects/{id}", get(objects::get))
-        .route("/objects/{id}", patch(objects::update))
-        .route("/search", get(objects::search))
-        .route(
-            "/objects/{id}/topics/{topic}",
-            post(objects::tag).delete(objects::untag),
-        )
-        .route("/topics", get(topics::list).post(topics::create))
-        .route("/topics/{id}", get(topics::get).patch(topics::update))
-        .route("/topics/{id}", delete(topics::delete))
-        .route("/topics/{id}/rename", post(topics::rename))
-        .route("/event", get(collected::list))
-        .route("/mappings", get(classifier::list))
-        .route("/mappings/{id}", get(classifier::get))
-        .route("/mappings/{id}/review", post(classifier::review))
-        .route("/classifier", get(classifier::status))
-        .route("/classifier/train", post(classifier::train))
-        .route("/classifier/reindex", post(classifier::reindex))
+        .route("/events", get(events::list))
+        .route("/events/{url}", get(events::get).patch(events::update))
+        .route("/search", get(events::search))
         .with_state(state.clone());
 
     let api = match token {
@@ -178,9 +159,9 @@ pub fn router(engine: Engine) -> Router {
     // treats as safe: a non-loopback listener refuses to start without one. That
     // reasoning holds only because a remote attacker cannot reach 127.0.0.1 —
     // and permissive CORS handed the reach to every web page the user had open.
-    // `fetch('http://127.0.0.1:8787/api/v1/objects')` from any site read every
+    // `fetch('http://127.0.0.1:8787/api/v1/events')` from any site read every
     // stored article, and a preflighted `DELETE /api/v1/domains/{id}` removed a
-    // site with all its feeds and objects.
+    // site with all its feeds and events.
     //
     // If a browser client is ever wanted, add an explicit allow-list of origins
     // from the config. Do not reintroduce `permissive()`.
