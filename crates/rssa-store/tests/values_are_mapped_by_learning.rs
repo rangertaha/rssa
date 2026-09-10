@@ -987,3 +987,64 @@ async fn a_reindex_never_sends_an_empty_text_and_a_zero_vector_is_no_vector() {
     assert!(done.objects >= 3, "{done:?}");
     assert_eq!(strict.objects().count_unembedded().await.expect("count"), 0);
 }
+
+#[tokio::test]
+async fn a_refused_correction_leaves_the_old_answer_in_place() {
+    // A valid review naming a target that does not exist must change nothing:
+    // not the row, and not the edges the row's current answer made.
+    let store = store().await;
+    let a = uri(&store, "https://a.example/feed.xml").await;
+    let (id, _) = story(&store, &a, "s1", "Rates rise", "J. Smith", &[]).await;
+    let row = store
+        .mappings()
+        .list(&MappingFilter {
+            property: Some("byline".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("listing")
+        .remove(0);
+    let writer = store
+        .mappings()
+        .review(
+            &row.id,
+            &Review {
+                valid: true,
+                kind: Some("writer".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create")
+        .target
+        .expect("writer");
+
+    let err = store
+        .mappings()
+        .review(
+            &row.id,
+            &Review {
+                valid: true,
+                target: Some(ObjectId::new("object:nope")),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("no such object");
+    assert!(
+        err.to_string().contains("not found") || err.to_string().contains("nope"),
+        "{err}"
+    );
+    assert_eq!(
+        links_of(&store, &id).await,
+        vec![("written_by".to_string(), writer.clone())],
+        "the edge to the standing answer must survive a refused correction"
+    );
+    let still = store
+        .mappings()
+        .get(&row.id)
+        .await
+        .expect("get")
+        .expect("row");
+    assert_eq!(still.target.as_ref(), Some(&writer));
+}

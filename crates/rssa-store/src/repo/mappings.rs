@@ -747,19 +747,25 @@ impl Mappings<'_> {
             // replaces it: the edges to the old target go, or the reviewer's
             // correction would sit beside the classifier's mistake and the
             // object would carry both.
-            let names_another = match (&review.target, &review.kind) {
-                (Some(chosen), _) => row.target.as_ref() != Some(chosen),
-                (None, Some(_)) => true,
-                (None, None) => false,
-            };
-            if names_another {
-                if let (Some(old), Some(rel)) = (&row.target, &row.relation) {
-                    for source in &row.sources {
-                        self.store.links().unrelate(rel, source, old).await?;
-                    }
-                }
+            // Decide everything before writing anything. The old edges are
+            // taken back only once the new answer is known to be applicable;
+            // the first version unrelated first and then could refuse the
+            // target, leaving the row saying one thing and the objects
+            // another.
+            enum Plan {
+                Map {
+                    chosen: ObjectId,
+                    kind: String,
+                    rel: String,
+                },
+                Create {
+                    kind: String,
+                    rel: String,
+                    uri: UriId,
+                },
+                Confirm,
             }
-            match (&review.target, &review.kind) {
+            let plan = match (&review.target, &review.kind) {
                 (Some(chosen), _) => {
                     let object = self
                         .store
@@ -773,28 +779,11 @@ impl Mappings<'_> {
                         &object.kind,
                         review.relation.as_deref(),
                     )?;
-                    for source in &row.sources {
-                        if source == chosen {
-                            continue;
-                        }
-                        self.link(
-                            &catalog,
-                            &rel,
-                            &row.source_kind,
-                            source,
-                            chosen,
-                            &object.kind,
-                        )
-                        .await?;
+                    Plan::Map {
+                        chosen: chosen.clone(),
+                        kind: object.kind,
+                        rel,
                     }
-                    target = Some(chosen.clone());
-                    kind = Some(object.kind);
-                    relation = Some(rel);
-                    // Picking an existing object is a mapping, whatever the
-                    // classifier had done — a `created` that stayed `created`
-                    // after the reviewer pointed elsewhere trained the create
-                    // model that creating had been right.
-                    decision = MappingDecision::Mapped;
                 }
                 (None, Some(new_kind)) => {
                     let rel = pick_relation(
@@ -810,6 +799,64 @@ impl Mappings<'_> {
                                 .into(),
                         )
                     })?;
+                    Plan::Create {
+                        kind: new_kind.clone(),
+                        rel,
+                        uri,
+                    }
+                }
+                (None, None) => {
+                    if row.target.is_none() || row.relation.is_none() || row.kind.is_none() {
+                        return Err(Error::Invalid(
+                            "a valid review names what the value means: a `target` object, \
+                             or a `kind` and `relation` to create one"
+                                .into(),
+                        ));
+                    }
+                    Plan::Confirm
+                }
+            };
+
+            // A verdict that names something else than what the row holds
+            // replaces it: the edges to the old target go, or the reviewer's
+            // correction would sit beside the classifier's mistake and the
+            // object would carry both.
+            let names_another = match &plan {
+                Plan::Map { chosen, .. } => row.target.as_ref() != Some(chosen),
+                Plan::Create { .. } => true,
+                Plan::Confirm => false,
+            };
+            if names_another {
+                if let (Some(old), Some(rel)) = (&row.target, &row.relation) {
+                    for source in &row.sources {
+                        self.store.links().unrelate(rel, source, old).await?;
+                    }
+                }
+            }
+
+            match plan {
+                Plan::Map {
+                    chosen,
+                    kind: k,
+                    rel,
+                } => {
+                    for source in &row.sources {
+                        if *source == chosen {
+                            continue;
+                        }
+                        self.link(&catalog, &rel, &row.source_kind, source, &chosen, &k)
+                            .await?;
+                    }
+                    target = Some(chosen);
+                    kind = Some(k);
+                    relation = Some(rel);
+                    // Picking an existing object is a mapping, whatever the
+                    // classifier had done — a `created` that stayed `created`
+                    // after the reviewer pointed elsewhere trained the create
+                    // model that creating had been right.
+                    decision = MappingDecision::Mapped;
+                }
+                Plan::Create { kind: k, rel, uri } => {
                     let domain = row.domain.clone().unwrap_or_else(|| DomainId::new(""));
                     let scope = Scope {
                         uri: &uri,
@@ -818,32 +865,26 @@ impl Mappings<'_> {
                         rules: &[],
                     };
                     let made = self
-                        .create_object(&catalog, new_kind, &rel, &row.input, &scope)
+                        .create_object(&catalog, &k, &rel, &row.input, &scope)
                         .await?;
                     for source in &row.sources {
-                        self.link(&catalog, &rel, &row.source_kind, source, &made, new_kind)
+                        self.link(&catalog, &rel, &row.source_kind, source, &made, &k)
                             .await?;
                     }
                     target = Some(made);
-                    kind = Some(new_kind.clone());
+                    kind = Some(k);
                     relation = Some(rel);
                     decision = MappingDecision::Created;
                 }
-                (None, None) => {
-                    // Confirming what the row holds. Re-linking is idempotent
-                    // and makes the row true for every source, including one
-                    // that arrived while the row was unreviewed.
-                    let (Some(t), Some(rel), Some(k)) = (&row.target, &row.relation, &row.kind)
-                    else {
-                        return Err(Error::Invalid(
-                            "a valid review names what the value means: a `target` object, \
-                             or a `kind` and `relation` to create one"
-                                .into(),
-                        ));
-                    };
-                    for source in &row.sources {
-                        self.link(&catalog, rel, &row.source_kind, source, t, k)
-                            .await?;
+                Plan::Confirm => {
+                    // Re-linking is idempotent and makes the row true for
+                    // every source, including one that arrived while the row
+                    // was unreviewed.
+                    if let (Some(t), Some(rel), Some(k)) = (&row.target, &row.relation, &row.kind) {
+                        for source in &row.sources {
+                            self.link(&catalog, rel, &row.source_kind, source, t, k)
+                                .await?;
+                        }
                     }
                 }
             }
