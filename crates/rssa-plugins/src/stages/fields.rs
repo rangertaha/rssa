@@ -34,7 +34,7 @@
 //! that each have to be right about the whole page.
 
 use async_trait::async_trait;
-use rssa_core::entity::PropertyValue;
+use rssa_core::entity::{Catalog, PropertyValue};
 use rssa_core::model::{ExtractRule, Object, RuleKind, DEFAULT_PRIORITY};
 use rssa_core::plugin::{
     Batch, PipeCtx, PluginConfig, PluginKind, PluginMeta, Stage, StageFactory,
@@ -85,6 +85,9 @@ impl Stage for Fields {
         let Some(source) = self.store.uris().get(&batch.uri).await? else {
             return Ok(batch);
         };
+        // The store's catalog, not the default one: a property declared at
+        // runtime has a kind and a `many` the defaults have never heard of.
+        let catalog = self.store.types();
         // Taken out before the loop, because the loop borrows the objects
         // mutably and the markup lives beside them on the batch.
         let markup = std::mem::take(&mut batch.markup);
@@ -110,7 +113,8 @@ impl Stage for Fields {
             // either — that was the AMP-versus-canonical duplication, moved
             // one stage later.
             let url = object.text("url").map(str::to_string);
-            apply_rules(&source.extract_rules, document, object);
+            let url_source = object.property_source.get("url").cloned();
+            apply_rules_in(&catalog, &source.extract_rules, document, object);
             if let Some(url) = url {
                 if object.text("url") != Some(url.as_str()) {
                     tracing::debug!(
@@ -119,7 +123,16 @@ impl Stage for Fields {
                          key was made from"
                     );
                     object.set_text("url", url);
-                    object.property_source.remove("url");
+                    // And whichever rule wrote THAT one at extraction, if any:
+                    // the value is restored, so its provenance is too.
+                    match url_source {
+                        Some(source) => {
+                            object.property_source.insert("url".into(), source);
+                        }
+                        None => {
+                            object.property_source.remove("url");
+                        }
+                    }
                 }
             }
         }
@@ -154,13 +167,36 @@ impl Stage for Fields {
 /// nearly two: the obvious shape is for the stage to make both calls itself and
 /// for a test to imitate it, and then the thing under test is the imitation.
 pub fn apply_rules(site_rules: &[ExtractRule], document: &str, object: &mut Object) {
+    apply_rules_in(
+        &rssa_core::entity::default_catalog(),
+        site_rules,
+        document,
+        object,
+    )
+}
+
+/// [`apply_rules`] against a given catalog.
+///
+/// The catalog decides a property's kind — which normalizer a value gets when
+/// the rule names none — and whether it is `many`. Read from the DEFAULT
+/// catalog, a property declared at runtime was one the rules had never heard
+/// of: a `datetime` it wrote reached the gate raw and the whole article was
+/// refused. The stage and the assembly pass the store's; the test helper and
+/// the corpus analyser pass the default, which is all they have.
+pub fn apply_rules_in(
+    catalog: &Catalog,
+    site_rules: &[ExtractRule],
+    document: &str,
+    object: &mut Object,
+) {
     // The site's own rules overwrite: a rule written for a site exists
     // precisely to correct what the feed said.
-    apply(site_rules, document, object, Overwrite::Yes);
+    apply(catalog, site_rules, document, object, Overwrite::Yes);
     // The defaults fill only what is still missing. Allowed to overwrite, `h1`
     // would silently replace a good feed title with a subheading from inside
     // `<content:encoded>` — see `rssa_data`’s `rulesets/microdata.toml`.
     apply(
+        catalog,
         &rssa_data::microdata(),
         document,
         object,
@@ -171,7 +207,13 @@ pub fn apply_rules(site_rules: &[ExtractRule], document: &str, object: &mut Obje
 /// One rule set, overwriting whatever it matches. The narrow entry point, for
 /// tests that are about the priority chain rather than the layering.
 fn apply_all(rules: &[ExtractRule], document: &str, object: &mut Object) {
-    apply(rules, document, object, Overwrite::Yes)
+    apply(
+        &rssa_core::entity::default_catalog(),
+        rules,
+        document,
+        object,
+        Overwrite::Yes,
+    )
 }
 
 /// Whether a rule set may replace a property that already has a value.
@@ -186,7 +228,13 @@ enum Overwrite {
     OnlyIfUnset,
 }
 
-fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: Overwrite) {
+fn apply(
+    catalog: &Catalog,
+    rules: &[ExtractRule],
+    document: &str,
+    object: &mut Object,
+    overwrite: Overwrite,
+) {
     // Narrowing rules are evaluated first and once. A parent exists to give its
     // children a smaller document, and that document is shared by all of them,
     // so there is nothing to short-circuit at this level — and evaluating a
@@ -223,7 +271,7 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
         // union, not replacement — where for a single value they would step
         // aside. That falls out of the check below reading `text()`, which is
         // `None` for a list, but it is intentional and not an accident of it.
-        let collects = is_many(&object.kind, property);
+        let collects = is_many(catalog, &object.kind, property);
 
         // Asked before any rule in the chain runs, not after one matches: a
         // fallback that cannot assign should not be evaluated at all, and on a
@@ -247,11 +295,12 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
                 // property's declared kind chooses one. Either way what leaves
                 // this stage is clean, so nothing downstream has to know that
                 // an article's prose is called `content`.
-                let Some(value) = normalized(rule, property, &object.kind, value, base.as_ref())
+                let Some(value) =
+                    normalized(catalog, rule, property, &object.kind, value, base.as_ref())
                 else {
                     continue;
                 };
-                assign(object, property, value);
+                assign(catalog, object, property, value);
                 // Which rule wrote it, as `kind:value` — the selector, which
                 // is what "the author is wrong" has to resolve to before
                 // anybody can act on it. `Object::property_source` was
@@ -624,12 +673,12 @@ fn lookup(node: &serde_json::Value, path: &str) -> Option<String> {
 /// end up with both rather than whichever rule ran last. That is why this is a
 /// union and not an overwrite, and why the `many` case does not participate in
 /// the first-match short-circuit the same way — see [`collect`].
-fn assign(object: &mut Object, property: &str, value: String) {
+fn assign(catalog: &Catalog, object: &mut Object, property: &str, value: String) {
     let trimmed = value.trim().to_string();
     if trimmed.is_empty() {
         return;
     }
-    if is_many(&object.kind, property) {
+    if is_many(catalog, &object.kind, property) {
         let mut values: Vec<PropertyValue> = match object.properties.get(property) {
             Some(PropertyValue::List(existing)) => existing.clone(),
             // A `Text` already there is what this function used to write. Keep
@@ -651,30 +700,12 @@ fn assign(object: &mut Object, property: &str, value: String) {
     object.set_text(property, trimmed);
 }
 
-/// Whether `property` on `kind` holds a list.
-///
-/// Asked of the catalog rather than a name check, so a `many` property declared
-/// later is handled without anyone remembering this function exists — the same
-/// reason `normalize` asks it which properties hold URLs. Computed once: this
-/// runs per matched rule per object per batch.
-fn is_many(kind: &str, property: &str) -> bool {
-    use std::collections::HashSet;
-    use std::sync::OnceLock;
-    static MANY: OnceLock<HashSet<(String, String)>> = OnceLock::new();
-
-    MANY.get_or_init(|| {
-        rssa_core::entity::default_catalog()
-            .types()
-            .iter()
-            .flat_map(|t| {
-                t.properties
-                    .iter()
-                    .filter(|p| p.many)
-                    .map(|p| (t.name.clone(), p.name.clone()))
-            })
-            .collect()
-    })
-    .contains(&(kind.to_string(), property.to_string()))
+/// Whether `property` of `kind` holds a list, by the catalog in hand.
+fn is_many(catalog: &Catalog, kind: &str, property: &str) -> bool {
+    catalog
+        .get_type(kind)
+        .and_then(|t| t.properties.iter().find(|p| p.name == property))
+        .is_some_and(|p| p.many)
 }
 
 /// The one place a pattern is turned into a `Regex`.
@@ -894,6 +925,7 @@ impl StageFactory for FieldsFactory {
 /// same treatment a failed `validation` gets: a value that normalizes to
 /// nothing did not really match.
 fn normalized(
+    catalog: &Catalog,
     rule: &ExtractRule,
     property: &str,
     kind: &str,
@@ -906,7 +938,7 @@ fn normalized(
         .and_then(crate::normalizers::by_name);
 
     let by_property = || {
-        rssa_core::entity::default_catalog()
+        catalog
             .get_type(kind)
             .and_then(|t| t.properties.iter().find(|p| p.name == property))
             .map(|p| p.kind)

@@ -533,7 +533,9 @@ impl Rssa {
         ok(self.client.fetch_feed(&args.feed).await.map_err(failed)?)
     }
 
-    /// Stop tracking a feed. Its stored objects are deleted with it.
+    /// Stop tracking a feed. Objects only this feed found go with it; an
+    /// object another feed also found, or one an article elsewhere still
+    /// links to, stays.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,
@@ -584,7 +586,8 @@ impl Rssa {
         ok(domain)
     }
 
-    /// Remove a site, every feed beneath it and all of their objects.
+    /// Remove a site and every feed beneath it. Objects only those feeds
+    /// found go with them; one another site also found stays.
     #[tool(annotations(
         read_only_hint = false,
         destructive_hint = true,

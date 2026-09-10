@@ -1,6 +1,24 @@
 //! Domain records — the roots of the `DOMAIN -> URI -> URI` tree.
 
 use crate::dto::{table, DomainRow};
+
+/// Every read of a domain, with its derived `object_count`.
+///
+/// The count is the number of DISTINCT objects the domain's URIs found — a
+/// story every section feed carries is one object, whatever the per-URI counts
+/// add up to. A projection, never a column: the per-URI counter was a column
+/// with three writers that disagreed, and the per-domain total was the front
+/// ends summing it. `DomainRow.object_count` is non-optional, so a read that
+/// forgets this fails to decode rather than showing zero.
+const SELECT_DOMAIN: &str = "SELECT *, \
+     array::len(array::distinct(array::flatten( \
+         (SELECT VALUE ->found->object FROM uri WHERE domain = $parent.id)))) AS object_count";
+
+/// The same projection on a `CREATE` or `UPDATE`'s `RETURN` — see `RETURN_URI`
+/// for why the two differ.
+const RETURN_DOMAIN: &str = "RETURN *, \
+     array::len(array::distinct(array::flatten( \
+         (SELECT VALUE ->found->object FROM uri WHERE domain = $this.id)))) AS object_count";
 use crate::repo::{atomic, db_err};
 use crate::Store;
 use rssa_core::model::{Domain, DomainId, UriId};
@@ -114,7 +132,7 @@ impl<'a> Domains<'a> {
         }
 
         let sql = format!(
-            "SELECT * FROM domain{} ORDER BY host LIMIT $limit START $offset",
+            "{SELECT_DOMAIN} FROM domain{} ORDER BY host LIMIT $limit START $offset",
             if wheres.is_empty() {
                 String::new()
             } else {
@@ -194,7 +212,7 @@ impl<'a> Domains<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM type::record($tb, $id)")
+            .query(format!("{SELECT_DOMAIN} FROM type::record($tb, $id)"))
             .bind(("tb", table::DOMAIN))
             .bind(("id", id.0.clone()))
             .await
@@ -207,7 +225,9 @@ impl<'a> Domains<'a> {
         let mut res = self
             .store
             .db()
-            .query("SELECT * FROM domain WHERE host = $host LIMIT 1")
+            .query(format!(
+                "{SELECT_DOMAIN} FROM domain WHERE host = $host LIMIT 1"
+            ))
             .bind(("host", key.0.clone()))
             .await
             .map_err(|e| db_err("fetching a domain by host", e))?;
@@ -224,10 +244,10 @@ impl<'a> Domains<'a> {
         let mut res = self
             .store
             .db()
-            .query(
+            .query(format!(
                 "CREATE domain SET host = $host, title = NONE, enabled = true,
-                 tags = [], lang = NONE, created_at = $now",
-            )
+                     tags = [], lang = NONE, created_at = $now {RETURN_DOMAIN}"
+            ))
             .bind(("host", key.0.clone()))
             .bind(("now", Datetime::from(chrono::Utc::now())))
             .await
@@ -267,10 +287,10 @@ impl<'a> Domains<'a> {
         let mut q = self
             .store
             .db()
-            .query(
+            .query(format!(
                 "CREATE domain SET host = $host, title = $title, enabled = $enabled,
-                 tags = $tags, lang = $lang, created_at = $now",
-            )
+                     tags = $tags, lang = $lang, created_at = $now {RETURN_DOMAIN}"
+            ))
             .bind(("host", key.0.clone()))
             .bind(("title", title.map(str::to_string)))
             .bind(("lang", lang.map(str::to_string)))
@@ -312,7 +332,9 @@ impl<'a> Domains<'a> {
         let mut res = self
             .store
             .db()
-            .query("UPDATE type::record($tb, $id) SET lang = $lang")
+            .query(format!(
+                "UPDATE type::record($tb, $id) SET lang = $lang {RETURN_DOMAIN}"
+            ))
             .bind(("tb", table::DOMAIN))
             .bind(("id", id.0.clone()))
             .bind(("lang", lang.map(|s| s.to_string())))
@@ -336,7 +358,9 @@ impl<'a> Domains<'a> {
         let mut res = self
             .store
             .db()
-            .query("UPDATE type::record($tb, $id) SET tags = $tags")
+            .query(format!(
+                "UPDATE type::record($tb, $id) SET tags = $tags {RETURN_DOMAIN}"
+            ))
             .bind(("tb", table::DOMAIN))
             .bind(("id", id.0.clone()))
             .bind(("tags", tags.to_vec()))
@@ -354,7 +378,9 @@ impl<'a> Domains<'a> {
         let mut res = self
             .store
             .db()
-            .query("UPDATE type::record($tb, $id) SET enabled = $enabled")
+            .query(format!(
+                "UPDATE type::record($tb, $id) SET enabled = $enabled {RETURN_DOMAIN}"
+            ))
             .bind(("tb", table::DOMAIN))
             .bind(("id", id.0.clone()))
             .bind(("enabled", enabled))

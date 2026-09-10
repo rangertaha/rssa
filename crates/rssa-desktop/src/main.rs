@@ -98,7 +98,12 @@ impl Running {
         };
 
         let unhealthy = feeds.iter().filter(|f| f.status.is_unhealthy()).count();
-        let objects = feeds.iter().map(|f| f.object_count).sum();
+        // The store's own total, not a sum over feeds: a story two feeds
+        // carry is one object, and each feed's count says it found it.
+        let objects = match self.client.stats().await {
+            Ok(metrics) => metrics.objects_total,
+            Err(_) => 0,
+        };
 
         Status {
             address,

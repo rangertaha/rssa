@@ -336,3 +336,46 @@ async fn a_rule_on_a_property_declared_at_runtime_is_normalized_by_its_kind() {
         .object("article", batch.objects[0].properties.clone())
         .expect("and so it passes the gate");
 }
+
+#[tokio::test]
+async fn escaped_markup_in_a_headline_survives_as_text() {
+    // `clean_text` strips tags and then decodes entities, deliberately: in a
+    // document `&lt;div&gt;` is text meaning the characters `<div>`. That is
+    // not idempotent, so a second cleaning — which the assembly did, and the
+    // normalize stage did after it — deleted the subject of the headline.
+    let store = Store::memory().await.expect("a store");
+    let feed = uri_with_rules(&store, "https://example.com/feed.xml", &[]).await;
+
+    let batch = assemble(
+        &store,
+        &feed,
+        vec![RawItem {
+            url: Some("https://example.com/story".into()),
+            title: Some("Understanding &lt;div&gt; vs &lt;span&gt;".into()),
+            content: Some("<p>Body</p>".into()),
+            ..Default::default()
+        }],
+    )
+    .await
+    .expect("a batch");
+    assert_eq!(
+        batch.objects[0].text("title"),
+        Some("Understanding <div> vs <span>"),
+        "cleaned exactly once"
+    );
+
+    // And through the normalize stage, which used to clean it again.
+    use rssa_core::plugin::Stage;
+    let stage = rssa_plugins::stages::normalize::Normalize::new(Default::default());
+    let ctx = rssa_core::plugin::PipeCtx {
+        http: rssa_plugins::http::build(&rssa_core::config::HttpConfig::default())
+            .expect("a client"),
+        cancel: tokio_util::sync::CancellationToken::new(),
+    };
+    let batch = stage.process(&ctx, batch).await.expect("the stage runs");
+    assert_eq!(
+        batch.objects[0].text("title"),
+        Some("Understanding <div> vs <span>"),
+        "and not again in the pipeline"
+    );
+}

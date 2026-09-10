@@ -695,8 +695,9 @@ pub trait StageFactory: Send + Sync + 'static {
 /// the bug is visible in that sentence.
 ///
 /// So a stage that drops says which stage and why, aggregated per batch rather
-/// than per object: `dedupe` legitimately drops most of a steady-state poll,
-/// and an event per object would drown the one that matters.
+/// than per object: `language` legitimately drops most of a batch on a site
+/// outside the configured languages, and an event per object would drown the
+/// one that matters.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Dropped {
     /// The stage that removed them.

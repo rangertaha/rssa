@@ -324,9 +324,9 @@ impl Stage for Normalize {
         &META
     }
 
-    /// Articles. It canonicalises `url`, clamps `published_at` and cleans
-    /// `title`/`summary`/`author`/`content` — every one of those a property
-    /// name only `article` is known to use.
+    /// Articles. It checks `url`, clamps `published_at`, truncates `summary`
+    /// and settles `categories` — every one of those a property name only
+    /// `article` is known to use.
     fn types(&self) -> &'static [&'static str] {
         &["article"]
     }
@@ -336,37 +336,20 @@ impl Stage for Normalize {
         let now = chrono::Utc::now();
 
         batch.objects.retain_mut(|object| {
-            // Cleaning a property in place: read it, clean it, write it back
-            // or drop it. `clean` keeps that shape in one helper so a property
-            // cannot be cleaned into an empty string and left there.
-            clean(object, "title", |t| Some(clean_text(t)));
+            // Not cleaned here any more. Every value arrives normalized by its
+            // property's kind — at extraction for a feed's item, and by the
+            // rule that wrote it on a fetched page — and `extract` keeps only
+            // readable text. This stage used to strip and decode a second
+            // time, and `clean_text` is deliberately not idempotent: entities
+            // are decoded AFTER tags come out, so a headline about
+            // `&lt;div&gt;` keeps its `<div>` on the first pass and lost it
+            // on the second. Cleaning a property in place, when it is
+            // cleaned: read it, clean it, write it back or drop it. `clean`
+            // keeps that shape in one helper so a property cannot be cleaned
+            // into an empty string and left there.
             clean(object, "summary", |t| {
-                Some(truncate_chars(
-                    &clean_text(t),
-                    self.options.max_summary_chars,
-                ))
+                Some(truncate_chars(t, self.options.max_summary_chars))
             });
-            clean(object, "author", |t| Some(clean_text(t)));
-            // Content is cleaned like everything else, and that is a fix rather
-            // than a tidy-up. A feed's `<content:encoded>` is raw HTML, while
-            // the `extract` stage's output is plain text — so the same field
-            // was markup or prose depending on where it came from, and two
-            // stages downstream guessed wrong about which:
-            //
-            // - `extract`'s `needs_body` measured `chars().count()` to decide
-            //   whether a body was truncated. A WordPress teaser is ~120
-            //   characters of prose inside ~700 of share buttons and tracking
-            //   pixels, so it measured over the threshold and the article was
-            //   never fetched — the stage skipped exactly the feeds it exists
-            //   to repair.
-            // - `language` handed the same markup to `whatlang`, whose trigram
-            //   profile then saw `div`, `class`, `href`, `span`. With
-            //   `only = ["de"]` set, a German article could be detected as
-            //   English and dropped from the batch outright.
-            //
-            // The TUI's reader also rendered the tags verbatim. Fingerprints do
-            // not include content, so this changes no item's identity.
-            clean(object, "content", |t| Some(clean_text(t)));
 
             match self.canonical_url(object.text("url").unwrap_or_default()) {
                 Some(url) => object.set_text("url", url),
@@ -395,7 +378,7 @@ impl Stage for Normalize {
                 let mut cleaned: Vec<String> = values
                     .iter()
                     .filter_map(|v| match v {
-                        PropertyValue::Text(t) => Some(clean_text(t)),
+                        PropertyValue::Text(t) => Some(t.trim().to_string()),
                         _ => None,
                     })
                     .filter(|c| !c.trim().is_empty())

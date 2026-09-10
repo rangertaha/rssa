@@ -2,14 +2,13 @@
 
 ![The rssa engine lanes](diagrams/engine.svg)
 
-Eight tasks: five lanes that carry the work, and three that watch it. The lanes
+Seven tasks: four lanes that carry the work, and three that watch it. The lanes
 are connected only by channels — no lane calls the next one directly.
 
 | Lane | Task | Responsibility |
 |---|---|---|
 | Scheduler | [`scheduler.rs`](../crates/rssa-server/src/engine/scheduler.rs) | Decide *when*, emit a `FetchJob` |
-| Downloaders | [`download.rs`](../crates/rssa-server/src/engine/download.rs) | Run every downloader a source names, concurrently |
-| Merge | [`merge.rs`](../crates/rssa-server/src/engine/merge.rs) | Wait for all of them, fold their raw items into one set of objects |
+| Downloaders | [`download.rs`](../crates/rssa-server/src/engine/download.rs) | Run every downloader a source names, concurrently, then assemble the run ([`runs.rs`](../crates/rssa-server/src/engine/runs.rs)): rules on the document, normalize, key, drop what this URI already stored, emit one batch |
 | Pipeline | [`pipeline.rs`](../crates/rssa-server/src/engine/pipeline.rs) | Run the configured stages in order |
 | Exporters | [`export.rs`](../crates/rssa-server/src/engine/export.rs) | Hand the result to every enabled exporter |
 
@@ -26,17 +25,21 @@ rows on a timer, and the metrics lane publishes the counters the TUI's meters
 run on — and reports a plugin whose health has changed, which is why that event
 has a publisher at all.
 
-## Why merge is a task and not a stage
+## Why there is no merge lane
 
-A stage sees one batch. The merge has to join *across* downloader results for
-the same run — which is exactly what the fan-in in the diagram is — so it cannot
-be a stage. It keys pending results by run id and holds them until every
-downloader that job named has reported.
+There was one. It consumed a `DownloadResult` channel, kept a map of runs in
+flight and counted reports against an expected total, purely to rediscover
+when a run was complete. The download task that spawned a run's downloaders
+already knows that — it drains them itself — so it assembles the batch in place
+and the channel, the map and the counting are gone.
 
-"Has reported" counts **reports, not objects**. A downloader that returns nothing
-— a 304, or a feed with no entries — has still reported, and that is the normal
-steady state of a polled feed. Completing on the count of contributions instead
-would leave those runs open forever and grow the pending map on every poll.
+What is left is genuinely necessary and lives in `runs::Assembly`: a URI naming
+`-d feed -d html` produces two outcomes, and the run's status depends on both.
+"Every downloader has reported" counts **reports, not objects**: a 304 has
+reported and contributed nothing, and that is the normal steady state of a
+polled feed. Merging two contributions to one article is not part of it —
+they meet at the store, where `Objects::upsert` folds them by key, on the same
+code path a contribution arriving next week takes.
 
 ## Concurrency
 
@@ -59,29 +62,29 @@ while the engine was idle, since that counts global permits. Waiting for the
 cheap, contended limit before claiming the scarce one is what makes the two
 numbers mean what they say.
 
-Each downloader's result is sent from the lane's **join loop**, not from inside
-its task. A task that ends without reporting — a panic, an early return —
-leaves merge waiting for a report that will never come, and merge completes a
-run by counting reports: no `RunFinished`, a `run` row stuck at `running` until
-retention removes it, and one more permanent entry in the pending map on every
-poll that panics. Reporting from the join loop makes "every downloader reports
-exactly once" a property of the structure rather than of every path through the
-task body.
+Each downloader's outcome is absorbed from the job's **join loop**, not from
+inside its task. A task that ends without reporting — a panic, an early return
+— is reported by the join loop as a failure of ours, so a run can never wait for
+a report that will not come: no `RunFinished` missing, no `run` row stuck at
+`running`. Absorbing from the join loop makes "every downloader reports exactly
+once" a property of the structure rather than of every path through the task
+body.
 
 ## Shutdown
 
 **Two things watch the cancellation token, and both of them are things that
 *start* work.** The scheduler stops emitting jobs; the downloader lane stops
 accepting them and abandons the fetches already in flight. Everything after
-those two lives exactly as long as its input — `merge::run` and `export::run` do
-not even take a token — because shutdown is a cascade of channel closures, not a
-broadcast.
+those two lives exactly as long as its input — `pipeline::run` and
+`export::run` do not even take a token — because shutdown is a cascade of
+channel closures, not a broadcast.
 
 That is not an incidental detail. Three separate attempts had a later lane leave
 on the token instead, and every one of them lost work:
 
-- A merge task that left on the token dropped the results of fetches that were
-  still being reported, and the run row stayed `running` forever.
+- The merge task that used to sit between download and pipeline left on the
+  token and dropped the results of fetches that were still being reported, and
+  the run row stayed `running` forever.
 - The pipeline and exporter lanes then did the same thing behind a `try_recv`
   drain, which looks like it prevents exactly that and does not: `try_recv` sees
   only what is *already buffered*, and the downloader lane reports its abandoned
@@ -135,7 +138,7 @@ carry it.
 ## Next
 
 - [Messaging](messaging.md) — the channels themselves
-- [Pipeline](pipeline.md) — merge semantics and the stage chain
+- [Pipeline](pipeline.md) — identity, extraction and the stage chain
 - [Scheduler](scheduler.md) — how firing times are decided
 
 ## Backpressure

@@ -607,3 +607,54 @@ async fn a_feed_counts_what_it_found_not_what_it_created() {
         "the second time it is a duplicate for the section feed"
     );
 }
+
+#[tokio::test]
+async fn a_site_counts_the_distinct_objects_its_feeds_found() {
+    // The per-domain total was the front ends summing each feed's count, so a
+    // story every section feed carries was counted once per feed. The site's
+    // own count is derived from the edges, distinct.
+    let store = Store::memory().await.expect("a store");
+    let main = uri(&store, "https://example.com/feed.xml").await;
+    let section = uri(&store, "https://example.com/politics/feed.xml").await;
+    let story = article("Shared", "https://example.com/1", None);
+    store_from(&store, &main.id, "s", story.clone()).await;
+    store_from(&store, &section.id, "s", story).await;
+    store_from(
+        &store,
+        &main.id,
+        "m",
+        article("Main only", "https://example.com/2", None),
+    )
+    .await;
+
+    let main_count = store
+        .uris()
+        .get(&main.id)
+        .await
+        .expect("fetching")
+        .expect("the uri")
+        .object_count;
+    let section_count = store
+        .uris()
+        .get(&section.id)
+        .await
+        .expect("fetching")
+        .expect("the uri")
+        .object_count;
+    assert_eq!(
+        (main_count, section_count),
+        (2, 1),
+        "each feed counts what it found"
+    );
+
+    let site = store
+        .domains()
+        .get(&main.domain)
+        .await
+        .expect("fetching")
+        .expect("the site");
+    assert_eq!(
+        site.object_count, 2,
+        "the site found two distinct objects, whatever its feeds add up to"
+    );
+}

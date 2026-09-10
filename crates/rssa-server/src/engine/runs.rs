@@ -832,24 +832,21 @@ fn to_item(
         );
     }
     if !document.trim().is_empty() {
-        rssa_plugins::stages::fields::apply_rules(rules, &document, &mut scratch);
+        rssa_plugins::stages::fields::apply_rules_in(catalog, rules, &document, &mut scratch);
     }
     let mut property_source = std::mem::take(&mut scratch.property_source);
 
     let mut item = Item::new(kind);
     for (name, value) in scratch.properties {
-        // Everything by its property's KIND, which is what the type declares
-        // it to be — including what a rule wrote. A rule normalizes as it
-        // matches, but by the DEFAULT catalog's idea of the kind, and a
-        // property declared at runtime is one it has never heard of: a
-        // `datetime` a rule wrote as `2026-09-09` reached the gate raw and
-        // the whole article was refused. Normalizing twice is harmless; the
-        // normalizers are idempotent. A property the type does not have
-        // normalizes as nothing and is carried through unchanged, so
-        // `transform` can report the key rather than this silently dropping
-        // it.
-        let normalized = match (value, kind_of(&name)) {
-            (PropertyValue::List(items), _) => serde_json::Value::Array(
+        // ONE normalization per value. The seeded values were normalized by
+        // kind above; a value a rule wrote was normalized as the rule matched,
+        // by the same catalog. Normalizing twice is not harmless: `text`
+        // strips tags and then decodes entities, so escaped markup a first
+        // pass correctly left as text — `&lt;div&gt;` in a headline about
+        // HTML — is a tag to the second pass, and gone. Only `url` is
+        // normalized here, because it was seeded raw to serve as the base.
+        let normalized = match value {
+            PropertyValue::List(items) => serde_json::Value::Array(
                 items
                     .into_iter()
                     .filter_map(|v| match v {
@@ -858,19 +855,17 @@ fn to_item(
                     })
                     .collect(),
             ),
-            (PropertyValue::Text(s), Some(k)) => {
-                match rssa_plugins::normalizers::normalize(k, &s, &ctx) {
+            PropertyValue::Text(s) if name == "url" => {
+                match kind_of("url").and_then(|k| rssa_plugins::normalizers::normalize(k, &s, &ctx))
+                {
                     Some(PropertyValue::Text(t)) => serde_json::Value::String(t),
-                    Some(PropertyValue::Int(i)) => serde_json::Value::from(i),
-                    Some(PropertyValue::Float(f)) => serde_json::Value::from(f),
-                    Some(PropertyValue::Bool(b)) => serde_json::Value::Bool(b),
-                    Some(PropertyValue::List(_)) | None => serde_json::Value::Null,
+                    _ => serde_json::Value::Null,
                 }
             }
-            (PropertyValue::Text(s), None) => serde_json::Value::String(s),
-            (PropertyValue::Int(i), _) => serde_json::Value::from(i),
-            (PropertyValue::Float(f), _) => serde_json::Value::from(f),
-            (PropertyValue::Bool(b), _) => serde_json::Value::Bool(b),
+            PropertyValue::Text(s) => serde_json::Value::String(s),
+            PropertyValue::Int(i) => serde_json::Value::from(i),
+            PropertyValue::Float(f) => serde_json::Value::from(f),
+            PropertyValue::Bool(b) => serde_json::Value::Bool(b),
         };
         if normalized.is_null() {
             // Dropped, so no rule wrote what is there.

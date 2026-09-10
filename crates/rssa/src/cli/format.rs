@@ -442,7 +442,9 @@ fn domain_rows(domains: &[Domain], feeds: &[Feed]) -> Vec<[String; 4]> {
         .iter()
         .map(|d| {
             let owned: Vec<&Feed> = feeds.iter().filter(|f| f.domain == d.id.as_str()).collect();
-            let items: u64 = owned.iter().map(|f| f.object_count).sum();
+            // The site's own count: distinct objects its feeds found. Summing
+            // the feeds counted a story every section feed carries once each.
+            let items: u64 = d.object_count;
             let failing = owned.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [

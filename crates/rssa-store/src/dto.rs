@@ -62,6 +62,9 @@ pub struct DomainRow {
     /// the row.
     pub lang: Option<String>,
     pub created_at: Datetime,
+    /// Projected from the `found` edges of the domain's URIs, not a column —
+    /// see `SELECT_DOMAIN`.
+    pub object_count: i64,
 }
 
 impl From<DomainRow> for Domain {
@@ -74,6 +77,7 @@ impl From<DomainRow> for Domain {
             tags: r.tags,
             lang: r.lang,
             created_at: from_dt(r.created_at),
+            object_count: r.object_count.max(0) as u64,
         }
     }
 }

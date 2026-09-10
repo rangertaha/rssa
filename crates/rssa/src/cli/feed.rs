@@ -60,7 +60,7 @@ pub enum FeedCommand {
         disable: bool,
     },
 
-    /// Stop tracking a feed and delete its items.
+    /// Stop tracking a feed and delete the objects only it found.
     Remove {
         /// The feed URL, or its id.
         url: String,
@@ -203,11 +203,13 @@ pub async fn run(client: &Client, command: FeedCommand, json: bool) -> Result<()
         }
 
         FeedCommand::Remove { url, yes } => {
-            // Deleting a feed deletes its items too, so say so before doing it.
+            // Deleting a feed deletes the objects nothing else holds, so say
+            // so before doing it. The count is what this feed found; a story
+            // another feed also carries survives the deletion.
             if !yes {
                 let feed = client.feed(&url).await?;
                 if !format::confirm(&format!(
-                    "Remove {} and its {} stored item(s)?",
+                    "Remove {} and the objects only it found (it found {})?",
                     feed.url, feed.object_count
                 ))? {
                     println!("cancelled");

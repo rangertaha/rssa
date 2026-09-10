@@ -157,3 +157,151 @@ async fn a_rule_on_the_fetched_page_cannot_change_the_url_the_key_was_made_from(
     );
     assert!(!batch.objects[0].property_source.contains_key("url"));
 }
+
+#[tokio::test]
+async fn a_rule_on_a_runtime_property_is_normalized_by_the_stores_catalog_on_a_fetched_page() {
+    // The stage resolved a property's kind from the DEFAULT catalog, so a
+    // property declared at runtime was one it had never heard of: the value
+    // reached the gate raw and the whole article was refused. It reads the
+    // store's catalog now, as the assembly does.
+    use rssa_core::entity::{Catalog, PropertyDef, PropertyKind};
+
+    let store = Store::memory().await.expect("a store");
+    let seed = store.types();
+    let mut types = seed.types().to_vec();
+    let article = types
+        .iter_mut()
+        .find(|t| t.name == "article")
+        .expect("article");
+    article.properties.push(PropertyDef {
+        order: 99,
+        name: "embargo_until".into(),
+        kind: PropertyKind::Datetime,
+        label: None,
+        plural: None,
+        description: None,
+        regex: None,
+        required: false,
+        many: false,
+        column: None,
+        shared: false,
+    });
+    let catalog = Catalog::with_shared(types, seed.relations().to_vec(), seed.shared().to_vec());
+    store.write_catalog(&catalog).await.expect("writing");
+
+    let url = url::Url::parse("https://example.com/feed.xml").expect("a url");
+    let uri = store
+        .uris()
+        .create(
+            &FetchableUrl::of(&url).expect("fetchable"),
+            vec!["feed".into()],
+            vec![],
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("creating a uri");
+    store
+        .uris()
+        .set_extract_rules(
+            &uri.id,
+            &[ExtractRule {
+                field: Some("embargo_until".into()),
+                kind: RuleKind::Attr,
+                value: r#"meta[name="embargo"]@content"#.into(),
+                priority: 10,
+                validation: None,
+                normalizer: None,
+                rules: Vec::new(),
+            }],
+        )
+        .await
+        .expect("attaching a rule");
+
+    let mut object = Object::empty("article");
+    object.set_text("url", "https://example.com/story");
+    let mut batch = Batch::new(
+        uuid::Uuid::nil(),
+        UriId::new(uri.id.0.clone()),
+        DomainId::new(uri.domain.0.clone()),
+        vec![object],
+    );
+    batch.markup.insert(
+        "https://example.com/story".into(),
+        r#"<html><head><meta name="embargo" content="2026-09-09"></head></html>"#.into(),
+    );
+    let stage = rssa_plugins::stages::fields::Fields::new(store.clone());
+    let batch = stage.process(&ctx(), batch).await.expect("the stage runs");
+    assert_eq!(
+        batch.objects[0].text("embargo_until"),
+        Some("2026-09-09T00:00:00Z"),
+        "normalized by the kind the store declares"
+    );
+}
+
+#[tokio::test]
+async fn restoring_the_url_restores_the_rule_that_wrote_it() {
+    // A canonical-URL rule at extraction wrote the URL and its provenance; a
+    // different canonical on the fetched page was rolled back — and took the
+    // provenance with it, leaving a rule-written value with no rule.
+    let store = Store::memory().await.expect("a store");
+    let url = url::Url::parse("https://example.com/feed.xml").expect("a url");
+    let uri = store
+        .uris()
+        .create(
+            &FetchableUrl::of(&url).expect("fetchable"),
+            vec!["feed".into()],
+            vec![],
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("creating a uri");
+    store
+        .uris()
+        .set_extract_rules(
+            &uri.id,
+            &[ExtractRule {
+                field: Some("url".into()),
+                kind: RuleKind::Attr,
+                value: r#"link[rel="canonical"]@href"#.into(),
+                priority: 10,
+                validation: None,
+                normalizer: None,
+                rules: Vec::new(),
+            }],
+        )
+        .await
+        .expect("attaching a rule");
+
+    let mut object = Object::empty("article");
+    object.set_text("url", "https://example.com/story");
+    object
+        .property_source
+        .insert("url".into(), r#"attr:link[rel="canonical"]@href"#.into());
+    let mut batch = Batch::new(
+        uuid::Uuid::nil(),
+        UriId::new(uri.id.0.clone()),
+        DomainId::new(uri.domain.0.clone()),
+        vec![object],
+    );
+    batch.markup.insert(
+        "https://example.com/story".into(),
+        r#"<html><head><link rel="canonical" href="https://example.com/story?page=1"></head></html>"#
+            .into(),
+    );
+    let stage = rssa_plugins::stages::fields::Fields::new(store.clone());
+    let batch = stage.process(&ctx(), batch).await.expect("the stage runs");
+    assert_eq!(
+        batch.objects[0].text("url"),
+        Some("https://example.com/story")
+    );
+    assert_eq!(
+        batch.objects[0]
+            .property_source
+            .get("url")
+            .map(String::as_str),
+        Some(r#"attr:link[rel="canonical"]@href"#),
+        "the value came back, so its provenance does too"
+    );
+}

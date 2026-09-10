@@ -57,6 +57,11 @@ pub struct Domain {
     pub title: Option<String>,
     pub enabled: bool,
     pub tags: Vec<String>,
+    /// How many distinct objects this site's URIs found. Derived per read from
+    /// the `found` edges, never stored: summing the URIs' own counts counted a
+    /// story every section feed carries once per feed.
+    #[serde(default)]
+    pub object_count: u64,
     /// The language this site publishes in, as a BCP-47 tag: `en`, `fr`,
     /// `pt-BR`.
     ///
@@ -737,8 +742,9 @@ pub struct Object {
     /// the object migration for why that name was chosen.
     pub kind: String,
     /// Natural identity, unique across the table. For an article this is the
-    /// content fingerprint the `fingerprint` stage computes, which is what makes
-    /// deduplication work exactly as it did.
+    /// item's key — `rssa_plugins::item::key`, computed from the normalized
+    /// item before the pipeline — and for a promoted object the identity its
+    /// type composes.
     pub key: String,
     /// Every declared property, bound and unbound alike.
     #[serde(default)]

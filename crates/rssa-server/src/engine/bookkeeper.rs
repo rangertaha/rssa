@@ -8,7 +8,8 @@
 //! What it maintains:
 //!
 //! * a `run` record per fetch, opened on `RunStarted` and closed on `RunFinished`
-//! * each URI's `status`, `last_run`, `last_error` and `object_count`
+//! * each URI's `status`, `last_run` and `last_error` — not its
+//!   `object_count`, which is the number of `found` edges, read per read
 //! * the exponential backoff that stops a broken feed being hammered
 
 use chrono::Utc;

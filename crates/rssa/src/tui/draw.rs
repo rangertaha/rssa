@@ -486,7 +486,16 @@ fn domains_table(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows: Vec<[Cell; _]> = groups
         .iter()
         .map(|(host, feeds)| {
-            let objects: u64 = feeds.iter().map(|f| f.object_count).sum();
+            // The site's own count where there is a site record: distinct
+            // objects its feeds found. Summing the feeds counted a story every
+            // section feed carries once each. The orphan row has no record,
+            // and the sum is the best it can say.
+            let objects: u64 = app
+                .domains
+                .iter()
+                .find(|d| d.host == *host)
+                .map(|d| d.object_count)
+                .unwrap_or_else(|| feeds.iter().map(|f| f.object_count).sum());
             let failing = feeds.iter().filter(|f| f.status.is_unhealthy()).count();
 
             [
@@ -1147,7 +1156,7 @@ fn confirm_overlay(frame: &mut Frame, confirm: &Confirm, area: Rect) {
         ],
         Confirm::DeleteFeed { url, .. } => vec![
             Line::from(Span::styled(
-                "Delete this feed and every object it produced?",
+                "Delete this feed and every object only it found?",
                 Style::default().fg(Color::White),
             )),
             Line::from(""),

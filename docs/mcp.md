@@ -93,8 +93,8 @@ can ask before running them:
 
 | Tool | What it does |
 |---|---|
-| `remove_feed` | Stop tracking a feed **and delete its stored objects** |
-| `remove_domain` | Remove a site, every feed beneath it and all their objects |
+| `remove_feed` | Stop tracking a feed **and delete the objects only it found** — one another feed also found, or an article elsewhere still links to, stays |
+| `remove_domain` | Remove a site and every feed beneath it, and the objects only those feeds found |
 | `remove_topic` | Delete a topic and take it off every object carrying it |
 
 ## Errors

@@ -72,4 +72,16 @@ TopicFreq {
 	topic  Topic
 }
 
-	
+# relationship classification
+RelMapper {
+	valid   bool
+
+	# Filters
+	domain	Domain
+	uri 	URL
+	topics  []TopicFreq
+
+	# Mapping
+	input   string
+	target  Object
+}
