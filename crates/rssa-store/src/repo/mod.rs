@@ -102,6 +102,52 @@ pub(crate) fn uri_dependents(predicate: &str) -> String {
         .collect()
 }
 
+/// Delete, from the objects in `candidates`, those that nothing holds.
+///
+/// An object is held by a `found` edge (a URI's crawl reached it) or by a
+/// `link` from another object (an article's `authored_by` to the person it
+/// named). Both are checked, in two passes: deleting an article in the first
+/// releases the person it linked to, and the second pass takes them. Two is
+/// as deep as anything rssa writes links — promotion goes one hop — and a
+/// deeper chain an agent asserted leaves its far end unreferenced rather than
+/// wrongly deleted, which is the safe side.
+///
+/// Both cascades route through here rather than each keeping a copy of the
+/// rule: `Uris::delete` and `Domains::delete_cascade` had already drifted
+/// once, and the second was written with a `DELETE … WHERE in IN $ids` that
+/// silently deletes nothing. `$candidates` must be a `LET` variable holding
+/// an array of object ids; the statements it expands to are meant for
+/// `atomic`.
+pub(crate) fn sweep_unheld(candidates: &str) -> String {
+    // The candidates and what they link to. A person the deleted feed's
+    // article named may have been found by a feed deleted earlier and kept
+    // then only because this article linked to them — so the article going
+    // is what releases them, and they must be looked at now.
+    //
+    // `SELECT … FROM link WHERE in IN …` rather than a `->link->` traversal:
+    // the traversal spelling is what `the_catalog_gate_is_the_only_door`
+    // fences off to the links repository, and a text scan cannot tell a read
+    // from a write. (A `SELECT` with `in IN $array` does return the right
+    // rows; it is `DELETE` with that predicate that silently does nothing.)
+    let mut out = format!(
+        "LET $reach = array::distinct(array::concat(
+             {candidates},
+             (SELECT VALUE out FROM link WHERE in IN {candidates})));
+"
+    );
+    for pass in 0..2 {
+        out.push_str(&format!(
+            "LET $unheld{pass} = (SELECT VALUE id FROM $reach
+                 WHERE array::len(<-found<-uri) = 0 AND array::len(<-link) = 0);
+             {edges}
+             DELETE object WHERE id IN $unheld{pass};
+",
+            edges = edges_touching(&format!("IN $unheld{pass}")),
+        ));
+    }
+    out
+}
+
 /// Wrap dependent statements so they commit together or not at all.
 ///
 /// SurrealDB runs each statement of a multi-statement query in **its own
@@ -413,19 +459,58 @@ mod cascade_behaviour {
     /// fixed it and the `FOR` loops in the cascades can go.
     #[tokio::test]
     async fn an_edge_delete_by_membership_of_in_deletes_nothing() {
+        use rssa_core::entity::PropertyValue;
+        use rssa_core::model::FetchableUrl;
+        use std::collections::BTreeMap;
+
         let store = Store::memory().await.expect("an in-memory store");
+        let url = url::Url::parse("https://x.example/a").expect("a url");
+        let uri = store
+            .uris()
+            .create(
+                &FetchableUrl::of(&url).expect("fetchable"),
+                vec!["feed".into()],
+                vec!["@hourly".into()],
+                None,
+                Default::default(),
+            )
+            .await
+            .expect("creating a uri");
+        // Through the one door, as every object is; `insert` sights it from
+        // the URI, which is the `found` edge under measurement.
+        let typed = store
+            .types()
+            .object(
+                "article",
+                BTreeMap::from([
+                    ("title".to_string(), PropertyValue::Text("t".into())),
+                    (
+                        "url".to_string(),
+                        PropertyValue::Text("https://x.example/a".into()),
+                    ),
+                ]),
+            )
+            .expect("a valid article");
+        store
+            .objects()
+            .insert(
+                &typed,
+                &super::Stored {
+                    uri: &uri.id,
+                    key: "k",
+                    provenance: &[],
+                    property_source: &BTreeMap::new(),
+                    extra: &BTreeMap::new(),
+                },
+            )
+            .await
+            .expect("storing")
+            .expect("a new key stores");
+
         let mut res = store
             .db()
             .query(
-                "CREATE domain:x SET host = 'x.example', enabled = true, created_at = time::now();
-                 CREATE uri:a SET url = 'https://x.example/a', domain = domain:x,
-                     downloaders = [], schedules = [], config = {}, extract_rules = [],
-                     enabled = true, created_at = time::now(), updated_at = time::now(),
-                     status = 'new', object_count = 0, failure_count = 0;
-                 CREATE object:o SET kind = 'article', key = 'k', title = 't', url = 'u',
-                     fetched_at = time::now();
-                 RELATE uri:a->found->object:o;
-                 LET $ids = (SELECT VALUE id FROM uri WHERE domain = domain:x);
+                "LET $ids = (SELECT VALUE id FROM uri);
                  DELETE found WHERE in IN $ids;
                  SELECT count() FROM found GROUP ALL;
                  FOR $u IN $ids { DELETE found WHERE in = $u; };
@@ -435,8 +520,8 @@ mod cascade_behaviour {
             .expect("running");
         let errors = crate::repo::failures(res.take_errors());
         assert!(errors.is_empty(), "{errors:?}");
-        let after_membership: Vec<serde_json::Value> = res.take(6).expect("count");
-        let after_loop: Vec<serde_json::Value> = res.take(8).expect("count");
+        let after_membership: Vec<serde_json::Value> = res.take(2).expect("count");
+        let after_loop: Vec<serde_json::Value> = res.take(4).expect("count");
         let count = |v: &[serde_json::Value]| v.first().and_then(|o| o["count"].as_i64());
         assert_eq!(
             count(&after_membership),

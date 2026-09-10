@@ -287,19 +287,23 @@ pub struct Stored<'a> {
     pub key: &'a str,
     /// Which downloaders contributed, after the merge.
     pub provenance: &'a [String],
-    /// Which rule wrote each property, as `ruleset/rule`.
+    /// Which rule wrote each property, as `kind:selector`.
     pub property_source: &'a BTreeMap<String, String>,
     /// Untyped plugin scratch, kept apart from the declared properties.
     pub extra: &'a BTreeMap<String, serde_json::Value>,
 }
 
-/// What [`Objects::upsert`] did.
+/// What [`Objects::upsert`] did to the object.
 ///
 /// Three outcomes and not two, because the caller has a different job for each:
 /// a merge that adds an `author` the feed never had must be promoted into a
 /// `person`, and a merge that changed nothing must not be — promoting it again
 /// is two lookups and two no-op relates per contribution, on the crawl's
 /// budget, to reach the state it is already in.
+///
+/// Separate from whether the object is new TO THIS URI, which `upsert` also
+/// reports: a story a second feed carries is `Unchanged` for the object and
+/// new for the feed, and it is the second answer a feed's counter follows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Upserted {
     /// A new object.
@@ -443,26 +447,50 @@ impl Objects<'_> {
     /// reason this is an edge — one story carried by two feeds, one person
     /// named on three sites — and the thing a URI's deletion follows to decide
     /// whether an object goes with it or is still held by someone else.
-    pub async fn sight(&self, uri: &UriId, object: &ObjectId) -> Result<()> {
-        self.store
+    ///
+    /// Returns whether the edge is NEW — this URI had not found the object
+    /// before. That is what a URI's `object_count` counts: the objects it
+    /// found, whoever created them, which is the same set retention brings
+    /// the counter down by. Counting only what a URI created left a second
+    /// feed's counter going negative-then-clamped when a shared story was
+    /// pruned.
+    pub async fn sight(&self, uri: &UriId, object: &ObjectId) -> Result<bool> {
+        let now = Datetime::from(chrono::Utc::now());
+        let mut res = self
+            .store
             .db()
             .query(
                 "INSERT RELATION INTO found {
                      in: type::record($utb, $uid),
                      out: type::record($otb, $oid),
                      first_seen: $now, last_seen: $now
-                 } ON DUPLICATE KEY UPDATE last_seen = $now",
+                 } ON DUPLICATE KEY UPDATE last_seen = $now
+                 RETURN first_seen",
             )
             .bind(("utb", table::URI))
             .bind(("uid", uri.0.clone()))
             .bind(("otb", table::OBJECT))
             .bind(("oid", object.0.clone()))
-            .bind(("now", Datetime::from(chrono::Utc::now())))
+            .bind(("now", now))
             .await
-            .map_err(|e| db_err("recording where an object was found", e))?
-            .check()
             .map_err(|e| db_err("recording where an object was found", e))?;
-        Ok(())
+        let errors = crate::repo::failures(res.take_errors());
+        if !errors.is_empty() {
+            return Err(db_err(
+                "recording where an object was found",
+                crate::repo::failure_message(&errors),
+            ));
+        }
+        #[derive(SurrealValue)]
+        struct Seen {
+            first_seen: Datetime,
+        }
+        let rows: Vec<Seen> = res
+            .take(0)
+            .map_err(|e| db_err("recording where an object was found", e))?;
+        // A new edge has `first_seen == now`; a revisited one keeps the first
+        // sighting and only `last_seen` moved.
+        Ok(rows.first().is_some_and(|r| r.first_seen == now))
     }
 
     pub async fn get(&self, id: &ObjectId) -> Result<Option<Object>> {
@@ -1086,13 +1114,17 @@ impl Objects<'_> {
     /// Returns the id and what actually happened — see [`Upserted`], and note
     /// that the caller needs all three: a merge that ADDS an author has to be
     /// promoted, and one that changed nothing must not be.
+    ///
+    /// Returns the object, what happened to it, and whether `about.uri` had
+    /// found it before — `true` for a new object, and for one another URI
+    /// stored that this one is reaching for the first time.
     pub async fn upsert(
         &self,
         typed: &TypedObject,
         about: &Stored<'_>,
-    ) -> Result<(ObjectId, Upserted)> {
+    ) -> Result<(ObjectId, Upserted, bool)> {
         if let Some(id) = self.insert(typed, about).await? {
-            return Ok((id, Upserted::Created));
+            return Ok((id, Upserted::Created, true));
         }
 
         // Lost the race, or genuinely a second contribution. Either way the row
@@ -1114,14 +1146,14 @@ impl Objects<'_> {
         // feed carrying a story the first already stored, or the article page
         // a feed linked to — the object gains a source, and it is that edge
         // which later keeps it alive when the first URI is deleted.
-        self.sight(about.uri, &existing).await?;
+        let newly_found = self.sight(about.uri, &existing).await?;
 
         let mut properties = current.properties.clone();
         rssa_core::merge::merge_properties(&mut properties, typed.properties().clone());
         if properties == current.properties {
             // Nothing new. The common case on a re-poll, and worth not writing:
             // an UPDATE here would touch every row of every feed on every hour.
-            return Ok((existing, Upserted::Unchanged));
+            return Ok((existing, Upserted::Unchanged, newly_found));
         }
 
         let catalog = self.store.types();
@@ -1158,7 +1190,7 @@ impl Objects<'_> {
             .check()
             .map_err(|e| db_err("merging into an object", e))?;
 
-        Ok((existing, Upserted::Merged))
+        Ok((existing, Upserted::Merged, newly_found))
     }
 
     /// Delete one object and every edge touching it.

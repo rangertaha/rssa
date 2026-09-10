@@ -485,17 +485,23 @@ impl Store {
                     // export that carries both a new type and its objects
                     // refuses every one of them.
                     match self.import_object(&catalog, &o).await {
-                        Ok(Some(found_by)) => {
-                            report.objects_created += 1;
+                        Ok(imported) => {
+                            if imported.created {
+                                report.objects_created += 1;
+                            } else {
+                                report.objects_updated += 1;
+                            }
                             // Counted per URI and applied in one write at the
                             // end, not once per object: a two-thousand-site
                             // import would otherwise contend on the same few
-                            // URI rows for every article it carried.
-                            for url in found_by {
+                            // URI rows for every article it carried. Every
+                            // URI that newly found the object, whether the
+                            // object itself is new — that is what the counter
+                            // means.
+                            for url in imported.newly_found {
                                 *counted.entry(url).or_insert(0) += 1;
                             }
                         }
-                        Ok(None) => report.objects_updated += 1,
                         Err(e) => report.skipped.push(format!("object `{}`: {e}", o.key)),
                     }
                 }
@@ -515,6 +521,13 @@ impl Store {
                 ))
             })?;
             self.catalog().write(&catalog).await?;
+            // The snapshot every later write validates against — the links
+            // below, and every crawl until the next restart. Without this a
+            // relationship the stream declared was written to the database
+            // and refused by `apply_links` ten lines later, and objects of a
+            // type the stream declared were refused at the store until the
+            // daemon was restarted.
+            self.reload_catalog().await?;
         }
 
         self.apply_parents(&parents, &mut report).await;
@@ -534,11 +547,7 @@ impl Store {
         &self,
         catalog: &rssa_core::entity::Catalog,
         record: &ObjectRecord,
-    ) -> Result<Option<Vec<String>>> {
-        if self.objects().id_by_key(&record.key).await?.is_some() {
-            return Ok(None);
-        }
-
+    ) -> Result<Imported> {
         // Which URIs found it, of the ones this installation tracks. An
         // object is not specific to a website, so one whose sites are not all
         // here is imported with the sites that are — and one whose sites are
@@ -558,10 +567,27 @@ impl Store {
                 "no uri: an object must say which URI found it".into()
             } else {
                 format!(
-                    "none of the uris that found it are tracked here: {}",
+                    "the uris that found it are not tracked here: {}",
                     record.uris.join(", ")
                 )
             }));
+        }
+
+        // Already here: it gains the sources the file says found it, and
+        // nothing else. Before this the object was skipped whole, so a file
+        // saying a second feed carried it left the object held by the first
+        // alone — and deleted with it.
+        if let Some(id) = self.objects().id_by_key(&record.key).await? {
+            let mut newly_found = Vec::new();
+            for (url, uri) in &found_by {
+                if self.objects().sight(uri, &id).await? {
+                    newly_found.push(url.clone());
+                }
+            }
+            return Ok(Imported {
+                created: false,
+                newly_found,
+            });
         }
 
         let mut properties = std::collections::BTreeMap::new();
@@ -596,7 +622,10 @@ impl Store {
             // Another writer got there between the check and the insert. The
             // unique index settled it, which is the whole reason the check is
             // not the guarantee.
-            return Ok(None);
+            return Ok(Imported {
+                created: false,
+                newly_found: Vec::new(),
+            });
         };
         for (_, uri) in &found_by[1..] {
             self.objects().sight(uri, &id).await?;
@@ -616,7 +645,10 @@ impl Store {
             self.objects().add_topic(&id, &topic, false, 1.0).await?;
         }
 
-        Ok(Some(found_by.into_iter().map(|(url, _)| url).collect()))
+        Ok(Imported {
+            created: true,
+            newly_found: found_by.into_iter().map(|(url, _)| url).collect(),
+        })
     }
 
     /// Raise each URI's object counter by what the import gave it.
@@ -956,4 +988,12 @@ fn type_def(t: &TypeRecord) -> std::result::Result<rssa_core::entity::TypeDef, S
             .map(property_def)
             .collect::<std::result::Result<Vec<_>, _>>()?,
     })
+}
+
+/// What importing one object record did.
+struct Imported {
+    /// A new object, rather than one already here.
+    created: bool,
+    /// The URLs of the URIs that had not found the object before this import.
+    newly_found: Vec<String>,
 }

@@ -56,6 +56,17 @@ async fn store_from(
     key: &str,
     properties: BTreeMap<String, PropertyValue>,
 ) -> (ObjectId, Upserted) {
+    let (id, outcome, _) = store_from_counting(store, from, key, properties).await;
+    (id, outcome)
+}
+
+/// As [`store_from`], and whether `from` had found the object before.
+async fn store_from_counting(
+    store: &Store,
+    from: &UriId,
+    key: &str,
+    properties: BTreeMap<String, PropertyValue>,
+) -> (ObjectId, Upserted, bool) {
     let typed = store
         .types()
         .object("article", properties)
@@ -481,4 +492,116 @@ async fn a_prune_brings_every_finders_counter_down() {
             "{from} counted the story and lost it"
         );
     }
+}
+
+#[tokio::test]
+async fn a_person_promoted_by_one_feed_survives_while_an_article_another_carries_names_them() {
+    // The section feed carries the same article the main feed stored. Its
+    // contribution is `Unchanged`, so nothing is promoted again and the
+    // person keeps ONE `found` edge — the main feed's. Deleting the main
+    // feed removed the person while the article, held by the section feed,
+    // survived with a byline and no person behind it. An object a surviving
+    // object links to is held, and stays.
+    let store = Store::memory().await.expect("a store");
+    let main = uri(&store, "https://example.com/feed.xml").await;
+    let section = uri(&store, "https://example.com/politics/feed.xml").await;
+
+    let properties = article("A story", "https://example.com/s", Some("Jane Smith"));
+    let (story, _) = store_from(&store, &main.id, "s", properties.clone()).await;
+    let about = Stored {
+        uri: &main.id,
+        key: "s",
+        provenance: &[],
+        property_source: &BTreeMap::new(),
+        extra: &BTreeMap::new(),
+    };
+    let promoted = store
+        .promotions()
+        .apply(&story, "article", &properties, &about)
+        .await;
+    assert!(promoted.refused.is_empty(), "{:?}", promoted.refused);
+    // The section feed: the same story, nothing new, no promotion.
+    let (_, outcome) = store_from(&store, &section.id, "s", properties.clone()).await;
+    assert_eq!(outcome, Upserted::Unchanged);
+
+    let people = |store: &Store| {
+        let store = store.clone();
+        async move {
+            store
+                .objects()
+                .list(&ObjectFilter {
+                    kind: Some("person".into()),
+                    ..Default::default()
+                })
+                .await
+                .expect("listing people")
+        }
+    };
+    assert_eq!(people(&store).await.len(), 1);
+    assert_eq!(
+        people(&store).await[0].sources,
+        vec![main.id.clone()],
+        "the premise: only the main feed's crawl reached the person"
+    );
+
+    store
+        .uris()
+        .delete(&main.id)
+        .await
+        .expect("deleting the main feed");
+
+    let kept = store
+        .objects()
+        .get(&story)
+        .await
+        .expect("reading")
+        .expect("the section feed still holds the article");
+    assert_eq!(kept.sources, vec![section.id.clone()]);
+    assert_eq!(
+        people(&store).await.len(),
+        1,
+        "the article links to the person, and the article survived"
+    );
+    let links = store.links().out_of(&story).await.expect("edges");
+    assert_eq!(links.len(), 1, "and the edge between them is intact");
+
+    store
+        .uris()
+        .delete(&section.id)
+        .await
+        .expect("deleting the last feed");
+    assert!(
+        people(&store).await.is_empty(),
+        "with the article gone nothing holds the person"
+    );
+}
+
+#[tokio::test]
+async fn a_feed_counts_what_it_found_not_what_it_created() {
+    // `object_count` is raised by what a run stored and lowered by what
+    // retention pruned, and the two must count the same set. Raising it only
+    // for objects a feed CREATED left a feed that merely re-sighted a shared
+    // story losing a count it never gained.
+    let store = Store::memory().await.expect("a store");
+    let main = uri(&store, "https://example.com/feed.xml").await;
+    let section = uri(&store, "https://example.com/politics/feed.xml").await;
+    let story = article("Shared", "https://example.com/1", None);
+
+    let (_, _, new_to_main) = store_from_counting(&store, &main.id, "k", story.clone()).await;
+    assert!(new_to_main, "a created object is new to its creator");
+
+    let (_, outcome, new_to_section) =
+        store_from_counting(&store, &section.id, "k", story.clone()).await;
+    assert_eq!(outcome, Upserted::Unchanged, "the object did not change");
+    assert!(
+        new_to_section,
+        "but the section feed had not found it before, and that is what its \
+         counter counts"
+    );
+
+    let (_, _, again) = store_from_counting(&store, &section.id, "k", story).await;
+    assert!(
+        !again,
+        "the second time it is a duplicate for the section feed"
+    );
 }

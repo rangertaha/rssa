@@ -93,14 +93,19 @@ impl Exporter for StoreExporter {
                 )
                 .await
             {
-                Ok((id, outcome)) => {
+                Ok((id, outcome, newly_found)) => {
                     use rssa_store::repo::Upserted;
-                    match outcome {
-                        Upserted::Created => report.exported += 1,
-                        // Counted as duplicates for the run's accounting — no
-                        // new ITEM arrived — though a merge did change the
-                        // object. The report is about items, not writes.
-                        Upserted::Merged | Upserted::Unchanged => report.duplicates += 1,
+                    // New TO THIS URI, not new to the database. A story the
+                    // section feed carries after the main feed stored it is
+                    // `Unchanged` for the object and new for the section feed
+                    // — it appears in that feed's listing, and it is what the
+                    // feed's `object_count` counts, since retention brings
+                    // the counter down by exactly the objects the feed found.
+                    // Counting only creations left that counter short.
+                    if newly_found {
+                        report.exported += 1;
+                    } else {
+                        report.duplicates += 1;
                     }
 
                     // Nothing changed, so nothing to promote. Skipping this is

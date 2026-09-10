@@ -413,16 +413,13 @@ impl<'a> Domains<'a> {
                      LET $mine = array::distinct(array::flatten(
                          (SELECT VALUE ->found->object FROM $doomed)));
                      FOR $u IN $doomed {{ DELETE found WHERE in = $u; }};
-                     LET $objects = (SELECT VALUE id FROM $mine
-                                     WHERE array::len(<-found<-uri) = 0);
-                     {edges}
-                     DELETE object WHERE id IN $objects;
+                     {sweep}
                      {dependents}
                      UPDATE uri SET parent = NONE WHERE parent IN $doomed;
                      DELETE uri WHERE domain = type::record($tb, $id);
                      DELETE type::record($tb, $id);
                      RETURN $doomed;",
-                    edges = crate::repo::edges_touching("IN $objects"),
+                    sweep = crate::repo::sweep_unheld("$mine"),
                     dependents = crate::repo::uri_dependents("IN $doomed"),
                 ),
             ))

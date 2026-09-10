@@ -808,3 +808,149 @@ async fn a_domains_tags_survive() {
          losing them makes the seed's whole classification invisible."
     );
 }
+
+#[tokio::test]
+async fn a_relationship_the_stream_declares_is_usable_for_the_links_that_follow_it() {
+    // The catalog the stream built was written to the database and the
+    // in-memory snapshot was not refreshed, so `apply_links` — ten lines
+    // later — validated the file's edges against the catalog the
+    // installation started with and refused every relationship the file had
+    // just declared. The running server kept doing the same until restart.
+    let source = with_a_graph().await;
+    let mut records = export(&source, Selection::all()).await;
+
+    let cites = rssa_core::portable::RelationRecord {
+        order: 9,
+        name: "cites".into(),
+        label: None,
+        plural: None,
+        description: None,
+        from: "article".into(),
+        object: "article".into(),
+        required: false,
+        cardinality: None,
+        from_property: None,
+        properties: vec![],
+    };
+    let second = rssa_core::portable::ObjectRecord {
+        key: "key-cited".into(),
+        type_name: "article".into(),
+        uris: vec!["https://example.com/feed.xml".into()],
+        properties: BTreeMap::from([
+            ("title".to_string(), serde_json::json!("The cited story")),
+            (
+                "url".to_string(),
+                serde_json::json!("https://example.com/2"),
+            ),
+        ]),
+        property_source: BTreeMap::new(),
+        topics: vec![],
+        fetched_at: None,
+    };
+    let link = rssa_core::portable::LinkRecord {
+        relation: "cites".into(),
+        from: "key-article".into(),
+        to: "key-cited".into(),
+        properties: BTreeMap::new(),
+    };
+    // Dependency order: the relationship before the objects, the objects
+    // before the link.
+    let at = records
+        .iter()
+        .position(|r| matches!(r, Record::Object(_)))
+        .expect("objects in the stream");
+    records.insert(at, Record::Relation(cites));
+    records.push(Record::Object(second));
+    records.push(Record::Link(link));
+
+    let destination = store().await;
+    let report = destination.import(records).await.expect("importing");
+
+    assert_eq!(report.relations_created, 1);
+    assert!(
+        report.skipped.iter().all(|s| !s.contains("cites")),
+        "a relationship the stream declared must be usable by the links that \
+         follow it in the same stream: {:?}",
+        report.skipped
+    );
+    assert!(
+        destination
+            .types()
+            .relation_of("article", "cites")
+            .is_some(),
+        "and the running catalog knows it without a restart"
+    );
+}
+
+#[tokio::test]
+async fn an_import_adds_a_source_to_an_object_already_here() {
+    // The object is here, found by one feed; the file says a second feed
+    // carried it too. Skipping the object whole left it held by the first
+    // feed alone — and deleted with it, though the file said otherwise.
+    let source = with_a_graph().await;
+    let records = export(&source, Selection::all()).await;
+
+    let destination = store().await;
+    destination
+        .import(records.clone())
+        .await
+        .expect("the first import");
+
+    // A second feed, here and in the file, that also found the article.
+    let other = Url::parse("https://example.com/politics/feed.xml").expect("url");
+    let other = destination
+        .uris()
+        .create(
+            &rssa_core::model::FetchableUrl::of(&other).expect("fetchable"),
+            vec!["feed".into()],
+            vec![],
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("a second feed");
+    let records: Vec<Record> = records
+        .into_iter()
+        .map(|r| match r {
+            Record::Object(mut o) if o.key == "key-article" => {
+                o.uris.push("https://example.com/politics/feed.xml".into());
+                Record::Object(o)
+            }
+            other => other,
+        })
+        .collect();
+
+    let report = destination
+        .import(records)
+        .await
+        .expect("the second import");
+    assert_eq!(report.objects_created, 0);
+
+    let article = destination
+        .objects()
+        .id_by_key("key-article")
+        .await
+        .expect("looking up")
+        .expect("the article");
+    let sources = destination
+        .objects()
+        .get(&article)
+        .await
+        .expect("reading")
+        .expect("the article")
+        .sources;
+    assert!(
+        sources.contains(&other.id),
+        "the second feed now holds the article too: {sources:?}"
+    );
+    let counted = destination
+        .uris()
+        .get(&other.id)
+        .await
+        .expect("fetching")
+        .expect("the feed");
+    assert_eq!(
+        counted.object_count, 1,
+        "and its counter says so, since that is what the counter counts"
+    );
+}

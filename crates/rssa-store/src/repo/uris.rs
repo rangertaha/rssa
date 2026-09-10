@@ -628,7 +628,7 @@ impl<'a> Uris<'a> {
     ///
     /// # Which objects go with it
     ///
-    /// The ones **only this URI found**. Where an object was found is a
+    /// The ones **nothing else holds**. Where an object was found is a
     /// `found` edge, and an object has one per URI whose crawl reached it: a
     /// story carried by two feeds, a person named in bylines on two sites.
     /// Deleting one of those URIs removes its edge and keeps the object,
@@ -637,6 +637,14 @@ impl<'a> Uris<'a> {
     /// previous version of this had to guess at — it never deleted a promoted
     /// person at all, for fear of taking somebody else's byline with it, and
     /// left the ones nobody else had for a sweep that did not exist.
+    ///
+    /// A `link` holds too. A person this URI's crawl promoted, from an
+    /// article another feed also carries, has one `found` edge — the second
+    /// feed's contribution was `Unchanged` and promoted nothing — and the
+    /// article's `authored_by` edge is what says they are still wanted. So an
+    /// object goes only when no URI found it AND no surviving object links to
+    /// it, in two passes: the second catches what the first pass's deletions
+    /// released, which is as deep as promotion ever links.
     pub async fn delete(&self, id: &UriId) -> Result<()> {
         self.store
             .db()
@@ -651,14 +659,11 @@ impl<'a> Uris<'a> {
                 "LET $mine = (SELECT VALUE out FROM found
                               WHERE in = type::record($tb, $id));
                  DELETE found WHERE in = type::record($tb, $id);
-                 LET $doomed = (SELECT VALUE id FROM $mine
-                                WHERE array::len(<-found<-uri) = 0);
-                 {edges}
-                 DELETE object WHERE id IN $doomed;
+                 {sweep}
                  {dependents}
                  UPDATE uri SET parent = NONE WHERE parent = type::record($tb, $id);
                  DELETE type::record($tb, $id);",
-                edges = crate::repo::edges_touching("IN $doomed"),
+                sweep = crate::repo::sweep_unheld("$mine"),
                 dependents = crate::repo::uri_dependents("= type::record($tb, $id)"),
             )))
             .bind(("tb", table::URI))
