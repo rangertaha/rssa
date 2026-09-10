@@ -56,6 +56,7 @@ fn what_extract_writes_is_what_fields_reads() {
     let mut batch = Batch {
         run_id: uuid::Uuid::nil(),
         uri: rssa_core::model::UriId::new("u"),
+        domain: rssa_core::model::DomainId::new("d"),
         objects: vec![object],
         stats: Default::default(),
         partial_error: None,

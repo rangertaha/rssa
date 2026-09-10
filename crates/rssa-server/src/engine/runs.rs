@@ -257,7 +257,7 @@ impl Assembly {
         let duplicates = drop_stored(store, &source, &mut extracted).await;
         let mut items: Vec<Object> = extracted
             .into_iter()
-            .map(|each| to_object(each, &source, &domain, now, &catalog))
+            .map(|each| to_object(each, now, &catalog))
             .collect();
 
         // The site's own language, when it has one, before the pipeline runs.
@@ -337,7 +337,7 @@ impl Assembly {
             return;
         }
 
-        let mut batch = Batch::new(run_id, source, items);
+        let mut batch = Batch::new(run_id, source, domain, items);
         batch.stats.found = found;
         batch.stats.merged = merged_count;
         batch.stats.duplicates = duplicates;
@@ -684,17 +684,17 @@ pub fn modified_at(
 /// `to_object` with the crawl's context stubbed out, for tests.
 ///
 /// The mapping from a feed item to an article is what these assert, and a URI
-/// id, a domain id and a clock are three things a test would have to invent to
-/// reach it — inventions that then read as part of what is being tested.
+/// id and a clock are two things a test would have to invent to reach it —
+/// inventions that then read as part of what is being tested.
 pub fn object_for_test(raw: RawItem) -> Object {
     let now = chrono::Utc::now();
     let catalog = rssa_core::entity::default_catalog();
-    let uri = UriId::new("u");
     let mut extracted = extract_all(vec![("test".to_string(), vec![raw])], &catalog, now)
         .pop()
         .expect("one item in, one out");
-    extracted.key = rssa_plugins::item::key(&extracted.item, &uri, &Identity::default());
-    to_object(extracted, &uri, &DomainId::new("d"), now, &catalog)
+    extracted.key =
+        rssa_plugins::item::key(&extracted.item, &UriId::new("u"), &Identity::default());
+    to_object(extracted, now, &catalog)
 }
 
 /// A downloader's fixed vocabulary, as an item.
@@ -791,21 +791,14 @@ fn to_item(raw: RawItem, catalog: &Catalog, now: chrono::DateTime<Utc>) -> Item 
 /// replace properties outright. Validating now would check a half-made thing.
 /// The catalog gate is at the STORE, which is the last point where anything
 /// can be written and therefore the only one where the check has to hold.
-fn to_object(
-    extracted: Extracted,
-    uri: &UriId,
-    domain: &DomainId,
-    now: chrono::DateTime<Utc>,
-    catalog: &Catalog,
-) -> Object {
+fn to_object(extracted: Extracted, now: chrono::DateTime<Utc>, catalog: &Catalog) -> Object {
     let Extracted {
         item,
         key,
         downloader,
         extra,
     } = extracted;
-    let built =
-        rssa_plugins::item::transform(&item, catalog, rssa_plugins::item::Origin { uri, domain });
+    let built = rssa_plugins::item::transform(&item, catalog);
 
     if !built.unknown.is_empty() {
         // A downloader producing a key the type has no place for. Not fatal —
@@ -849,7 +842,7 @@ mod contributions_are_not_folded_here {
     //! implementation, exercised by every path rather than by one of them.
 
     use super::{extract_all, to_object};
-    use rssa_core::model::{DomainId, Object, RawItem, UriId};
+    use rssa_core::model::{Object, RawItem, UriId};
     use rssa_plugins::item::Identity;
 
     fn item(url: &str, content: Option<&str>) -> RawItem {
@@ -870,7 +863,7 @@ mod contributions_are_not_folded_here {
             .into_iter()
             .map(|mut e| {
                 e.key = rssa_plugins::item::key(&e.item, &uri, &Identity::default());
-                to_object(e, &uri, &DomainId::new("d"), now, &catalog)
+                to_object(e, now, &catalog)
             })
             .collect()
     }

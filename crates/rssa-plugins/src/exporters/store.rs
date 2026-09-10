@@ -84,8 +84,7 @@ impl Exporter for StoreExporter {
                 .upsert(
                     &typed,
                     &rssa_store::repo::Stored {
-                        uri: &object.uri,
-                        domain: &object.domain,
+                        uri: &batch.uri,
                         key: &object.key,
                         provenance: &object.provenance,
                         property_source: &object.property_source,
@@ -129,8 +128,7 @@ impl Exporter for StoreExporter {
                             &object.kind,
                             &object.properties,
                             &rssa_store::repo::Stored {
-                                uri: &object.uri,
-                                domain: &object.domain,
+                                uri: &batch.uri,
                                 key: &object.key,
                                 provenance: &object.provenance,
                                 property_source: &object.property_source,

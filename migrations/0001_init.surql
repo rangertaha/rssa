@@ -117,7 +117,6 @@ DEFINE TABLE object SCHEMAFULL;
 DEFINE FIELD author ON object TYPE none | string;
 DEFINE FIELD categories ON object TYPE array<string> DEFAULT [];
 DEFINE FIELD content ON object TYPE none | string;
-DEFINE FIELD domain ON object TYPE record<domain>;
 DEFINE FIELD extra ON object TYPE object FLEXIBLE DEFAULT {  };
 DEFINE FIELD fetched_at ON object TYPE datetime DEFAULT time::now();
 DEFINE FIELD key ON object TYPE string ASSERT $value != '';
@@ -131,14 +130,28 @@ DEFINE FIELD read ON object TYPE bool DEFAULT false;
 DEFINE FIELD starred ON object TYPE bool DEFAULT false;
 DEFINE FIELD summary ON object TYPE none | string;
 DEFINE FIELD title ON object TYPE string DEFAULT '';
-DEFINE FIELD uri ON object TYPE record<uri>;
 DEFINE FIELD url ON object TYPE string DEFAULT '';
 DEFINE INDEX object_fetched ON object FIELDS fetched_at;
 DEFINE INDEX object_key ON object FIELDS key UNIQUE;
 DEFINE INDEX object_kind ON object FIELDS kind;
 DEFINE INDEX object_search_summary ON object FIELDS summary FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
 DEFINE INDEX object_search_title ON object FIELDS title FULLTEXT ANALYZER rssa_en BM25(1.2,0.75) HIGHLIGHTS;
-DEFINE INDEX object_uri_pub ON object FIELDS uri, published_at;
+
+-- Where an object was FOUND: which URIs' crawls produced or reached it.
+--
+-- An edge and not a column, because an object is not specific to a website.
+-- One story is carried by a publisher's main feed and its section feed; one
+-- person is named in bylines on three sites. A `record<uri>` on the object
+-- could hold one of those, and the others were either lost or made a second
+-- copy. The edge holds them all, and it is what a URI's deletion follows:
+-- an object it alone found goes with it, one another URI also found stays.
+DEFINE TABLE found TYPE RELATION IN uri OUT object SCHEMAFULL;
+DEFINE FIELD first_seen ON found TYPE datetime DEFAULT time::now();
+DEFINE FIELD last_seen ON found TYPE datetime DEFAULT time::now();
+DEFINE INDEX found_edge ON found FIELDS in, out UNIQUE;
+-- `in, first_seen`: the per-feed listing is "what this URI found, most
+-- recently first", and this is the index that serves it.
+DEFINE INDEX found_seen ON found FIELDS in, first_seen;
 
 DEFINE TABLE link TYPE RELATION IN object OUT object SCHEMAFULL;
 DEFINE FIELD created_at ON link TYPE datetime DEFAULT time::now();

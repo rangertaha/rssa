@@ -53,6 +53,7 @@ fn batch(objects: Vec<Object>) -> Batch {
     Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new("u"),
+        domain: rssa_core::model::DomainId::new("d"),
         objects,
         stats: Default::default(),
         partial_error: None,

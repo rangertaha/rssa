@@ -150,12 +150,13 @@ impl Promotions<'_> {
             ))
         })?;
 
-        // The object's own URI and domain: where it was SEEN, which is all
-        // rssa knows about a name lifted out of a byline. A person is not
-        // published by the feed that mentioned them, and provenance says so.
+        // Found by the article's URI: where the name was SEEN, which is all
+        // rssa knows about one lifted out of a byline. A person is not
+        // published by the feed that mentioned them, and provenance says so;
+        // but the feed did find them, and that edge is what keeps the person
+        // when one of the sites naming them is deleted and another still does.
         let stored = crate::repo::Stored {
             uri: about.uri,
-            domain: about.domain,
             key: &key,
             provenance: &[format!("promoted:{}", promotion.relation)],
             property_source: &BTreeMap::from([(
@@ -176,12 +177,18 @@ impl Promotions<'_> {
             }
             None => {
                 report.objects_reused += 1;
-                self.store.objects().id_by_key(&key).await?.ok_or_else(|| {
+                let id = self.store.objects().id_by_key(&key).await?.ok_or_else(|| {
                     rssa_core::Error::Invalid(format!(
                         "`{key}` collided on insert and then could not be \
                              found, which means something deleted it in between"
                     ))
-                })?
+                })?;
+                // Reached from this URI too — the second site naming the same
+                // writer. Without this edge, deleting the first site would
+                // take the person with it while the second still linked to
+                // them.
+                self.store.objects().sight(about.uri, &id).await?;
+                id
             }
         };
 

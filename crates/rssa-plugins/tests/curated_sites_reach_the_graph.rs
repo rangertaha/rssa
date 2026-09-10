@@ -73,7 +73,6 @@ async fn graph_for(host: &str, file: &str) -> Vec<(String, String, String)> {
         .unwrap_or_else(|e| panic!("{host} produced an object the catalog refuses: {e}"));
     let about = Stored {
         uri: &uri.id,
-        domain: &uri.domain,
         key: host,
         provenance: &[],
         property_source: &BTreeMap::new(),

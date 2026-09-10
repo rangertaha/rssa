@@ -42,7 +42,7 @@
 //! validating a half-made object only checks a state nothing stores.
 
 use rssa_core::entity::{Catalog, PropertyValue};
-use rssa_core::model::{DomainId, Object, UriId};
+use rssa_core::model::{Object, UriId};
 use std::collections::BTreeMap;
 
 /// What goes into an item's key.
@@ -207,13 +207,6 @@ pub struct Pending {
     pub value: String,
 }
 
-/// Where an item was found. What an object needs and an item does not carry.
-#[derive(Debug, Clone, Copy)]
-pub struct Origin<'a> {
-    pub uri: &'a UriId,
-    pub domain: &'a DomainId,
-}
-
 /// What an item became.
 #[derive(Debug, Clone)]
 pub struct Transformed {
@@ -241,7 +234,7 @@ pub struct Transformed {
 /// Values arrive normalized — see the module header — so this converts them to
 /// [`PropertyValue`] and does not otherwise touch them. What it does is sort:
 /// each key is a property of the type, a relationship it declares, or neither.
-pub fn transform(item: &Item, catalog: &Catalog, origin: Origin<'_>) -> Transformed {
+pub fn transform(item: &Item, catalog: &Catalog) -> Transformed {
     let mut properties: BTreeMap<String, PropertyValue> = BTreeMap::new();
     let mut links = Vec::new();
     let mut unknown = Vec::new();
@@ -294,10 +287,11 @@ pub fn transform(item: &Item, catalog: &Catalog, origin: Origin<'_>) -> Transfor
         }
     }
 
+    // No URI and no domain on it: where an object was found is recorded at
+    // the store as a `found` edge from the run's URI, because an object is
+    // not specific to a website and the same one may be found from several.
     let mut object = Object::empty(&item.kind);
     object.properties = properties;
-    object.uri = origin.uri.clone();
-    object.domain = origin.domain.clone();
 
     Transformed {
         object,

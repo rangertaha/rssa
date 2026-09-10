@@ -397,11 +397,26 @@ impl<'a> Domains<'a> {
                 // See `Uris::delete`, which had the same line and the same
                 // silence around it.
                 &format!(
+                    // The objects that go are the ones only this site's URIs
+                    // found — the same rule as `Uris::delete`, over all of
+                    // them at once. A story another site also carries, or a
+                    // person another site's bylines also name, stays.
+                    //
+                    // The edges go one URI at a time. `DELETE found WHERE in
+                    // IN $doomed` parses, runs, reports no error and deletes
+                    // nothing — measured, and pinned by
+                    // `an_edge_delete_by_membership_of_in_deletes_nothing` —
+                    // and had it been written that way every object the site
+                    // found would have looked still-held and survived.
                     "LET $doomed = (SELECT VALUE id FROM uri
                                     WHERE domain = type::record($tb, $id));
-                     LET $objects = (SELECT VALUE id FROM object WHERE uri IN $doomed);
+                     LET $mine = array::distinct(array::flatten(
+                         (SELECT VALUE ->found->object FROM $doomed)));
+                     FOR $u IN $doomed {{ DELETE found WHERE in = $u; }};
+                     LET $objects = (SELECT VALUE id FROM $mine
+                                     WHERE array::len(<-found<-uri) = 0);
                      {edges}
-                     DELETE object WHERE uri IN $doomed;
+                     DELETE object WHERE id IN $objects;
                      {dependents}
                      UPDATE uri SET parent = NONE WHERE parent IN $doomed;
                      DELETE uri WHERE domain = type::record($tb, $id);

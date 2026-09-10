@@ -196,7 +196,11 @@ impl Store {
                     emit(Record::Object(ObjectRecord {
                         key: object.key,
                         type_name: object.kind,
-                        uri: uri_url.get(&object.uri).cloned(),
+                        uris: object
+                            .sources
+                            .iter()
+                            .filter_map(|u| uri_url.get(u).cloned())
+                            .collect(),
                         properties: object
                             .properties
                             .into_iter()
@@ -473,7 +477,6 @@ impl Store {
                 }
 
                 Record::Object(o) => {
-                    let uri = o.uri.clone();
                     // The catalog may have been widened by type records
                     // earlier in this very stream, and it is only written
                     // after the loop — so validate against the in-memory
@@ -482,17 +485,17 @@ impl Store {
                     // export that carries both a new type and its objects
                     // refuses every one of them.
                     match self.import_object(&catalog, &o).await {
-                        Ok(true) => {
+                        Ok(Some(found_by)) => {
                             report.objects_created += 1;
                             // Counted per URI and applied in one write at the
                             // end, not once per object: a two-thousand-site
                             // import would otherwise contend on the same few
                             // URI rows for every article it carried.
-                            if let Some(uri) = uri {
-                                *counted.entry(uri).or_insert(0) += 1;
+                            for url in found_by {
+                                *counted.entry(url).or_insert(0) += 1;
                             }
                         }
-                        Ok(false) => report.objects_updated += 1,
+                        Ok(None) => report.objects_updated += 1,
                         Err(e) => report.skipped.push(format!("object `{}`: {e}", o.key)),
                     }
                 }
@@ -531,27 +534,35 @@ impl Store {
         &self,
         catalog: &rssa_core::entity::Catalog,
         record: &ObjectRecord,
-    ) -> Result<bool> {
+    ) -> Result<Option<Vec<String>>> {
         if self.objects().id_by_key(&record.key).await?.is_some() {
-            return Ok(false);
+            return Ok(None);
         }
 
-        // Which URI it came from. An object whose URI is not in this
-        // installation is refused rather than attached to an arbitrary one:
-        // `object.uri` is a `record<uri>` and the per-URI object count is
-        // maintained against it, so a wrong answer here corrupts both.
-        let Some(url) = &record.uri else {
-            return Err(rssa_core::Error::Invalid(
-                "no uri: an object must say which URI it came from".into(),
-            ));
-        };
-        let url = url::Url::parse(url)
-            .map_err(|e| rssa_core::Error::Invalid(format!("`{url}` is not a url: {e}")))?;
-        let Some(uri) = self.uris().by_url(&url).await? else {
-            return Err(rssa_core::Error::Invalid(format!(
-                "its uri `{url}` is not tracked here"
-            )));
-        };
+        // Which URIs found it, of the ones this installation tracks. An
+        // object is not specific to a website, so one whose sites are not all
+        // here is imported with the sites that are — and one whose sites are
+        // none of them is refused rather than attached to an arbitrary URI:
+        // the per-URI object count is maintained against the `found` edge,
+        // and a wrong answer here corrupts it.
+        let mut found_by = Vec::new();
+        for url in &record.uris {
+            let parsed = url::Url::parse(url)
+                .map_err(|e| rssa_core::Error::Invalid(format!("`{url}` is not a url: {e}")))?;
+            if let Some(uri) = self.uris().by_url(&parsed).await? {
+                found_by.push((url.clone(), uri.id));
+            }
+        }
+        if found_by.is_empty() {
+            return Err(rssa_core::Error::Invalid(if record.uris.is_empty() {
+                "no uri: an object must say which URI found it".into()
+            } else {
+                format!(
+                    "none of the uris that found it are tracked here: {}",
+                    record.uris.join(", ")
+                )
+            }));
+        }
 
         let mut properties = std::collections::BTreeMap::new();
         for (name, value) in &record.properties {
@@ -570,8 +581,7 @@ impl Store {
             .insert(
                 &typed,
                 &crate::repo::Stored {
-                    uri: &uri.id,
-                    domain: &uri.domain,
+                    uri: &found_by[0].1,
                     key: &record.key,
                     provenance: &["import".to_string()],
                     property_source: &record.property_source,
@@ -586,8 +596,11 @@ impl Store {
             // Another writer got there between the check and the insert. The
             // unique index settled it, which is the whole reason the check is
             // not the guarantee.
-            return Ok(false);
+            return Ok(None);
         };
+        for (_, uri) in &found_by[1..] {
+            self.objects().sight(uri, &id).await?;
+        }
 
         // Topics by name. One that does not exist here is created rather than
         // dropped: the alternative is an import that succeeds and quietly loses
@@ -603,7 +616,7 @@ impl Store {
             self.objects().add_topic(&id, &topic, false, 1.0).await?;
         }
 
-        Ok(true)
+        Ok(Some(found_by.into_iter().map(|(url, _)| url).collect()))
     }
 
     /// Raise each URI's object counter by what the import gave it.

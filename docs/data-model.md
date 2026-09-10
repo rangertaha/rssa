@@ -13,7 +13,7 @@ distinction in the whole model:
 | Half | Tables | What it is |
 |---|---|---|
 | **Infrastructure** | `domain`, `uri`, `rule`, `run`, `topic` | What rssa crawls, how to read it, and how it went |
-| **The graph** | `objtype`, `prop`, `reltype`, `object`, `link`, `tagged`, `located_in` | What it found |
+| **The graph** | `objtype`, `prop`, `reltype`, `object`, `found`, `link`, `tagged`, `located_in` | What it found, and where |
 
 The first half is the crawl surface, and it reads as a chain:
 
@@ -33,6 +33,13 @@ Only the second half is typed by the catalog, and it is the only half that
 holds what a crawl found. There is no `item` table: an article is an `object` of
 kind `article`, its properties are whatever the catalog says an article has, and
 its topics are `tagged` edges.
+
+The two halves meet at one edge, `uri -found-> object`, and **only** there. An
+object carries no URI and no domain of its own, because it is not specific to
+a website: the same story is carried by a publisher's main feed and its section
+feed, the same person is named in bylines on three sites, and a column on the
+object could hold one of those and lose the rest. One `found` edge per URI
+whose crawl reached the object holds them all.
 
 > **A trap this schema has fallen into three times.** A `SCHEMAFULL` table
 > *silently discards* a field it was never told about, so a Rust struct can gain
@@ -144,6 +151,22 @@ for colliding with the first. Every object has a key.
 
 The column is `kind`, not `type`, because `type::` is SurrealQL's function
 namespace and every query here already writes `type::thing(...)`.
+
+**`found`** — `uri -> object`: where an object was found, one edge per URI
+whose crawl reached it, with `first_seen` and `last_seen`. The store exporter
+writes it for every object a run stores or merges into; promotion writes it
+for the person or organization a byline became, from the article's URI.
+
+Three things hang off it. The **per-feed listing** (`?feed=`) is a walk of
+its `(in, first_seen)` index — what this URI found, most recently found first
+— rather than a filter over the object table. **Deduplication** asks which
+URIs found a key, so the same feed repeating itself is dropped while a second
+URI contributing to the same object goes through. And a **URI's deletion**
+follows it: an object the URI alone found goes with it, one another URI also
+found stays, and a person named on two sites survives the deletion of one.
+Before the edge, that last case had to be guessed at — promoted people were
+never deleted, for fear of taking somebody else's byline — and the ones nobody
+else had were left for a sweep that did not exist.
 
 **`link`** — one native `RELATION` table for object-to-object edges. A
 relationship's name and its two endpoints (`reltype.type` and

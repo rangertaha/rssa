@@ -34,7 +34,11 @@ POST   /api/v1/feeds/{id}/fetch            run now
 GET    /api/v1/feeds/{id}/runs?limit=      recent fetches
 
 GET    /api/v1/objects?kind=&feed=&topic=&min_score=&since=&unread=&starred=&limit=&offset=
-GET    /api/v1/objects/{id}                one object, every property
+                                           `feed=` lists what that feed found,
+                                           most recently found first; the rest
+                                           is a timeline by published_at
+GET    /api/v1/objects/{id}                one object, every property, and
+                                           `sources`: the feeds that found it
 PATCH  /api/v1/objects/{id}                {read, starred}; null leaves a flag alone
 GET    /api/v1/search?q=&topic=&limit=
 POST|DELETE /api/v1/objects/{id}/topics/{topic}   tag and untag

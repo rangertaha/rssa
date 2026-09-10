@@ -13,7 +13,7 @@
 //! property, nothing else in the system will.
 
 use rssa_core::entity::PropertyValue;
-use rssa_core::model::{DomainId, FetchableUrl, UriId};
+use rssa_core::model::{FetchableUrl, UriId};
 use rssa_store::repo::{ObjectFilter, Stored};
 use rssa_store::Store;
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ fn text(s: &str) -> PropertyValue {
 }
 
 /// A store with a URI to hang objects off.
-async fn store_with_uri() -> (Store, UriId, DomainId) {
+async fn store_with_uri() -> (Store, UriId) {
     let store = Store::memory().await.expect("an in-memory store");
     let url = Url::parse("https://example.com/feed.xml").expect("url");
     let uri = store
@@ -38,8 +38,7 @@ async fn store_with_uri() -> (Store, UriId, DomainId) {
         )
         .await
         .expect("creating a uri");
-    let domain = uri.domain.clone();
-    (store, uri.id, domain)
+    (store, uri.id)
 }
 
 fn article(title: &str, url: &str) -> BTreeMap<String, PropertyValue> {
@@ -51,7 +50,7 @@ fn article(title: &str, url: &str) -> BTreeMap<String, PropertyValue> {
 
 #[tokio::test]
 async fn an_object_survives_a_round_trip_through_both_halves() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     let mut properties = article("Fed holds rates", "https://example.com/1");
@@ -71,7 +70,6 @@ async fn an_object_survives_a_round_trip_through_both_halves() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "key-1",
                 provenance: &["feed".into()],
                 property_source: &BTreeMap::new(),
@@ -158,7 +156,7 @@ async fn an_unknown_kind_cannot_be_built() {
 
 #[tokio::test]
 async fn a_duplicate_key_is_a_duplicate_not_an_error() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
     let typed = catalog
         .object("article", article("A story", "https://example.com/1"))
@@ -170,7 +168,6 @@ async fn a_duplicate_key_is_a_duplicate_not_an_error() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "same-key",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -185,7 +182,6 @@ async fn a_duplicate_key_is_a_duplicate_not_an_error() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "same-key",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -206,7 +202,7 @@ async fn a_duplicate_key_is_a_duplicate_not_an_error() {
 
 #[tokio::test]
 async fn existing_keys_answers_a_whole_batch_at_once() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     for n in 0..3 {
@@ -222,7 +218,6 @@ async fn existing_keys_answers_a_whole_batch_at_once() {
                 &typed,
                 &Stored {
                     uri: &uri,
-                    domain: &domain,
                     key: &format!("key-{n}"),
                     provenance: &[],
                     property_source: &BTreeMap::new(),
@@ -250,7 +245,7 @@ async fn existing_keys_answers_a_whole_batch_at_once() {
 
 #[tokio::test]
 async fn property_provenance_is_stored() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
     let typed = catalog
         .object("article", article("A story", "https://example.com/1"))
@@ -263,7 +258,6 @@ async fn property_provenance_is_stored() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "key-1",
                 provenance: &[],
                 property_source: &sources,
@@ -293,7 +287,7 @@ async fn a_new_type_is_storable_and_searchable_without_a_migration() {
     // The whole argument for one object table with column bindings: `person`
     // was declared in the catalog, binds `full_name` to the same `title` column
     // an article uses, and needs no schema change to be stored or indexed.
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     let typed = catalog
@@ -312,7 +306,6 @@ async fn a_new_type_is_storable_and_searchable_without_a_migration() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "person-1",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -341,7 +334,7 @@ async fn a_new_type_is_storable_and_searchable_without_a_migration() {
 
 #[tokio::test]
 async fn listing_is_scoped_to_a_kind() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     let a = catalog
@@ -353,7 +346,6 @@ async fn listing_is_scoped_to_a_kind() {
             &a,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "a",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -375,7 +367,6 @@ async fn listing_is_scoped_to_a_kind() {
             &p,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "p",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -415,7 +406,7 @@ async fn a_bound_property_reaches_the_indexed_column() {
     //
     // Search is the only thing that can tell the two apart: the full-text index
     // is on the SPINE, so a bag-only object is invisible to it.
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     let typed = catalog
@@ -430,7 +421,6 @@ async fn a_bound_property_reaches_the_indexed_column() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "key-1",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -459,7 +449,7 @@ async fn a_bound_property_reaches_the_indexed_column() {
 
 #[tokio::test]
 async fn an_unbound_property_is_not_searchable_and_that_is_the_point() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     let mut properties = article("A story", "https://example.com/1");
@@ -471,7 +461,6 @@ async fn an_unbound_property_is_not_searchable_and_that_is_the_point() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "key-1",
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -506,7 +495,7 @@ async fn plugin_scratch_survives_the_write() {
     // map, which is indistinguishable from a feed that carried no enclosures.
     // Found by looking at a real podcast feed after a real crawl, not by
     // reading the code.
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
     let typed = catalog
         .object("article", article("Episode 42", "https://example.fm/42"))
@@ -523,7 +512,6 @@ async fn plugin_scratch_survives_the_write() {
             &typed,
             &Stored {
                 uri: &uri,
-                domain: &domain,
                 key: "key-1",
                 provenance: &[],
                 property_source: &BTreeMap::new(),

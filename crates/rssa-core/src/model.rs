@@ -740,8 +740,6 @@ pub struct Object {
     /// content fingerprint the `fingerprint` stage computes, which is what makes
     /// deduplication work exactly as it did.
     pub key: String,
-    pub uri: UriId,
-    pub domain: DomainId,
     /// Every declared property, bound and unbound alike.
     #[serde(default)]
     pub properties: BTreeMap<String, PropertyValue>,
@@ -760,6 +758,18 @@ pub struct Object {
     /// lets a tag record who applied it and whether a rule did.
     #[serde(default)]
     pub topics: Vec<TopicId>,
+    /// The URIs whose crawls found this object.
+    ///
+    /// An **edge**, `uri -found-> object`, read back as a list the same way
+    /// `topics` is. Not a column, and not one URI: an object is not specific
+    /// to a website. The same story is carried by a publisher's main feed and
+    /// its section feed, the same person is named in bylines on three sites,
+    /// and a single `uri` on the object could hold one of those and lose the
+    /// rest. Empty for an object that was never crawled — one an agent
+    /// asserted, or one imported from an installation whose sites this one
+    /// does not track.
+    #[serde(default)]
+    pub sources: Vec<UriId>,
     /// Which downloaders contributed, after the merge.
     #[serde(default)]
     pub provenance: Vec<String>,
@@ -778,24 +788,22 @@ impl Object {
     ///
     /// For the callers that build an object to see what rules put in it, rather
     /// than to store it: the curated-site tests, and `POST /rulesets/preview`.
-    /// They do not have a URI or a domain and must not have to invent one — the
-    /// two tests that predate this each wrote out all thirteen fields, and the
-    /// interesting one was `properties`.
+    /// They must not have to write out every field — the two tests that
+    /// predate this each did, and the interesting one was `properties`.
     ///
-    /// Not a path to a stored object. A real object comes from the merge lane
-    /// with a source, a domain and a key, and `Objects::insert` takes a
-    /// `TypedObject` that only `Catalog::object` can make.
+    /// Not a path to a stored object. A real object comes from the assembly
+    /// with a key, and `Objects::insert` takes a `TypedObject` that only
+    /// `Catalog::object` can make.
     pub fn empty(kind: &str) -> Self {
         Object {
             id: None,
             kind: kind.to_string(),
             key: String::new(),
-            uri: UriId::new(""),
-            domain: DomainId::new(""),
             properties: std::collections::BTreeMap::new(),
             property_source: Default::default(),
             fetched_at: chrono::Utc::now(),
             topics: Vec::new(),
+            sources: Vec::new(),
             provenance: Vec::new(),
             read: false,
             starred: false,

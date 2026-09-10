@@ -343,7 +343,7 @@ async fn the_definition_selection_carries_no_objects() {
 // disconnected.
 
 use rssa_core::entity::PropertyValue;
-use rssa_core::model::{DomainId, ObjectId, UriId};
+use rssa_core::model::{ObjectId, UriId};
 use std::collections::BTreeMap;
 
 fn text(s: &str) -> PropertyValue {
@@ -354,7 +354,6 @@ fn text(s: &str) -> PropertyValue {
 async fn object(
     store: &Store,
     uri: &UriId,
-    domain: &DomainId,
     kind: &str,
     key: &str,
     properties: BTreeMap<String, PropertyValue>,
@@ -369,7 +368,6 @@ async fn object(
             &typed,
             &Stored {
                 uri,
-                domain,
                 key,
                 provenance: &["feed".into()],
                 property_source: &BTreeMap::new(),
@@ -395,7 +393,6 @@ async fn with_a_graph() -> Store {
     let article = object(
         &store,
         &uri.id,
-        &uri.domain,
         "article",
         "key-article",
         BTreeMap::from([
@@ -409,7 +406,6 @@ async fn with_a_graph() -> Store {
     let person = object(
         &store,
         &uri.id,
-        &uri.domain,
         "person",
         "key-person",
         BTreeMap::from([("full_name".to_string(), text("Jane Smith"))]),
@@ -599,9 +595,12 @@ async fn an_object_whose_uri_is_not_tracked_here_is_reported_not_guessed_at() {
 
     assert_eq!(report.objects_created, 0);
     assert!(
-        report.skipped.iter().any(|s| s.contains("is not tracked")),
-        "attaching an object to some other URI would corrupt both the record \
-         link and that URI's object count, so it is refused and said out loud: \
+        report
+            .skipped
+            .iter()
+            .any(|s| s.contains("not tracked here")),
+        "attaching an object to some other URI would corrupt both the `found` \
+         edge and that URI's object count, so it is refused and said out loud: \
          {:?}",
         report.skipped
     );

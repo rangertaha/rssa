@@ -25,7 +25,7 @@ use crate::dto::{from_dt, key_of, table};
 use crate::repo::db_err;
 use crate::Store;
 use rssa_core::entity::{Catalog, Column, PropertyValue, TypedObject};
-use rssa_core::model::{DomainId, Object, ObjectId, TopicId, UriId};
+use rssa_core::model::{Object, ObjectId, TopicId, UriId};
 use rssa_core::{Error, Result};
 use std::collections::BTreeMap;
 use surrealdb::types::{Datetime, RecordId, SurrealValue, Value};
@@ -35,8 +35,6 @@ pub struct ObjectRow {
     pub id: RecordId,
     pub kind: String,
     pub key: String,
-    pub uri: RecordId,
-    pub domain: RecordId,
     pub fetched_at: Datetime,
     pub provenance: Vec<String>,
     pub read: bool,
@@ -57,6 +55,8 @@ pub struct ObjectRow {
     /// Projected from the `tagged` edge, not a column — every read below
     /// selects `->tagged->topic AS topics`.
     pub topics: Vec<RecordId>,
+    /// Projected from the `found` edge: the URIs whose crawls found this.
+    pub sources: Vec<RecordId>,
 }
 
 /// Just the id, for statements that only need to report what they wrote.
@@ -72,15 +72,25 @@ struct CountRow {
 
 /// The projection every read uses.
 ///
-/// `topics` is an edge traversal rather than a column, so it has to be asked
-/// for by name; `SELECT *` alone comes back without it and `ObjectRow` fails to
-/// decode. Kept as one constant so a new read cannot quietly omit it.
-const SELECT_OBJECT: &str = "SELECT *, ->tagged->topic AS topics";
+/// `topics` and `sources` are edge traversals rather than columns, so they
+/// have to be asked for by name; `SELECT *` alone comes back without them and
+/// `ObjectRow` fails to decode. Kept as one constant so a new read cannot
+/// quietly omit either.
+const SELECT_OBJECT: &str = "SELECT *, ->tagged->topic AS topics, <-found<-uri AS sources";
 
 /// Filters for `GET /api/v1/objects` and the TUI's object view.
 #[derive(Debug, Default, Clone)]
 pub struct ObjectFilter {
     pub kind: Option<String>,
+    /// Only what this URI's crawls found, **most recently found first**.
+    ///
+    /// A different order from the unscoped listing, and deliberately so. The
+    /// unscoped listing is a timeline and sorts by `published_at`. A feed's
+    /// view is "what did this feed produce", and where an object was found is
+    /// a `found` edge with its own `first_seen` — so the per-feed listing is a
+    /// walk of that edge's `(in, first_seen)` index, and sorting it by a
+    /// column of the object at the far end would mean reading every object
+    /// the feed ever found to show the first fifty.
     pub uri: Option<UriId>,
     pub topic: Option<TopicId>,
     /// How much of an object `topic` must be, 0 to 1.
@@ -269,8 +279,10 @@ fn json_map(value: &Value) -> BTreeMap<String, String> {
 /// caller.
 #[derive(Debug, Clone)]
 pub struct Stored<'a> {
+    /// The URI whose crawl found it. Recorded as a `found` edge, never as a
+    /// column: an object is not specific to a website, and a second URI
+    /// storing the same key adds a second edge to the same object.
     pub uri: &'a UriId,
-    pub domain: &'a DomainId,
     /// Natural identity, unique across the table.
     pub key: &'a str,
     /// Which downloaders contributed, after the merge.
@@ -315,10 +327,9 @@ impl Objects<'_> {
             id: Some(ObjectId::new(key_of(&row.id))),
             kind: row.kind,
             key: row.key,
-            uri: UriId::new(key_of(&row.uri)),
-            domain: DomainId::new(key_of(&row.domain)),
             fetched_at: from_dt(row.fetched_at),
             topics: row.topics.iter().map(|t| TopicId::new(key_of(t))).collect(),
+            sources: row.sources.iter().map(|u| UriId::new(key_of(u))).collect(),
             provenance: row.provenance,
             read: row.read,
             starred: row.starred,
@@ -342,6 +353,15 @@ impl Objects<'_> {
     /// `Ok(None)` means the key was already present — a duplicate, which is the
     /// expected case rather than an error: two downloaders seeing one story, or
     /// a re-crawl of a page that has not changed.
+    ///
+    /// A new object is also **sighted** from `about.uri` — see [`Self::sight`].
+    /// That is a second statement after the `CREATE`, not part of it, so a
+    /// crash between the two leaves an object no URI has found. Such an
+    /// object is invisible to the per-feed listing and to a URI's deletion,
+    /// and nothing else is wrong with it; that is a bounded and inert failure,
+    /// where folding the `RELATE` into the `CREATE` would have made the unique
+    /// violation — the EXPECTED outcome of most inserts — indistinguishable
+    /// from a failed transaction.
     pub async fn insert(
         &self,
         typed: &TypedObject,
@@ -356,8 +376,6 @@ impl Objects<'_> {
             .query(
                 "CREATE object SET
                      kind = $kind, key = $key,
-                     uri = type::record($utb, $uid),
-                     domain = type::record($dtb, $did),
                      fetched_at = $fetched, provenance = $provenance,
                      read = false, starred = false,
                      title = $title, summary = $summary, content = $content,
@@ -369,10 +387,6 @@ impl Objects<'_> {
             )
             .bind(("kind", typed.kind().to_string()))
             .bind(("key", about.key.to_string()))
-            .bind(("utb", table::URI))
-            .bind(("uid", about.uri.0.clone()))
-            .bind(("dtb", table::DOMAIN))
-            .bind(("did", about.domain.0.clone()))
             .bind(("fetched", Datetime::from(chrono::Utc::now())))
             .bind(("provenance", about.provenance.to_vec()))
             .bind(("title", spine.title))
@@ -414,7 +428,41 @@ impl Objects<'_> {
         }
 
         let row: Option<IdRow> = res.take(0).map_err(|e| db_err("storing an object", e))?;
-        Ok(row.map(|r| ObjectId::new(key_of(&r.id))))
+        let id = row.map(|r| ObjectId::new(key_of(&r.id)));
+        if let Some(id) = &id {
+            self.sight(about.uri, id).await?;
+        }
+        Ok(id)
+    }
+
+    /// Record that `uri`'s crawl found `object`: the `found` edge.
+    ///
+    /// Idempotent. The first sighting creates the edge with `first_seen`; a
+    /// later one from the same URI only moves `last_seen`. A sighting from a
+    /// DIFFERENT URI is a second edge to the same object, which is the whole
+    /// reason this is an edge — one story carried by two feeds, one person
+    /// named on three sites — and the thing a URI's deletion follows to decide
+    /// whether an object goes with it or is still held by someone else.
+    pub async fn sight(&self, uri: &UriId, object: &ObjectId) -> Result<()> {
+        self.store
+            .db()
+            .query(
+                "INSERT RELATION INTO found {
+                     in: type::record($utb, $uid),
+                     out: type::record($otb, $oid),
+                     first_seen: $now, last_seen: $now
+                 } ON DUPLICATE KEY UPDATE last_seen = $now",
+            )
+            .bind(("utb", table::URI))
+            .bind(("uid", uri.0.clone()))
+            .bind(("otb", table::OBJECT))
+            .bind(("oid", object.0.clone()))
+            .bind(("now", Datetime::from(chrono::Utc::now())))
+            .await
+            .map_err(|e| db_err("recording where an object was found", e))?
+            .check()
+            .map_err(|e| db_err("recording where an object was found", e))?;
+        Ok(())
     }
 
     pub async fn get(&self, id: &ObjectId) -> Result<Option<Object>> {
@@ -453,19 +501,20 @@ impl Objects<'_> {
             filter.limit.min(1000)
         };
 
+        if let Some(uri) = &filter.uri {
+            return self.found_by(uri, filter, limit).await;
+        }
+
         // The WHERE names only the filters the caller gave.
         //
         // It is not one fixed string of `($p = NONE OR …)` guards, which reads
         // well and cannot use an index: SurrealDB's planner only considers
         // indexes when every conjunct is ANDed, and each of those guards is an
-        // OR. `object_uri_pub` on `(uri, published_at)` is exactly the index
-        // for the TUI's per-feed view, and a guarded WHERE never touches it.
+        // OR — and a guarded WHERE never touches `object_kind` or the topic
+        // edge, so every listing reads the whole table.
         let mut wheres: Vec<&str> = Vec::new();
         if filter.kind.is_some() {
             wheres.push("kind = $kind");
-        }
-        if filter.uri.is_some() {
-            wheres.push("uri = type::record('uri', $src)");
         }
         if filter.topic.is_some() {
             // Filtering on the EDGE, not just on membership. `->tagged->topic`
@@ -509,7 +558,6 @@ impl Objects<'_> {
             .db()
             .query(sql)
             .bind(("kind", filter.kind.clone()))
-            .bind(("src", filter.uri.as_ref().map(|s| s.0.clone())))
             .bind(("topic", filter.topic.as_ref().map(|t| t.0.clone())))
             .bind((
                 "min_topic_score",
@@ -526,6 +574,113 @@ impl Objects<'_> {
             .into_iter()
             .map(|r| self.to_object(&catalog, r))
             .collect())
+    }
+
+    /// One page of what `uri` found, most recently found first.
+    ///
+    /// Two queries. The first walks the `found` edge's `(in, first_seen)`
+    /// index backwards, with every other filter applied to the object at the
+    /// far end as it goes, so the page is filled and paged by the database
+    /// and the index still drives it — measured with `EXPLAIN`, and pinned by
+    /// `a_feed_scoped_listing_uses_the_found_index`. The second fetches those
+    /// objects by id, which is a record read each, and puts them back in the
+    /// order the edge gave.
+    ///
+    /// Not one query: `SELECT … FROM object WHERE id IN (SELECT VALUE out FROM
+    /// found …)` is a table scan of `object` with the subquery as a
+    /// predicate, and `SELECT out.* FROM found` cannot carry the topic and
+    /// source projections the row needs.
+    async fn found_by(
+        &self,
+        uri: &UriId,
+        filter: &ObjectFilter,
+        limit: usize,
+    ) -> Result<Vec<Object>> {
+        let catalog = self.store.types();
+
+        let mut wheres = vec!["in = type::record('uri', $src)"];
+        if filter.kind.is_some() {
+            wheres.push("out.kind = $kind");
+        }
+        if filter.topic.is_some() {
+            if filter.min_topic_score.is_some() {
+                wheres.push(
+                    "type::record('topic', $topic) IN \
+                     out->tagged[WHERE score >= $min_topic_score]->topic",
+                );
+            } else {
+                wheres.push("type::record('topic', $topic) IN out->tagged->topic");
+            }
+        }
+        if filter.since.is_some() {
+            wheres.push("out.fetched_at >= $since");
+        }
+        if filter.unread_only {
+            wheres.push("out.read = false");
+        }
+        if filter.starred_only {
+            wheres.push("out.starred = true");
+        }
+
+        // `out` as the tie-break: every edge a run writes is its own
+        // statement, so `first_seen` rarely ties, but a total order is what
+        // makes offset paging not repeat a row — see `list`.
+        let mut res = self
+            .store
+            .db()
+            .query(format!(
+                "SELECT VALUE out FROM found
+                 WHERE {}
+                 ORDER BY first_seen DESC, out DESC
+                 LIMIT $limit START $offset",
+                wheres.join("\n                   AND ")
+            ))
+            .bind(("src", uri.0.clone()))
+            .bind(("kind", filter.kind.clone()))
+            .bind(("topic", filter.topic.as_ref().map(|t| t.0.clone())))
+            .bind((
+                "min_topic_score",
+                filter.min_topic_score.unwrap_or(0.0).clamp(0.0, 1.0),
+            ))
+            .bind(("since", filter.since.map(Datetime::from)))
+            .bind(("limit", limit as i64))
+            .bind(("offset", filter.offset as i64))
+            .await
+            .map_err(|e| db_err("listing what a uri found", e))?;
+        let ids: Vec<RecordId> = res
+            .take(0)
+            .map_err(|e| db_err("listing what a uri found", e))?;
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut res = self
+            .store
+            .db()
+            .query(format!("{SELECT_OBJECT} FROM $ids"))
+            .bind(("ids", ids.clone()))
+            .await
+            .map_err(|e| db_err("listing what a uri found", e))?;
+        let rows: Vec<ObjectRow> = res
+            .take(0)
+            .map_err(|e| db_err("listing what a uri found", e))?;
+
+        // Back into the edge's order. `FROM $ids` reads in the order given,
+        // but that is an observation and not a promise.
+        let position: std::collections::HashMap<String, usize> = ids
+            .iter()
+            .enumerate()
+            .map(|(i, id)| (key_of(id), i))
+            .collect();
+        let mut objects: Vec<(usize, Object)> = rows
+            .into_iter()
+            .map(|r| {
+                let at = position.get(&key_of(&r.id)).copied().unwrap_or(usize::MAX);
+                (at, self.to_object(&catalog, r))
+            })
+            .collect();
+        objects.sort_by_key(|(at, _)| *at);
+        Ok(objects.into_iter().map(|(_, o)| o).collect())
     }
 
     /// Page through every object in a stable order, resuming after `after`.
@@ -588,10 +743,11 @@ impl Objects<'_> {
             .map_err(|e| db_err("checking for existing objects", e))
     }
 
-    /// Which of these keys are stored, and which URI stored each.
+    /// Which of these keys are stored, and which URIs found each.
     ///
-    /// The URI is what separates two cases that look identical from a key
-    /// alone:
+    /// One `(key, uri)` pair per `found` edge, so a key two URIs found comes
+    /// back twice. The URI is what separates two cases that look identical
+    /// from a key alone:
     ///
     /// - **The same source saying the same thing again.** A feed polled hourly
     ///   lists the same twenty stories; those are duplicates and dropping them
@@ -611,13 +767,13 @@ impl Objects<'_> {
         #[derive(SurrealValue)]
         struct Row {
             key: String,
-            uri: RecordId,
+            uris: Vec<RecordId>,
         }
 
         let mut res = self
             .store
             .db()
-            .query("SELECT key, uri FROM object WHERE key IN $keys")
+            .query("SELECT key, <-found<-uri AS uris FROM object WHERE key IN $keys")
             .bind(("keys", keys.to_vec()))
             .await
             .map_err(|e| db_err("checking for existing objects", e))?;
@@ -626,7 +782,12 @@ impl Objects<'_> {
             .map_err(|e| db_err("checking for existing objects", e))?;
         Ok(rows
             .into_iter()
-            .map(|r| (r.key, UriId::new(key_of(&r.uri))))
+            .flat_map(|r| {
+                r.uris
+                    .iter()
+                    .map(|u| (r.key.clone(), UriId::new(key_of(u))))
+                    .collect::<Vec<_>>()
+            })
             .collect())
     }
 
@@ -949,6 +1110,12 @@ impl Objects<'_> {
             Error::store(format!("`{}` vanished between lookup and read", about.key))
         })?;
 
+        // Found by this URI too, whatever else happens. This is the second
+        // feed carrying a story the first already stored, or the article page
+        // a feed linked to — the object gains a source, and it is that edge
+        // which later keeps it alive when the first URI is deleted.
+        self.sight(about.uri, &existing).await?;
+
         let mut properties = current.properties.clone();
         rssa_core::merge::merge_properties(&mut properties, typed.properties().clone());
         if properties == current.properties {
@@ -1047,7 +1214,7 @@ impl Objects<'_> {
                     // cannot serve from an index, so every batch would scan and
                     // sort every remaining matching row — turning a linear
                     // sweep of two million objects into a quadratic one.
-                    "SELECT id, uri FROM object
+                    "SELECT id, <-found<-uri AS uris FROM object
                      WHERE fetched_at < $cutoff AND starred = false
                      LIMIT $limit",
                 )
@@ -1059,7 +1226,7 @@ impl Objects<'_> {
             #[derive(SurrealValue)]
             struct Doomed {
                 id: RecordId,
-                uri: RecordId,
+                uris: Vec<RecordId>,
             }
 
             let doomed: Vec<Doomed> = res
@@ -1071,47 +1238,58 @@ impl Objects<'_> {
             }
 
             let found = doomed.len();
-            // Keyed by the record's string form: `RecordId` has interior
-            // mutability and is not a sound map key.
+            // Every URI that found a doomed object has its counter brought
+            // down. An object two feeds found was counted by whichever stored
+            // it first and merged by the other, so the second decrement can
+            // overshoot — and clamps at zero, below. Keyed by the record's
+            // string form: `RecordId` has interior mutability and is not a
+            // sound map key.
             let mut per_uri: std::collections::HashMap<String, (RecordId, i64)> =
                 std::collections::HashMap::new();
-            let mut by_uri: std::collections::HashMap<String, Vec<RecordId>> =
-                std::collections::HashMap::new();
+            let mut ids: Vec<RecordId> = Vec::with_capacity(found);
             for row in doomed {
-                let key = key_of(&row.uri);
-                per_uri.entry(key.clone()).or_insert((row.uri, 0)).1 += 1;
-                by_uri.entry(key).or_default().push(row.id);
+                for uri in row.uris {
+                    per_uri.entry(key_of(&uri)).or_insert((uri, 0)).1 += 1;
+                }
+                ids.push(row.id);
             }
 
-            // One transaction per URI, carrying that URI's deletions AND its
-            // decrement. They used to be two independent queries with the
-            // decrement's error merely logged: the delete committed, a write
-            // conflict with the ingest lane on the same row lost the decrement,
-            // `prune_before` still returned the full count, and `object_count`
-            // stayed permanently high with nothing anywhere to recompute it. The
+            // One transaction for the batch's deletions AND every decrement.
+            // They used to be independent queries with the decrement's error
+            // merely logged: the delete committed, a write conflict with the
+            // ingest lane on the same row lost the decrement, `prune_before`
+            // still returned the full count, and `object_count` stayed
+            // permanently high with nothing anywhere to recompute it. The
             // counter is only trustworthy if it moves with the rows.
             //
             // Clamped at zero: the counter is a cache of a count, and a cache
             // that has drifted must not go negative when it is corrected.
-            for (key, (uri, n)) in per_uri {
-                let ids = by_uri.remove(&key).unwrap_or_default();
-                self.store
-                    .db()
-                    .query(crate::repo::atomic(&format!(
-                        "{edges}
-                             DELETE object WHERE id IN $ids;
-                             UPDATE $uri SET object_count =
-                                 IF object_count > $n THEN object_count - $n ELSE 0 END;",
-                        edges = crate::repo::edges_touching("IN $ids"),
-                    )))
-                    .bind(("ids", ids))
-                    .bind(("uri", uri))
-                    .bind(("n", n))
-                    .await
-                    .map_err(|e| db_err("pruning objects", e))?
-                    .check()
-                    .map_err(|e| db_err("pruning objects", e))?;
+            let decrements: String = (0..per_uri.len())
+                .map(|i| {
+                    format!(
+                        "UPDATE $uri{i} SET object_count =
+                             IF object_count > $n{i} THEN object_count - $n{i} ELSE 0 END;
+"
+                    )
+                })
+                .collect();
+            let mut query = self.store.db().query(crate::repo::atomic(&format!(
+                "{edges}
+                 DELETE object WHERE id IN $ids;
+                 {decrements}",
+                edges = crate::repo::edges_touching("IN $ids"),
+            )));
+            query = query.bind(("ids", ids));
+            for (i, (_, (uri, n))) in per_uri.into_iter().enumerate() {
+                query = query
+                    .bind((format!("uri{i}"), uri))
+                    .bind((format!("n{i}"), n));
             }
+            query
+                .await
+                .map_err(|e| db_err("pruning objects", e))?
+                .check()
+                .map_err(|e| db_err("pruning objects", e))?;
 
             removed += found as u64;
 

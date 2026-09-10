@@ -258,21 +258,7 @@ pub fn extract_layered_for_test(
 }
 
 fn run_for_test(rules: &[ExtractRule], document: &str, layered: bool) -> HashMap<String, String> {
-    let mut object = Object {
-        id: None,
-        kind: "article".to_string(),
-        key: String::new(),
-        uri: rssa_core::model::UriId::new("test"),
-        domain: rssa_core::model::DomainId::new("test"),
-        properties: Default::default(),
-        property_source: Default::default(),
-        fetched_at: chrono::Utc::now(),
-        topics: Vec::new(),
-        provenance: Vec::new(),
-        read: false,
-        starred: false,
-        extra: Default::default(),
-    };
+    let mut object = Object::empty("article");
     if layered {
         apply_rules(rules, document, &mut object);
     } else {

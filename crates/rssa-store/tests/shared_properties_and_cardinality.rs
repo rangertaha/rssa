@@ -17,7 +17,7 @@
 //! round trip, not only in memory.
 
 use rssa_core::entity::{default_catalog, Cardinality, Column, PropertyKind};
-use rssa_core::model::{DomainId, FetchableUrl, UriId};
+use rssa_core::model::{FetchableUrl, UriId};
 use rssa_store::repo::Stored;
 use rssa_store::Store;
 use std::collections::BTreeMap;
@@ -125,7 +125,7 @@ fn the_default_catalog_declares_cardinality_that_means_something() {
     );
 }
 
-async fn store_with_uri() -> (Store, UriId, DomainId) {
+async fn store_with_uri() -> (Store, UriId) {
     let store = Store::memory().await.expect("an in-memory store");
     let url = Url::parse("https://example.com/feed.xml").expect("a url");
     let uri = store
@@ -139,8 +139,7 @@ async fn store_with_uri() -> (Store, UriId, DomainId) {
         )
         .await
         .expect("creating a uri");
-    let domain = uri.domain.clone();
-    (store, uri.id, domain)
+    (store, uri.id)
 }
 
 #[tokio::test]
@@ -148,7 +147,7 @@ async fn both_survive_a_restart() {
     // The `Domain::weight` scar: a SCHEMAFULL table silently drops a field with
     // no `DEFINE`, so the feature exists in Rust, looks right in every test
     // that never touches the database, and is gone the moment it is written.
-    let (store, _uri, _domain) = store_with_uri().await;
+    let (store, _uri) = store_with_uri().await;
     let catalog = store.types();
 
     assert!(
@@ -180,7 +179,7 @@ async fn a_second_publisher_is_refused_rather_than_silently_replacing_the_first(
     // What cardinality is FOR. Two sources disagreeing about who published a
     // story is a real thing that happens on syndicated wire copy, and quietly
     // overwriting the first hides it.
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     let mut ids = Vec::new();
@@ -209,7 +208,6 @@ async fn a_second_publisher_is_refused_rather_than_silently_replacing_the_first(
         let typed = catalog.object(kind, properties).expect("valid");
         let about = Stored {
             uri: &uri,
-            domain: &domain,
             key,
             provenance: &[],
             property_source: &BTreeMap::new(),
@@ -251,7 +249,7 @@ async fn a_second_publisher_is_refused_rather_than_silently_replacing_the_first(
 async fn many_to_many_still_accepts_several() {
     // The other direction: an article really does have several authors, and a
     // cardinality asserted wrongly would reject true data.
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let catalog = store.types();
 
     let mut ids = Vec::new();
@@ -290,7 +288,6 @@ async fn many_to_many_still_accepts_several() {
         let typed = catalog.object(kind, properties).expect("valid");
         let about = Stored {
             uri: &uri,
-            domain: &domain,
             key,
             provenance: &[],
             property_source: &BTreeMap::new(),

@@ -53,7 +53,7 @@
 //! from `config.toml` as `[exporters.echo] enabled = true`.
 
 use crate::error::{Error, Result};
-use crate::model::{Object, PushEndpoints, RawItem, Uri, UriId};
+use crate::model::{DomainId, Object, PushEndpoints, RawItem, Uri, UriId};
 use async_trait::async_trait;
 use serde::de::DeserializeOwned;
 use std::sync::Arc;
@@ -412,7 +412,16 @@ pub trait DownloaderFactory: Send + Sync + 'static {
 #[derive(Debug, Clone)]
 pub struct Batch {
     pub run_id: Uuid,
+    /// The URI this run fetched — where every object in the batch was found.
+    ///
+    /// On the batch and not on each object: an object carries no URI of its
+    /// own, because it is not specific to one. The store exporter records the
+    /// sighting as a `found` edge from this URI, and a second run on another
+    /// URI producing the same object adds a second edge rather than a second
+    /// object.
     pub uri: UriId,
+    /// The site `uri` is on, for exporters that route by publisher.
+    pub domain: DomainId,
     /// What this run produced.
     ///
     /// Objects rather than a fixed item struct: a stage reads and writes the
@@ -479,11 +488,12 @@ impl Batch {
 }
 
 impl Batch {
-    pub fn new(run_id: Uuid, uri: UriId, objects: Vec<Object>) -> Self {
+    pub fn new(run_id: Uuid, uri: UriId, domain: DomainId, objects: Vec<Object>) -> Self {
         let found = objects.len() as u64;
         Self {
             run_id,
             uri,
+            domain,
             objects,
             stats: BatchStats {
                 found,
@@ -531,7 +541,7 @@ pub struct BatchStats {
     pub duplicates: u64,
     /// Items dropped by a filter stage.
     ///
-    /// The COUNT. Why they were dropped is in [`Batch::dropped`], because a
+    /// The COUNT. Why they were dropped is in [`BatchStats::dropped`], because a
     /// count on its own is what made the worst filter bug of this project
     /// invisible: `only = ["en"]` compared against `"en-GB"` and dropped every
     /// article from every BBC feed, and the run reported "40 found, 40
@@ -698,7 +708,7 @@ pub struct Dropped {
     /// The stage that removed them.
     pub stage: String,
     /// Why, in a form an operator can act on. Name the CONFIGURED value, not
-    /// just the rule: "not in [eng]" tells someone what to change.
+    /// just the rule: "not in `[eng]`" tells someone what to change.
     pub reason: String,
     pub count: u64,
 }

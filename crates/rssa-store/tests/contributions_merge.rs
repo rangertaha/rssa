@@ -10,7 +10,7 @@
 //! same source still costs nothing.
 
 use rssa_core::entity::PropertyValue;
-use rssa_core::model::{DomainId, FetchableUrl, UriId};
+use rssa_core::model::{FetchableUrl, UriId};
 use rssa_store::repo::{Stored, Upserted};
 use rssa_store::Store;
 use std::collections::BTreeMap;
@@ -20,7 +20,7 @@ fn text(s: &str) -> PropertyValue {
     PropertyValue::Text(s.to_string())
 }
 
-async fn store_with_two_uris() -> (Store, UriId, UriId, DomainId) {
+async fn store_with_two_uris() -> (Store, UriId, UriId) {
     let store = Store::memory().await.expect("an in-memory store");
     let mut ids = Vec::new();
     for url in [
@@ -42,14 +42,12 @@ async fn store_with_two_uris() -> (Store, UriId, UriId, DomainId) {
                 .expect("creating a uri"),
         );
     }
-    let domain = ids[0].domain.clone();
-    (store, ids[0].id.clone(), ids[1].id.clone(), domain)
+    (store, ids[0].id.clone(), ids[1].id.clone())
 }
 
 async fn contribute(
     store: &Store,
     uri: &UriId,
-    domain: &DomainId,
     properties: BTreeMap<String, PropertyValue>,
 ) -> Upserted {
     let catalog = store.types();
@@ -58,7 +56,6 @@ async fn contribute(
         .expect("a valid article");
     let about = Stored {
         uri,
-        domain,
         // The same key from both: the article's URL is its identity, whichever
         // source reached it.
         key: "https://example.com/news/the-article",
@@ -119,13 +116,13 @@ fn from_page() -> BTreeMap<String, PropertyValue> {
 
 #[tokio::test]
 async fn the_page_adds_to_what_the_feed_gave() {
-    let (store, feed, page, domain) = store_with_two_uris().await;
+    let (store, feed, page) = store_with_two_uris().await;
     assert_eq!(
-        contribute(&store, &feed, &domain, from_feed()).await,
+        contribute(&store, &feed, from_feed()).await,
         Upserted::Created
     );
     assert_eq!(
-        contribute(&store, &page, &domain, from_page()).await,
+        contribute(&store, &page, from_page()).await,
         Upserted::Merged
     );
 
@@ -144,9 +141,9 @@ async fn the_page_adds_to_what_the_feed_gave() {
 
 #[tokio::test]
 async fn a_truncated_teaser_is_replaced_by_the_full_text() {
-    let (store, feed, page, domain) = store_with_two_uris().await;
-    contribute(&store, &feed, &domain, from_feed()).await;
-    contribute(&store, &page, &domain, from_page()).await;
+    let (store, feed, page) = store_with_two_uris().await;
+    contribute(&store, &feed, from_feed()).await;
+    contribute(&store, &page, from_page()).await;
 
     let object = stored(&store).await;
     assert_eq!(
@@ -157,9 +154,9 @@ async fn a_truncated_teaser_is_replaced_by_the_full_text() {
 
 #[tokio::test]
 async fn categories_from_both_sources_survive() {
-    let (store, feed, page, domain) = store_with_two_uris().await;
-    contribute(&store, &feed, &domain, from_feed()).await;
-    contribute(&store, &page, &domain, from_page()).await;
+    let (store, feed, page) = store_with_two_uris().await;
+    contribute(&store, &feed, from_feed()).await;
+    contribute(&store, &page, from_page()).await;
 
     let object = stored(&store).await;
     let PropertyValue::List(values) = object
@@ -187,10 +184,10 @@ async fn re_polling_one_source_changes_nothing() {
     // The steady state, and the reason this must not be an unconditional
     // UPDATE: a feed polled hourly would otherwise rewrite every row it lists,
     // every hour, for ever.
-    let (store, feed, _page, domain) = store_with_two_uris().await;
-    contribute(&store, &feed, &domain, from_feed()).await;
+    let (store, feed, _page) = store_with_two_uris().await;
+    contribute(&store, &feed, from_feed()).await;
     assert_eq!(
-        contribute(&store, &feed, &domain, from_feed()).await,
+        contribute(&store, &feed, from_feed()).await,
         Upserted::Unchanged
     );
 }
@@ -200,9 +197,9 @@ async fn the_order_the_contributions_arrive_in_does_not_matter() {
     // Page first, then the feed. A crawl reaches pages in whatever order the
     // scheduler produces, and an object that depends on which arrived first is
     // an object nobody can reason about.
-    let (store, feed, page, domain) = store_with_two_uris().await;
-    contribute(&store, &page, &domain, from_page()).await;
-    contribute(&store, &feed, &domain, from_feed()).await;
+    let (store, feed, page) = store_with_two_uris().await;
+    contribute(&store, &page, from_page()).await;
+    contribute(&store, &feed, from_feed()).await;
 
     let object = stored(&store).await;
     assert_eq!(object.text("author"), Some("Paul Adams"));
@@ -222,12 +219,11 @@ async fn a_contribution_never_empties_a_property() {
     // A page that yields nothing for a field must not erase what the feed said.
     // The commonest shape of this: a page with no machine-readable date at all,
     // which is exactly NPR's text-only mirror.
-    let (store, feed, page, domain) = store_with_two_uris().await;
-    contribute(&store, &feed, &domain, from_feed()).await;
+    let (store, feed, page) = store_with_two_uris().await;
+    contribute(&store, &feed, from_feed()).await;
     contribute(
         &store,
         &page,
-        &domain,
         BTreeMap::from([
             ("title".into(), text("A story someone wrote")),
             ("url".into(), text("https://example.com/news/the-article")),

@@ -19,8 +19,10 @@ static META: PluginMeta = PluginMeta {
 #[serde(default, deny_unknown_fields)]
 pub struct NatsOptions {
     pub url: String,
-    /// Subject to publish on. `{domain}` and `{source}` are substituted, so
-    /// subscribers can filter by publisher.
+    /// Subject to publish on. `{domain}`, `{source}` and `{kind}` are
+    /// substituted, so subscribers can filter by publisher or by type. The
+    /// domain and source are the RUN's — the site and URI that were fetched —
+    /// since an object carries no site of its own and may be found by several.
     pub subject: String,
 }
 
@@ -61,15 +63,15 @@ impl NatsExporter {
             .await
     }
 
-    fn subject_for(&self, object: &rssa_core::model::Object) -> String {
+    fn subject_for(&self, batch: &Batch, object: &rssa_core::model::Object) -> String {
         // `{source}` keeps its name: it is a documented placeholder in an
         // operator's config, and renaming it to `{uri}` would break every
         // subject template silently. `{kind}` is new, because a subscriber
         // routing on article-versus-person is the first thing anyone will want.
         self.options
             .subject
-            .replace("{domain}", object.domain.as_str())
-            .replace("{source}", object.uri.as_str())
+            .replace("{domain}", batch.domain.as_str())
+            .replace("{source}", batch.uri.as_str())
             .replace("{kind}", &object.kind)
     }
 }
@@ -109,7 +111,7 @@ impl Exporter for NatsExporter {
                     Error::plugin(NAME, anyhow::anyhow!("serializing an item: {e}"))
                 })?;
                 client
-                    .publish(self.subject_for(item), payload.into())
+                    .publish(self.subject_for(batch, item), payload.into())
                     .await
                     .map_err(|e| Error::transient(NAME, anyhow::anyhow!("publishing: {e}")))?;
             }

@@ -24,7 +24,7 @@
 //! relation      <- links reference these
 //! topic
 //! domain        <- uris reference these
-//! uri           <- objects reference these
+//! uri           <- objects are found by these
 //! object        <- links reference these
 //! link
 //! ```
@@ -199,10 +199,10 @@ pub struct ObjectRecord {
     /// calling the column `kind` does not apply to JSON.
     #[serde(rename = "type")]
     pub type_name: String,
-    /// The URL of the URI this came from. Absent when the object was created by
-    /// an agent rather than a crawl.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub uri: Option<String>,
+    /// The URLs of the URIs whose crawls found this object. Empty when it was
+    /// created by an agent rather than a crawl.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uris: Vec<String>,
     /// Every declared property, bound columns and flexible bag alike, flattened
     /// into one map. The split between them is a storage detail of the
     /// installation that wrote this, not something an importer should inherit.

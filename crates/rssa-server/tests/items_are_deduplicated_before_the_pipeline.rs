@@ -78,7 +78,6 @@ async fn already_stored(store: &Store, from: &Uri, url: &str) -> String {
             &typed,
             &Stored {
                 uri: &from.id,
-                domain: &from.domain,
                 key: &key,
                 provenance: &[],
                 property_source: &BTreeMap::new(),

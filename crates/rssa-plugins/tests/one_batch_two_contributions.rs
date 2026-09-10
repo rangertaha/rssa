@@ -68,17 +68,11 @@ async fn both_contributions_survive_the_same_batch() {
         .await
         .expect("creating a uri");
 
-    let mut feed = from_feed();
-    let mut page = from_page();
-    feed.uri = uri.id.clone();
-    feed.domain = uri.domain.clone();
-    page.uri = uri.id.clone();
-    page.domain = uri.domain.clone();
-
     let batch = Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new(uri.id.0.clone()),
-        objects: vec![feed, page],
+        domain: uri.domain.clone(),
+        objects: vec![from_feed(), from_page()],
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),
@@ -167,16 +161,11 @@ async fn the_second_contribution_is_reported_as_a_merge_not_a_refusal() {
         .await
         .expect("creating a uri");
 
-    let with_uri = |mut o: Object| {
-        o.uri = uri.id.clone();
-        o.domain = uri.domain.clone();
-        o
-    };
-
     let batch = Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new(uri.id.0.clone()),
-        objects: vec![with_uri(from_feed()), with_uri(from_page())],
+        domain: uri.domain.clone(),
+        objects: vec![from_feed(), from_page()],
         stats: Default::default(),
         partial_error: None,
         markup: Default::default(),

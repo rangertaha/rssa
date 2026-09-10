@@ -626,24 +626,35 @@ impl<'a> Uris<'a> {
     /// left behind points at a record that no longer exists, which the graph
     /// says cannot happen.
     ///
-    /// Promoted objects — the `person` an author became — are deliberately NOT
-    /// deleted. A person is reached from articles on other sources too, and
-    /// deleting them with one feed would take somebody else's byline with it.
-    /// They become unreferenced, which is a sweep's job and not a delete's.
+    /// # Which objects go with it
+    ///
+    /// The ones **only this URI found**. Where an object was found is a
+    /// `found` edge, and an object has one per URI whose crawl reached it: a
+    /// story carried by two feeds, a person named in bylines on two sites.
+    /// Deleting one of those URIs removes its edge and keeps the object,
+    /// because someone else still holds it; deleting the last removes the
+    /// object, because nothing does. That answers, precisely, the question a
+    /// previous version of this had to guess at — it never deleted a promoted
+    /// person at all, for fear of taking somebody else's byline with it, and
+    /// left the ones nobody else had for a sweep that did not exist.
     pub async fn delete(&self, id: &UriId) -> Result<()> {
         self.store
             .db()
             .query(atomic(&format!(
-                // Edges first, then the objects they pointed at, then
-                // everything else keyed on the URI. Both lists come from
-                // `repo::OBJECT_EDGES` / `repo::URI_DEPENDENTS` rather than
-                // being spelled out here — see those constants for the two
-                // tables this cascade silently stopped covering when they were
-                // added, and the guard that now makes that impossible.
-                "LET $doomed = (SELECT VALUE id FROM object
-                                WHERE uri = type::record($tb, $id));
+                // What this URI found; then its edges go; then whatever it
+                // found that nobody else did goes, with every edge touching
+                // it; then everything else keyed on the URI. Both lists come
+                // from `repo::OBJECT_EDGES` / `repo::URI_DEPENDENTS` rather
+                // than being spelled out here — see those constants for the
+                // two tables this cascade silently stopped covering when they
+                // were added, and the guard that now makes that impossible.
+                "LET $mine = (SELECT VALUE out FROM found
+                              WHERE in = type::record($tb, $id));
+                 DELETE found WHERE in = type::record($tb, $id);
+                 LET $doomed = (SELECT VALUE id FROM $mine
+                                WHERE array::len(<-found<-uri) = 0);
                  {edges}
-                 DELETE object WHERE uri = type::record($tb, $id);
+                 DELETE object WHERE id IN $doomed;
                  {dependents}
                  UPDATE uri SET parent = NONE WHERE parent = type::record($tb, $id);
                  DELETE type::record($tb, $id);",

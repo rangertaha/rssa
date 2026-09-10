@@ -14,7 +14,7 @@
 //! find them by.
 
 use rssa_core::entity::PropertyValue;
-use rssa_core::model::{DomainId, FetchableUrl, ObjectId, TopicId, UriId};
+use rssa_core::model::{FetchableUrl, ObjectId, TopicId, UriId};
 use rssa_store::repo::{ObjectFilter, Stored};
 use rssa_store::Store;
 use std::collections::BTreeMap;
@@ -24,7 +24,7 @@ fn text(s: &str) -> PropertyValue {
     PropertyValue::Text(s.to_string())
 }
 
-async fn store_with_uri() -> (Store, UriId, DomainId) {
+async fn store_with_uri() -> (Store, UriId) {
     let store = Store::memory().await.expect("an in-memory store");
     let url = Url::parse("https://example.com/feed.xml").expect("url");
     let uri = store
@@ -38,18 +38,11 @@ async fn store_with_uri() -> (Store, UriId, DomainId) {
         )
         .await
         .expect("creating a uri");
-    let domain = uri.domain.clone();
-    (store, uri.id, domain)
+    (store, uri.id)
 }
 
 /// Store one article and hand back its id.
-async fn article(
-    store: &Store,
-    uri: &UriId,
-    domain: &DomainId,
-    key: &str,
-    title: &str,
-) -> ObjectId {
+async fn article(store: &Store, uri: &UriId, key: &str, title: &str) -> ObjectId {
     let typed = store
         .types()
         .object(
@@ -69,7 +62,6 @@ async fn article(
             &typed,
             &Stored {
                 uri,
-                domain,
                 key,
                 provenance: &[],
                 property_source: &BTreeMap::new(),
@@ -92,8 +84,8 @@ async fn topic(store: &Store, name: &str) -> TopicId {
 
 #[tokio::test]
 async fn a_tag_survives_being_read_back() {
-    let (store, uri, domain) = store_with_uri().await;
-    let id = article(&store, &uri, &domain, "a", "Fed holds rates").await;
+    let (store, uri) = store_with_uri().await;
+    let id = article(&store, &uri, "a", "Fed holds rates").await;
     let business = topic(&store, "business").await;
 
     store
@@ -127,8 +119,8 @@ async fn a_tag_survives_being_read_back() {
 
 #[tokio::test]
 async fn tagging_twice_is_one_tag_and_not_an_error() {
-    let (store, uri, domain) = store_with_uri().await;
-    let id = article(&store, &uri, &domain, "a", "A story").await;
+    let (store, uri) = store_with_uri().await;
+    let id = article(&store, &uri, "a", "A story").await;
     let business = topic(&store, "business").await;
 
     store
@@ -158,8 +150,8 @@ async fn tagging_twice_is_one_tag_and_not_an_error() {
 
 #[tokio::test]
 async fn tagging_with_a_topic_that_does_not_exist_is_refused() {
-    let (store, uri, domain) = store_with_uri().await;
-    let id = article(&store, &uri, &domain, "a", "A story").await;
+    let (store, uri) = store_with_uri().await;
+    let id = article(&store, &uri, "a", "A story").await;
 
     let err = store
         .objects()
@@ -175,8 +167,8 @@ async fn tagging_with_a_topic_that_does_not_exist_is_refused() {
 
 #[tokio::test]
 async fn untagging_something_untagged_is_not_an_error() {
-    let (store, uri, domain) = store_with_uri().await;
-    let id = article(&store, &uri, &domain, "a", "A story").await;
+    let (store, uri) = store_with_uri().await;
+    let id = article(&store, &uri, "a", "A story").await;
     let business = topic(&store, "business").await;
 
     store
@@ -196,9 +188,9 @@ async fn untagging_something_untagged_is_not_an_error() {
 
 #[tokio::test]
 async fn listing_narrows_by_topic() {
-    let (store, uri, domain) = store_with_uri().await;
-    let tagged = article(&store, &uri, &domain, "a", "Tagged").await;
-    article(&store, &uri, &domain, "b", "Untagged").await;
+    let (store, uri) = store_with_uri().await;
+    let tagged = article(&store, &uri, "a", "Tagged").await;
+    article(&store, &uri, "b", "Untagged").await;
     let business = topic(&store, "business").await;
     store
         .objects()
@@ -221,8 +213,8 @@ async fn listing_narrows_by_topic() {
 
 #[tokio::test]
 async fn the_flags_are_independent() {
-    let (store, uri, domain) = store_with_uri().await;
-    let id = article(&store, &uri, &domain, "a", "A story").await;
+    let (store, uri) = store_with_uri().await;
+    let id = article(&store, &uri, "a", "A story").await;
 
     let starred = store
         .objects()
@@ -260,8 +252,8 @@ async fn flagging_something_that_is_not_there_is_a_miss_not_an_error() {
 
 #[tokio::test]
 async fn a_prune_takes_the_edges_with_the_object() {
-    let (store, uri, domain) = store_with_uri().await;
-    let id = article(&store, &uri, &domain, "a", "Old news").await;
+    let (store, uri) = store_with_uri().await;
+    let id = article(&store, &uri, "a", "Old news").await;
     let business = topic(&store, "business").await;
     store
         .objects()
@@ -294,8 +286,8 @@ async fn a_prune_takes_the_edges_with_the_object() {
 
 #[tokio::test]
 async fn a_starred_object_survives_a_prune() {
-    let (store, uri, domain) = store_with_uri().await;
-    let id = article(&store, &uri, &domain, "a", "Kept on purpose").await;
+    let (store, uri) = store_with_uri().await;
+    let id = article(&store, &uri, "a", "Kept on purpose").await;
     store
         .objects()
         .set_flags(&id, None, Some(true))
@@ -317,9 +309,9 @@ async fn a_starred_object_survives_a_prune() {
 
 #[tokio::test]
 async fn a_prune_brings_the_uris_counter_down_with_the_rows() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     for n in 0..3 {
-        article(&store, &uri, &domain, &format!("k{n}"), "A story").await;
+        article(&store, &uri, &format!("k{n}"), "A story").await;
     }
     store
         .uris()
@@ -349,16 +341,9 @@ async fn a_prune_brings_the_uris_counter_down_with_the_rows() {
 
 #[tokio::test]
 async fn scanning_resumes_after_a_cursor_and_visits_everything_once() {
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     for n in 0..5 {
-        article(
-            &store,
-            &uri,
-            &domain,
-            &format!("k{n}"),
-            &format!("Story {n}"),
-        )
-        .await;
+        article(&store, &uri, &format!("k{n}"), &format!("Story {n}")).await;
     }
 
     let mut seen: Vec<String> = Vec::new();
@@ -391,11 +376,11 @@ async fn a_topic_listing_can_ask_how_much_of_it_a_story_is() {
     // A story is rarely about one thing. Without a floor, a listing for
     // `politics` is everything that so much as mentioned it — which is the
     // difference between a topic and a keyword.
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let politics = topic(&store, "politics").await;
 
-    let mostly = article(&store, &uri, &domain, "a", "Budget passes").await;
-    let barely = article(&store, &uri, &domain, "b", "Cricket result").await;
+    let mostly = article(&store, &uri, "a", "Budget passes").await;
+    let barely = article(&store, &uri, "b", "Cricket result").await;
 
     store
         .objects()
@@ -444,9 +429,9 @@ async fn tagging_the_same_pair_again_updates_the_degree() {
     // A classifier re-running on a fuller body should be able to revise what it
     // thought. The alternative is that the first score it ever produced is
     // permanent, which makes re-classification pointless.
-    let (store, uri, domain) = store_with_uri().await;
+    let (store, uri) = store_with_uri().await;
     let politics = topic(&store, "politics").await;
-    let id = article(&store, &uri, &domain, "a", "Budget passes").await;
+    let id = article(&store, &uri, "a", "Budget passes").await;
 
     store
         .objects()

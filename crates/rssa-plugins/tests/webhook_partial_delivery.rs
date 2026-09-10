@@ -78,6 +78,7 @@ fn batch_of(n: usize) -> Batch {
     Batch {
         run_id: uuid::Uuid::nil(),
         uri: rssa_core::model::UriId::new("u"),
+        domain: rssa_core::model::DomainId::new("d"),
         objects: (0..n).map(|_| Object::empty("article")).collect(),
         stats: Default::default(),
         partial_error: None,

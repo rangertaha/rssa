@@ -75,7 +75,6 @@ async fn populated() -> Store {
                 &typed,
                 &Stored {
                     uri: &uri.id,
-                    domain: &uri.domain,
                     key: &format!("k{n}"),
                     provenance: &[],
                     property_source: &BTreeMap::new(),
@@ -106,7 +105,7 @@ async fn the_fulltext_index_drives_a_search_rather_than_filtering_a_scan() {
 }
 
 #[tokio::test]
-async fn a_feed_scoped_listing_uses_the_uri_index() {
+async fn a_feed_scoped_listing_uses_the_found_index() {
     let store = populated().await;
     let uri = store
         .uris()
@@ -118,22 +117,30 @@ async fn a_feed_scoped_listing_uses_the_uri_index() {
         .id
         .clone();
 
-    // The shape `Objects::list` builds for `?feed=<id>&limit=50` — the TUI's
-    // object view, on a timer.
+    // The shape `Objects::found_by` builds for `?feed=<id>&limit=50` — the
+    // TUI's object view, on a timer. Where an object was found is a `found`
+    // edge, so the listing walks that edge's `(in, first_seen)` index, with
+    // the other filters applied to the object at the far end as it goes.
     let plan = store
         .explain(&format!(
-            "SELECT * FROM object WHERE uri = uri:{} \
-             ORDER BY published_at DESC, fetched_at DESC, id DESC LIMIT 50",
+            "SELECT VALUE out FROM found WHERE in = uri:{} AND out.kind = 'article' \
+             ORDER BY first_seen DESC, out DESC LIMIT 50 START 0",
             uri.0
         ))
         .await
         .expect("explaining");
 
     assert!(
-        plan.contains("object_uri_pub") || plan.contains("Index"),
-        "`object_uri_pub` is on (uri, published_at) and exists for exactly this \
-         query. A guarded WHERE never touches it and the view reads the whole \
-         table every refresh.\n\n{plan}"
+        plan.contains("found_seen"),
+        "`found_seen` is on (in, first_seen) and exists for exactly this query. \
+         Without it the view reads every edge of every feed on every refresh, \
+         and a `SELECT … FROM object WHERE id IN (subquery)` is a table scan of \
+         `object` with the subquery as a predicate.\n\n{plan}"
+    );
+    assert!(
+        !plan.contains("TableScan"),
+        "a filter on the far end must stay a filter over the index scan, not \
+         turn the whole thing into a scan.\n\n{plan}"
     );
 }
 

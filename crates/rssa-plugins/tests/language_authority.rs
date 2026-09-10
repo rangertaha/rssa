@@ -29,7 +29,7 @@
 //! makes the layering work with no coordination between them.
 
 use rssa_core::entity::PropertyValue;
-use rssa_core::model::{DomainId, Object, ObjectId, UriId};
+use rssa_core::model::{Object, ObjectId, UriId};
 use rssa_core::plugin::{PipeCtx, Stage};
 use rssa_plugins::stages::language::{Language, LanguageOptions};
 use std::collections::BTreeMap;
@@ -50,12 +50,11 @@ fn object(title: &str, body: &str, lang: Option<&str>) -> Object {
         id: None::<ObjectId>,
         kind: "article".into(),
         key: "k".into(),
-        uri: UriId::new("u"),
-        domain: DomainId::new("d"),
         properties,
         property_source: BTreeMap::new(),
         fetched_at: chrono::Utc::now(),
         topics: Vec::new(),
+        sources: Vec::new(),
         provenance: Vec::new(),
         read: false,
         starred: false,
@@ -75,6 +74,7 @@ async fn run(objects: Vec<Object>) -> Vec<Object> {
     let batch = rssa_core::plugin::Batch {
         run_id: uuid::Uuid::nil(),
         uri: UriId::new("u"),
+        domain: rssa_core::model::DomainId::new("d"),
         objects,
         stats: Default::default(),
         partial_error: None,

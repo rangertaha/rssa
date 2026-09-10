@@ -53,7 +53,7 @@ use rssa_core::Error;
 /// `cascades_cover_every_edge_table` reads the migration and fails the build if
 /// a `TYPE RELATION` table with an `object` endpoint is missing here, so they
 /// cannot drift again.
-pub(crate) const OBJECT_EDGES: &[&str] = &["link", "tagged", "located_in"];
+pub(crate) const OBJECT_EDGES: &[&str] = &["link", "tagged", "located_in", "found"];
 
 /// Every table carrying a `record<uri>` that a URI's deletion must take with it.
 ///
@@ -403,6 +403,50 @@ mod cascade_behaviour {
             .len()
     }
 
+    /// `DELETE <edge> WHERE in IN $ids` deletes nothing. `in = $id` does.
+    ///
+    /// Measured, because it is the kind of thing that survives review: the
+    /// statement parses, runs, and reports no error. `Domains::delete` was
+    /// first written with the membership form, and every object the site
+    /// had found kept its edges, looked still-held, and survived the delete.
+    /// If this ever starts failing on the first assertion, the database has
+    /// fixed it and the `FOR` loops in the cascades can go.
+    #[tokio::test]
+    async fn an_edge_delete_by_membership_of_in_deletes_nothing() {
+        let store = Store::memory().await.expect("an in-memory store");
+        let mut res = store
+            .db()
+            .query(
+                "CREATE domain:x SET host = 'x.example', enabled = true, created_at = time::now();
+                 CREATE uri:a SET url = 'https://x.example/a', domain = domain:x,
+                     downloaders = [], schedules = [], config = {}, extract_rules = [],
+                     enabled = true, created_at = time::now(), updated_at = time::now(),
+                     status = 'new', object_count = 0, failure_count = 0;
+                 CREATE object:o SET kind = 'article', key = 'k', title = 't', url = 'u',
+                     fetched_at = time::now();
+                 RELATE uri:a->found->object:o;
+                 LET $ids = (SELECT VALUE id FROM uri WHERE domain = domain:x);
+                 DELETE found WHERE in IN $ids;
+                 SELECT count() FROM found GROUP ALL;
+                 FOR $u IN $ids { DELETE found WHERE in = $u; };
+                 SELECT count() FROM found GROUP ALL;",
+            )
+            .await
+            .expect("running");
+        let errors = crate::repo::failures(res.take_errors());
+        assert!(errors.is_empty(), "{errors:?}");
+        let after_membership: Vec<serde_json::Value> = res.take(6).expect("count");
+        let after_loop: Vec<serde_json::Value> = res.take(8).expect("count");
+        let count = |v: &[serde_json::Value]| v.first().and_then(|o| o["count"].as_i64());
+        assert_eq!(
+            count(&after_membership),
+            Some(1),
+            "the membership form deleted the edge — the database has changed, and \
+             the cascades' FOR loops can be simplified"
+        );
+        assert_eq!(count(&after_loop), Some(0), "one URI at a time deletes it");
+    }
+
     #[tokio::test]
     async fn relation_edges_are_cascaded_by_the_database() {
         use rssa_core::entity::PropertyValue;
@@ -448,7 +492,6 @@ mod cascade_behaviour {
                 &typed,
                 &super::Stored {
                     uri: &uri.id,
-                    domain: &uri.domain,
                     key: "a",
                     provenance: &[],
                     property_source: &BTreeMap::new(),
