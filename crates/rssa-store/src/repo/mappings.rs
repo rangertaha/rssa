@@ -460,9 +460,7 @@ impl Mappings<'_> {
     }
 
     /// Make the object a value names, of `kind`, through the catalog gate.
-    ///
-    /// The kind must identify itself by exactly one property — the one the
-    /// value fills. That is a fact about the catalog, not about any kind.
+    /// The value fills the kind's identity — its first property.
     async fn create_object(
         &self,
         catalog: &Catalog,
@@ -474,12 +472,11 @@ impl Mappings<'_> {
         let def = catalog
             .get_type(kind)
             .ok_or_else(|| Error::Invalid(format!("no type called `{kind}`")))?;
-        let [identity] = def.identity.as_slice() else {
-            return Err(Error::Invalid(format!(
-                "`{kind}` does not identify itself by exactly one property, so a \
-                 single value cannot become one"
-            )));
-        };
+        let identity = def.identity().map(|p| p.name.clone()).ok_or_else(|| {
+            Error::Invalid(format!(
+                "`{kind}` declares no property, so a value cannot become one"
+            ))
+        })?;
         let typed = catalog
             .object(
                 kind,

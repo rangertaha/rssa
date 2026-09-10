@@ -79,7 +79,6 @@ impl Store {
                     label: t.label.clone(),
                     plural: t.plural.clone(),
                     description: t.description.clone(),
-                    identity: t.identity.clone(),
                     properties: t.properties.iter().map(property_record).collect(),
                 }))?;
             }
@@ -909,7 +908,6 @@ fn type_def(t: &TypeRecord) -> std::result::Result<rssa_core::entity::TypeDef, S
         label: t.label.clone(),
         plural: t.plural.clone(),
         description: t.description.clone(),
-        identity: t.identity.clone(),
         properties: t
             .properties
             .iter()

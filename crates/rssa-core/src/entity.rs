@@ -251,16 +251,25 @@ pub struct TypeDef {
     pub plural: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    /// Property names composing this type's key, in order. Empty means the
-    /// creator supplies a key itself.
-    #[serde(default)]
-    pub identity: Vec<String>,
     pub properties: Vec<PropertyDef>,
 }
 
 impl TypeDef {
     pub fn property(&self, name: &str) -> Option<&PropertyDef> {
         self.properties.iter().find(|p| p.name == name)
+    }
+
+    /// The property that identifies an object of this type: the FIRST one
+    /// declared. A person is its name, an organization its name, a place its
+    /// name — whatever the type calls it, it comes first. There is no
+    /// separate `identity` list to keep in step with the properties; the
+    /// order the type declares is the declaration. `None` only for a type
+    /// with no properties at all, which nothing can be made of.
+    pub fn identity(&self) -> Option<&PropertyDef> {
+        // `min_by_key` keeps the first of equal keys, so a type whose
+        // properties all say `order = 0` identifies itself by the one
+        // written first.
+        self.properties.iter().min_by_key(|p| p.order)
     }
 
     /// The names this type declares, for an error message that tells the author
@@ -555,60 +564,41 @@ impl TypedObject {
         &self.properties
     }
 
-    /// The key an object composes from its declared identity.
+    /// The key an object composes from its identity: the type's FIRST
+    /// property (see [`TypeDef::identity`]).
     ///
-    /// `None` for a type with no `identity`, which is what an article has: its
-    /// key is a content fingerprint, and the rules for it — guid scoping, URL
-    /// normalisation — are more than "concatenate these". Every other type in
-    /// the default catalog identifies itself by what it is called.
+    /// This is the key an object made from a single value gets — a person
+    /// from a byline, an organization from a publisher's name. An item that
+    /// arrives from a crawl is keyed by the assembly instead
+    /// (`rssa_plugins::item::key`: guid scoping, URL normalisation), which is
+    /// more than a property can say; both keys share the one UNIQUE index.
     ///
-    /// This is the first reader `identity` has ever had. It was declared,
-    /// validated, stored, exported and imported, and nothing composed anything
-    /// from it — the shape `plugin_methods_have_callers.rs` exists to catch,
-    /// sitting in the middle of the catalog.
+    /// `None` only for a type with no properties.
     ///
     /// # What goes into the hash
     ///
-    /// The type name first, then each identity property in DECLARED order with
-    /// its name beside its value, separated by a unit separator. Three things
-    /// that each matter:
-    ///
-    /// - **The kind.** `key` is UNIQUE across the whole `object` table, so a
-    ///   person called Reuters and an organization called Reuters would be one
-    ///   row, and the second would silently vanish as a duplicate.
-    /// - **Declared order, not sorted.** `identity` is an ordered list and
-    ///   `property.position` exists to keep it that way; sorting here would
-    ///   make the key depend on spelling rather than on declaration.
-    /// - **Delimited parts.** A two-property identity of ("ab", "c") and
-    ///   ("a", "bc") must not hash the same — that is two different places
-    ///   filed as one object. Both the `\x1f` separator and the property names
-    ///   do that work, and either alone is sufficient, which is worth knowing
-    ///   before removing one: dropping the separator or the names in a tidy-up
-    ///   leaves every test passing, and dropping the second one silently
-    ///   merges records. `\x1f` rather than a printable character because a
-    ///   printable one turns up inside real values.
+    /// The type name, then the identity property's name and its value,
+    /// separated by a unit separator. The kind is there because `key` is
+    /// UNIQUE across the whole `object` table: a person called Reuters and an
+    /// organization called Reuters would otherwise be one row, and the second
+    /// would silently vanish as a duplicate. The property name is there so
+    /// that renaming or reordering a type's properties changes the key
+    /// rather than silently re-filing every object under a new meaning.
     ///
     /// Values are trimmed and lowercased, because "Paul Adams" and "paul
     /// adams " are one byline written twice, and the whole point of promotion
     /// is that the same person from two articles is one object.
     pub fn identity_key(&self, catalog: &Catalog) -> Option<String> {
         let def = catalog.get_type(&self.kind)?;
-        if def.identity.is_empty() {
-            return None;
-        }
+        let identity = def.identity()?;
 
         let mut hasher = blake3::Hasher::new();
         hasher.update(self.kind.as_bytes());
-        for name in &def.identity {
-            hasher.update(b"\x1f");
-            hasher.update(name.as_bytes());
-            hasher.update(b"=");
-            // A missing identity property contributes its name and nothing
-            // else, rather than being skipped: skipping would make ("a", "")
-            // and ("", "a") the same object.
-            if let Some(PropertyValue::Text(value)) = self.properties.get(name) {
-                hasher.update(value.trim().to_lowercase().as_bytes());
-            }
+        hasher.update(b"\x1f");
+        hasher.update(identity.name.as_bytes());
+        hasher.update(b"=");
+        if let Some(PropertyValue::Text(value)) = self.properties.get(&identity.name) {
+            hasher.update(value.trim().to_lowercase().as_bytes());
         }
         Some(hasher.finalize().to_hex().to_string())
     }
@@ -787,15 +777,6 @@ impl Catalog {
                     )));
                 }
             }
-
-            for key in &t.identity {
-                if t.property(key).is_none() {
-                    return Err(CatalogError::Invalid(format!(
-                        "`{}` composes its identity from `{key}`, which it does not declare",
-                        t.name
-                    )));
-                }
-            }
         }
 
         // A name is unique only within its owning type — that is what lets
@@ -860,28 +841,32 @@ impl Catalog {
                     }
                 }
 
-                // The far end must identify itself from ONE property, because
-                // a source property is one string and cannot fill more. With
-                // a single `object` there is no longer an ambiguity to refuse;
-                // this is the check that remains.
+                // The far end must have a property for the string to fill —
+                // its first one, which is its identity — and that property
+                // must hold text.
                 let Some(t) = self.get_type(&r.object) else {
                     continue;
                 };
-                if t.identity.len() != 1 {
-                    return Err(CatalogError::Invalid(format!(
-                        "`{}.{}` promotes into `{}`, which identifies itself \
-                         from {} properties ({}). A source property is one \
-                         string and cannot fill more than one",
-                        r.from,
-                        r.name,
-                        r.object,
-                        t.identity.len(),
-                        if t.identity.is_empty() {
-                            "none".to_string()
-                        } else {
-                            t.identity.join(", ")
-                        }
-                    )));
+                match t.identity() {
+                    None => {
+                        return Err(CatalogError::Invalid(format!(
+                            "`{}.{}` promotes into `{}`, which declares no property \
+                             for the value to fill",
+                            r.from, r.name, r.object
+                        )));
+                    }
+                    Some(p) if !matches!(p.kind, PropertyKind::String | PropertyKind::Text) => {
+                        return Err(CatalogError::Invalid(format!(
+                            "`{}.{}` promotes into `{}`, whose identity `{}` is {} and \
+                             cannot be filled from a string",
+                            r.from,
+                            r.name,
+                            r.object,
+                            p.name,
+                            p.kind.as_str()
+                        )));
+                    }
+                    Some(_) => {}
                 }
             }
         }
@@ -918,12 +903,10 @@ impl Catalog {
             .collect()
     }
 
-    /// How a bare string resolves to an object at `relation`'s far end.
-    ///
-    /// `None` when it cannot: the relationship points at more than one type, so
-    /// which one a string names is undecidable; or the far type composes its
-    /// identity from more than one property, so a single value cannot fill it.
-    /// See [`Resolution`].
+    /// How a bare string resolves to an object at `relation`'s far end: the
+    /// far type's identity, its first property. `None` when the relationship
+    /// is not declared or the far type has no properties. See
+    /// [`Resolution`].
     ///
     /// This is the one rule, and both callers use it — the promotion that turns
     /// an article's byline into a person, and the item transform resolving a
@@ -931,18 +914,11 @@ impl Catalog {
     /// a string a value of" would be two answers.
     pub fn resolution(&self, from: &str, relation: &str) -> Option<Resolution<'_>> {
         let r = self.relation_of(from, relation)?;
-        // Exactly one, not the first of several. `place` identifies itself
-        // from `name` AND `country`, and taking `name` alone would resolve
-        // "Springfield" to whichever one was stored first — inventing a
-        // country by accident. This used to `first()`, which did exactly that
-        // while the doc above promised it would not.
-        let [identity] = self.get_type(&r.object)?.identity.as_slice() else {
-            return None;
-        };
+        let identity = self.get_type(&r.object)?.identity()?;
         Some(Resolution {
             relation: &r.name,
             to_kind: &r.object,
-            to_property: identity,
+            to_property: &identity.name,
         })
     }
 
@@ -1302,10 +1278,9 @@ pub fn default_catalog() -> Catalog {
             label: Some("Article".into()),
             plural: Some("Articles".into()),
             description: Some("A news story — what a crawl of a news site produces.".into()),
-            // An article's key is a content fingerprint rather than a
-            // composition of properties: the rules for it (guid scoping, URL
-            // normalisation) are more than "concatenate these".
-            identity: vec![],
+            // First, so it is the identity. An article crawled from a feed is
+            // still keyed by the assembly (URL, guid); this is what an article
+            // made from a bare title would key on.
             properties: ordered(vec![
                 required("title", K::Text, Some(C::Title)),
                 required("url", K::Url, Some(C::Url)),
@@ -1358,8 +1333,8 @@ pub fn default_catalog() -> Catalog {
             label: Some("Person".into()),
             plural: Some("People".into()),
             description: Some("A named individual — most often an article's author.".into()),
-            identity: vec!["full_name".into()],
             properties: ordered(vec![
+                // First, so it is the identity.
                 required("full_name", K::String, Some(C::Title)),
                 // The biography is the point of this type, not decoration: a
                 // name embeds to noise, and a bio is what makes two people from
@@ -1374,7 +1349,6 @@ pub fn default_catalog() -> Catalog {
             label: Some("Organization".into()),
             plural: Some("Organizations".into()),
             description: Some("A company, agency, publisher or other named body.".into()),
-            identity: vec!["name".into()],
             properties: ordered(vec![
                 uses_required("name"),
                 prop("kind", K::String, None),
@@ -1386,9 +1360,10 @@ pub fn default_catalog() -> Catalog {
             label: Some("Place".into()),
             plural: Some("Places".into()),
             description: Some("A location an article is about or datelined from.".into()),
-            // Name alone is not an identity for a place: there is a Springfield
-            // in most countries.
-            identity: vec!["name".into(), "country".into()],
+            // Its name is its identity, like everything else. There is a
+            // Springfield in most countries; telling them apart is what the
+            // classifier's context features (domain, topics) are for, not
+            // what a key can do.
             properties: ordered(vec![
                 uses_required("name"),
                 prop("country", K::String, None),
@@ -1506,13 +1481,12 @@ pub fn default_catalog() -> Catalog {
 mod identity_keys {
     use super::*;
 
-    fn kind(name: &str, identity: &[&str], properties: &[&str]) -> TypeDef {
+    fn kind(name: &str, properties: &[&str]) -> TypeDef {
         TypeDef {
             name: name.into(),
             label: None,
             plural: None,
             description: None,
-            identity: identity.iter().map(|s| s.to_string()).collect(),
             properties: properties
                 .iter()
                 .enumerate()
@@ -1547,6 +1521,28 @@ mod identity_keys {
     }
 
     #[test]
+    fn the_first_property_is_the_identity() {
+        let catalog = Catalog::new(vec![kind("person", &["full_name", "role"])], vec![]);
+        assert_eq!(
+            catalog
+                .get_type("person")
+                .expect("person")
+                .identity()
+                .map(|p| p.name.as_str()),
+            Some("full_name")
+        );
+        // By `order`, not by position in the list.
+        let mut swapped = kind("person", &["role", "full_name"]);
+        swapped.properties[0].order = 5;
+        swapped.properties[1].order = 1;
+        assert_eq!(
+            swapped.identity().map(|p| p.name.as_str()),
+            Some("full_name")
+        );
+        assert!(kind("empty", &[]).identity().is_none());
+    }
+
+    #[test]
     fn two_types_identified_by_the_same_property_do_not_collide() {
         // `object.key` is UNIQUE across the WHOLE table, not per kind. Two
         // types identified by `name` are ordinary — an agent may declare
@@ -1554,10 +1550,7 @@ mod identity_keys {
         // hash the second write is a duplicate: the object silently does not
         // exist, and the edge pointing at it goes to the first one.
         let catalog = Catalog::new(
-            vec![
-                kind("brand", &["name"], &["name"]),
-                kind("product", &["name"], &["name"]),
-            ],
+            vec![kind("brand", &["name"]), kind("product", &["name"])],
             vec![],
         );
         let brand = key(&catalog, "brand", &[("name", "Aurora")]);
@@ -1567,36 +1560,10 @@ mod identity_keys {
     }
 
     #[test]
-    fn the_boundary_between_two_identity_properties_is_marked() {
-        // Without a separator, ("ab", "c") and ("a", "bc") are one key — two
-        // different places filed as the same object.
-        let catalog = Catalog::new(
-            vec![kind("place", &["name", "country"], &["name", "country"])],
-            vec![],
-        );
-        assert_ne!(
-            key(&catalog, "place", &[("name", "ab"), ("country", "c")]),
-            key(&catalog, "place", &[("name", "a"), ("country", "bc")])
-        );
-    }
-
-    #[test]
-    fn a_missing_identity_property_is_not_the_same_as_an_empty_one_elsewhere() {
-        let catalog = Catalog::new(
-            vec![kind("place", &["name", "country"], &["name", "country"])],
-            vec![],
-        );
-        assert_ne!(
-            key(&catalog, "place", &[("name", "Springfield")]),
-            key(&catalog, "place", &[("country", "Springfield")])
-        );
-    }
-
-    #[test]
     fn the_key_ignores_case_and_surrounding_space() {
         // The property promotion depends on: one byline written two ways is one
         // person. A feed and a page routinely differ by exactly this much.
-        let catalog = Catalog::new(vec![kind("person", &["full_name"], &["full_name"])], vec![]);
+        let catalog = Catalog::new(vec![kind("person", &["full_name"])], vec![]);
         assert_eq!(
             key(&catalog, "person", &[("full_name", "Paul Adams")]),
             key(&catalog, "person", &[("full_name", "  paul adams ")])
@@ -1606,11 +1573,8 @@ mod identity_keys {
     #[test]
     fn a_property_outside_the_identity_does_not_change_the_key() {
         // Otherwise a writer whose `role` differs between two articles is two
-        // people, and the identity declaration means nothing.
-        let catalog = Catalog::new(
-            vec![kind("person", &["full_name"], &["full_name", "role"])],
-            vec![],
-        );
+        // people, and the first property would mean nothing.
+        let catalog = Catalog::new(vec![kind("person", &["full_name", "role"])], vec![]);
         assert_eq!(
             key(&catalog, "person", &[("full_name", "Paul Adams")]),
             key(
@@ -1625,26 +1589,8 @@ mod identity_keys {
     }
 
     #[test]
-    fn a_type_with_no_identity_has_no_key() {
-        // An article's key is a content fingerprint — guid scoping, URL
-        // normalisation — which is more than "concatenate these", so it must
-        // not get a composed one by accident.
-        let catalog = default_catalog();
-        assert_eq!(
-            catalog
-                .object(
-                    "article",
-                    BTreeMap::from([
-                        ("title".to_string(), PropertyValue::Text("A story".into())),
-                        (
-                            "url".to_string(),
-                            PropertyValue::Text("https://example.com/a".into())
-                        ),
-                    ])
-                )
-                .expect("valid")
-                .identity_key(&catalog),
-            None
-        );
+    fn a_type_with_no_properties_has_no_key() {
+        let catalog = Catalog::new(vec![kind("void", &[])], vec![]);
+        assert_eq!(key(&catalog, "void", &[]), None);
     }
 }

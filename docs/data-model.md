@@ -121,7 +121,7 @@ to change them, `Store::write_catalog`, which validates, writes and refreshes
 the in-memory snapshot every later write is checked against — three steps
 each writer used to have to remember, and one forgot the third. Properties are
 **ordered** (`order`), because that order is what the rules pane lists, an
-object renders, and an identity key composes in. A property also carries a
+object renders, and the first of which is the type's identity. A property also carries a
 `label`, a `plural`, a `description` and an optional `regex`; the pattern is
 enforced at the gate, so a value that does not match is refused at
 `Catalog::object`, never stored.
@@ -211,19 +211,18 @@ It is declared on the relationship, by `reltype.from_property`:
 
 | Relationship | From | Into | Key from |
 |---|---|---|---|
-| `authored_by` | `article.author` | `person` | `person.identity` = `full_name` |
-| `published_by` | `article.publisher` | `organization` | `organization.identity` = `name` |
+| `authored_by` | `article.author` | `person` | `person`'s first property, `full_name` |
+| `published_by` | `article.publisher` | `organization` | `organization`'s first property, `name` |
 
 That one field is the whole declaration. There is no table in the pipeline to
 keep in step — which is the point, because a table is how you get a relationship
 nothing ever builds with nothing to say so. Declaring a promoting relationship
 over the API gets promotion for it, with no release.
 
-`Catalog::validate` therefore enforces what it promises: exactly one target
-type, identified by exactly one property. `place` deliberately fails that test —
-its identity is `name` **and** `country`, since there is a Springfield in most
-of them — and that is a real constraint rather than a limitation, which is why
-promotion makes people and organizations and not places.
+A type's **identity is its first property** — there is no separate list to
+keep in step with the properties, and the order the type declares is the
+declaration. `Catalog::validate` enforces what promotion needs: the far type
+declares a property, and its first one holds text.
 
 **Where it runs, and why not in a pipeline stage.** `link` is `ENFORCED`, so
 both endpoints must already be rows. The article becomes a row in the store

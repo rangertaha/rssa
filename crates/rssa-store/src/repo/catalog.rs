@@ -35,7 +35,6 @@ struct TypeRow {
     label: Option<String>,
     plural: Option<String>,
     description: Option<String>,
-    identity: Vec<String>,
 }
 
 #[derive(Debug, Clone, SurrealValue)]
@@ -154,7 +153,6 @@ impl CatalogRepo<'_> {
                 label: t.label.clone(),
                 plural: t.plural.clone(),
                 description: t.description.clone(),
-                identity: t.identity.clone(),
                 properties: properties_of(&t.id),
             })
             .collect();
@@ -261,7 +259,7 @@ impl CatalogRepo<'_> {
                 .query(
                     "UPSERT type::record($tb, $id) SET
                        name = $name, label = $label, plural = $plural,
-                       description = $description, identity = $identity",
+                       description = $description",
                 )
                 .bind(("tb", table::ENTITY_TYPE))
                 .bind(("id", t.name.clone()))
@@ -269,7 +267,6 @@ impl CatalogRepo<'_> {
                 .bind(("label", t.label.clone()))
                 .bind(("plural", t.plural.clone()))
                 .bind(("description", t.description.clone()))
-                .bind(("identity", t.identity.clone()))
                 .await
                 .map_err(|e| db_err("writing a type", e))?
                 .check()

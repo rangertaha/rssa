@@ -366,8 +366,8 @@ fn the_default_catalog_declares_the_promotions_it_should() {
     assert_eq!(authored.to_kind, "person");
     assert_eq!(
         authored.to_property, "full_name",
-        "the target property is read off the type's `identity`, not named \
-         anywhere else — that is what makes promotion declarative"
+        "the target property is the type's identity — its first property — not \
+         named anywhere else, which is what makes promotion declarative"
     );
 
     // `mentions` must NOT promote: it comes out of the article's text, which is
@@ -376,8 +376,7 @@ fn the_default_catalog_declares_the_promotions_it_should() {
         !named.contains(&"mentions"),
         "`mentions` is inference and belongs in a job, not on the crawl's budget"
     );
-    // `place` identifies itself by name AND country, so it cannot be promoted
-    // from a single string — a bare place name is not an identity, and there is
-    // a Springfield in most countries.
+    // `located_in` declares no `from_property`, so it does not promote: a
+    // place is inferred from the text, which is a job's work.
     assert!(!named.contains(&"located_in"));
 }

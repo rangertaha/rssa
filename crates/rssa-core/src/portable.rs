@@ -242,10 +242,8 @@ pub struct TypeRecord {
     pub label: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub identity: Vec<String>,
     /// Order is significant and preserved: it is the order the rules pane
-    /// lists, an object renders, and `identity` composes in.
+    /// lists, an object renders, and the FIRST one is the type's identity.
     pub properties: Vec<PropertyRecord>,
 }
 

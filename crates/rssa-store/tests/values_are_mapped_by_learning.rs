@@ -58,7 +58,6 @@ fn catalog() -> Catalog {
                 label: None,
                 plural: None,
                 description: None,
-                identity: vec![],
                 properties: vec![
                     prop("headline", PropertyKind::String, Some(Column::Title), false),
                     prop("byline", PropertyKind::String, None, false),
@@ -70,7 +69,6 @@ fn catalog() -> Catalog {
                 label: None,
                 plural: None,
                 description: None,
-                identity: vec!["full_name".into()],
                 properties: vec![prop(
                     "full_name",
                     PropertyKind::String,
@@ -84,7 +82,6 @@ fn catalog() -> Catalog {
                 label: None,
                 plural: None,
                 description: None,
-                identity: vec![],
                 properties: vec![prop("n", PropertyKind::Int, None, false)],
             },
             TypeDef {
@@ -92,7 +89,6 @@ fn catalog() -> Catalog {
                 label: None,
                 plural: None,
                 description: None,
-                identity: vec!["name".into()],
                 properties: vec![prop(
                     "name",
                     PropertyKind::String,

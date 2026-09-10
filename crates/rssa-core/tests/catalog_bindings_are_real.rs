@@ -254,7 +254,6 @@ fn a_property_pattern_is_enforced_at_the_gate() {
             label: None,
             plural: None,
             description: None,
-            identity: vec![],
             properties: vec![PropertyDef {
                 order: 0,
                 name: "postcode".into(),
@@ -306,7 +305,6 @@ fn a_pattern_that_does_not_compile_is_not_a_wall() {
             label: None,
             plural: None,
             description: None,
-            identity: vec![],
             properties: vec![PropertyDef {
                 order: 0,
                 name: "p".into(),
@@ -339,7 +337,6 @@ fn patterned(kind: &str, property: &str, many: bool, regex: &str) -> rssa_core::
         label: None,
         plural: None,
         description: None,
-        identity: vec![],
         properties: vec![PropertyDef {
             order: 0,
             name: property.into(),

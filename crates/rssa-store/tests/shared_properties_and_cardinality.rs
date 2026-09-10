@@ -72,7 +72,6 @@ fn a_use_naming_no_shared_declaration_is_refused() {
             label: None,
             plural: None,
             description: None,
-            identity: vec![],
             properties: vec![PropertyDef {
                 order: 0,
                 name: "nickname".into(),

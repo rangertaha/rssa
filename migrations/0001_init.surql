@@ -64,7 +64,6 @@ DEFINE INDEX sprop_name ON sprop FIELDS name UNIQUE;
 DEFINE TABLE objtype SCHEMAFULL;
 DEFINE FIELD created_at ON objtype TYPE datetime DEFAULT time::now();
 DEFINE FIELD description ON objtype TYPE none | string;
-DEFINE FIELD identity ON objtype TYPE array<string> DEFAULT [];
 DEFINE FIELD label ON objtype TYPE none | string;
 DEFINE FIELD plural ON objtype TYPE none | string;
 DEFINE FIELD name ON objtype TYPE string ASSERT $value != '';

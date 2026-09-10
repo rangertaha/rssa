@@ -425,8 +425,8 @@ pub fn text_of(
 ///
 /// Prose is skipped — a body names things too, but that is extraction, not
 /// resolution — and so is anything longer than [`MAX_VALUE`], which is a
-/// short-string property holding prose. So are the object's OWN name: the
-/// properties composing its identity, and the one bound to the title column,
+/// short-string property holding prose. So are the object's OWN name: its
+/// identity (the first property) and the one bound to the title column,
 /// because a thing's name does not name another thing. Both are facts the
 /// catalog states about a type, not facts this code knows about any type.
 /// The properties in `except` are the ones something else already resolves.
@@ -443,7 +443,7 @@ pub fn mappable_values(
     for p in &def.properties {
         if p.kind != PropertyKind::String
             || except.contains(&p.name.as_str())
-            || def.identity.contains(&p.name)
+            || def.identity().is_some_and(|i| i.name == p.name)
             || p.column == Some(crate::entity::Column::Title)
         {
             continue;
