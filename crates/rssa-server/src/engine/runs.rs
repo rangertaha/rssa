@@ -773,11 +773,25 @@ fn to_item(
         .unwrap_or_default()
         .to_string();
 
-    // The raw values, unnormalized, on a scratch object the rules act on.
-    // Seeded with what the feed said so the shipped defaults fill gaps and
-    // never overwrite a feed's title with an `<h1>` from inside the body —
-    // the layering `fields::apply_rules` implements and this reuses.
+    // What the feed said, on a scratch object the rules act on. Seeded so
+    // the shipped defaults fill gaps and never overwrite a feed's title with
+    // an `<h1>` from inside the body — the layering `fields::apply_rules`
+    // implements and this reuses.
+    //
+    // Seeded NORMALIZED, by each property's kind, except `url`. A feed title
+    // that is markup and nothing else cleans away to nothing, and a default
+    // that fills only what is unset must see it unset — seeded raw it was
+    // present, the default stepped aside, and the item then lost its title
+    // to normalization and was dropped. `url` stays as published because it
+    // is the base a relative match resolves against, and canonicalization
+    // drops the trailing slash a relative path needs.
     let mut scratch = Object::empty(kind);
+    let kind_of = |name: &str| {
+        catalog
+            .get_type(kind)
+            .and_then(|t| t.properties.iter().find(|p| p.name == name))
+            .map(|p| p.kind)
+    };
     let raw_fields: Vec<(&str, Option<String>)> = vec![
         ("title", raw.title),
         ("url", raw.url),
@@ -790,8 +804,20 @@ fn to_item(
         ("published_at", published),
     ];
     for (name, value) in &raw_fields {
-        if let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) {
+        let Some(value) = value.as_deref().filter(|v| !v.trim().is_empty()) else {
+            continue;
+        };
+        if *name == "url" {
             scratch.set_text(name, value);
+            continue;
+        }
+        match kind_of(name) {
+            Some(k) => {
+                if let Some(v) = rssa_plugins::normalizers::normalize(k, value, &ctx) {
+                    scratch.properties.insert(name.to_string(), v);
+                }
+            }
+            None => scratch.set_text(name, value),
         }
     }
     if !raw.categories.is_empty() {
@@ -808,24 +834,22 @@ fn to_item(
     if !document.trim().is_empty() {
         rssa_plugins::stages::fields::apply_rules(rules, &document, &mut scratch);
     }
-    let property_source = std::mem::take(&mut scratch.property_source);
+    let mut property_source = std::mem::take(&mut scratch.property_source);
 
     let mut item = Item::new(kind);
     for (name, value) in scratch.properties {
-        // A value a rule wrote is already normalized — with the rule and the
-        // page in hand, which is the only moment a relative URL can be
-        // resolved. Everything else is normalized by its property's KIND,
-        // which is what the type declares it to be. A property the type does
-        // not have normalizes as nothing and is carried through unchanged, so
+        // Everything by its property's KIND, which is what the type declares
+        // it to be — including what a rule wrote. A rule normalizes as it
+        // matches, but by the DEFAULT catalog's idea of the kind, and a
+        // property declared at runtime is one it has never heard of: a
+        // `datetime` a rule wrote as `2026-09-09` reached the gate raw and
+        // the whole article was refused. Normalizing twice is harmless; the
+        // normalizers are idempotent. A property the type does not have
+        // normalizes as nothing and is carried through unchanged, so
         // `transform` can report the key rather than this silently dropping
         // it.
-        let from_rule = property_source.contains_key(&name);
-        let kind_of = catalog
-            .get_type(kind)
-            .and_then(|t| t.properties.iter().find(|p| p.name == name))
-            .map(|p| p.kind);
-        let normalized = match (value, from_rule, kind_of) {
-            (PropertyValue::List(items), _, _) => serde_json::Value::Array(
+        let normalized = match (value, kind_of(&name)) {
+            (PropertyValue::List(items), _) => serde_json::Value::Array(
                 items
                     .into_iter()
                     .filter_map(|v| match v {
@@ -834,8 +858,7 @@ fn to_item(
                     })
                     .collect(),
             ),
-            (PropertyValue::Text(s), true, _) => serde_json::Value::String(s),
-            (PropertyValue::Text(s), false, Some(k)) => {
+            (PropertyValue::Text(s), Some(k)) => {
                 match rssa_plugins::normalizers::normalize(k, &s, &ctx) {
                     Some(PropertyValue::Text(t)) => serde_json::Value::String(t),
                     Some(PropertyValue::Int(i)) => serde_json::Value::from(i),
@@ -844,12 +867,15 @@ fn to_item(
                     Some(PropertyValue::List(_)) | None => serde_json::Value::Null,
                 }
             }
-            (PropertyValue::Text(s), false, None) => serde_json::Value::String(s),
-            (PropertyValue::Int(i), _, _) => serde_json::Value::from(i),
-            (PropertyValue::Float(f), _, _) => serde_json::Value::from(f),
-            (PropertyValue::Bool(b), _, _) => serde_json::Value::Bool(b),
+            (PropertyValue::Text(s), None) => serde_json::Value::String(s),
+            (PropertyValue::Int(i), _) => serde_json::Value::from(i),
+            (PropertyValue::Float(f), _) => serde_json::Value::from(f),
+            (PropertyValue::Bool(b), _) => serde_json::Value::Bool(b),
         };
-        if !normalized.is_null() {
+        if normalized.is_null() {
+            // Dropped, so no rule wrote what is there.
+            property_source.remove(&name);
+        } else {
             item.fields.insert(name, normalized);
         }
     }

@@ -97,3 +97,63 @@ async fn an_object_without_fetched_markup_is_left_alone() {
         "a page `extract` fetched is exactly what the stage is for"
     );
 }
+
+#[tokio::test]
+async fn a_rule_on_the_fetched_page_cannot_change_the_url_the_key_was_made_from() {
+    // Identity was settled at extraction. A canonical-URL rule running on
+    // the fetched page cannot re-key the object, so rewriting `url` only
+    // moved the AMP-versus-canonical duplication one stage later — and
+    // un-filed the markup, which is keyed by that URL.
+    let store = Store::memory().await.expect("a store");
+    let url = url::Url::parse("https://example.com/feed.xml").expect("a url");
+    let uri = store
+        .uris()
+        .create(
+            &FetchableUrl::of(&url).expect("fetchable"),
+            vec!["feed".into()],
+            vec![],
+            None,
+            Default::default(),
+        )
+        .await
+        .expect("creating a uri");
+    store
+        .uris()
+        .set_extract_rules(
+            &uri.id,
+            &[ExtractRule {
+                field: Some("url".into()),
+                kind: RuleKind::Attr,
+                value: r#"link[rel="canonical"]@href"#.into(),
+                priority: 10,
+                validation: None,
+                normalizer: None,
+                rules: Vec::new(),
+            }],
+        )
+        .await
+        .expect("attaching a rule");
+
+    let mut object = Object::empty("article");
+    object.set_text("url", "https://example.com/amp/story");
+    object.key = "the-key-made-from-the-amp-url".into();
+    let mut batch = Batch::new(
+        uuid::Uuid::nil(),
+        UriId::new(uri.id.0.clone()),
+        DomainId::new(uri.domain.0.clone()),
+        vec![object],
+    );
+    batch.markup.insert(
+        "https://example.com/amp/story".into(),
+        r#"<html><head><link rel="canonical" href="https://example.com/story"></head></html>"#
+            .into(),
+    );
+    let stage = rssa_plugins::stages::fields::Fields::new(store.clone());
+    let batch = stage.process(&ctx(), batch).await.expect("the stage runs");
+    assert_eq!(
+        batch.objects[0].text("url"),
+        Some("https://example.com/amp/story"),
+        "the URL the key was made from stays"
+    );
+    assert!(!batch.objects[0].property_source.contains_key("url"));
+}

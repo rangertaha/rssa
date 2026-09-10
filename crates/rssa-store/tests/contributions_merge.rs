@@ -238,3 +238,87 @@ async fn a_contribution_never_empties_a_property() {
     );
     assert_eq!(object.text("guid"), Some("urn:uuid:1234"));
 }
+
+#[tokio::test]
+async fn provenance_follows_the_values_through_a_merge() {
+    // The merge UPDATE left `property_source` out, so a contribution's rule
+    // provenance was discarded and a source could point at a rule that did
+    // not write what is there.
+    let (store, feed, page) = store_with_two_uris().await;
+    let catalog = store.types();
+
+    let stored_with = |uri: &UriId,
+                       properties: BTreeMap<String, PropertyValue>,
+                       sources: BTreeMap<String, String>| {
+        let store = store.clone();
+        let uri = uri.clone();
+        let catalog = catalog.clone();
+        async move {
+            let typed = catalog.object("article", properties).expect("valid");
+            store
+                .objects()
+                .upsert(
+                    &typed,
+                    &Stored {
+                        uri: &uri,
+                        key: "k",
+                        provenance: &[],
+                        property_source: &sources,
+                        extra: &BTreeMap::new(),
+                    },
+                )
+                .await
+                .expect("storing")
+                .0
+        }
+    };
+
+    // The page: a truncated body a rule wrote, and no author.
+    let id = stored_with(
+        &page,
+        BTreeMap::from([
+            ("title".into(), text("Fed holds rates steady")),
+            ("url".into(), text("https://example.com/news/the-article")),
+            (
+                "content".into(),
+                text("The Federal Reserve held rates steady, and"),
+            ),
+        ]),
+        BTreeMap::from([("content".to_string(), "css:.body".to_string())]),
+    )
+    .await;
+    // The feed: an author a rule wrote, and a longer body from nowhere in
+    // particular that replaces the page's.
+    stored_with(
+        &feed,
+        BTreeMap::from([
+            ("title".into(), text("Fed holds rates steady")),
+            ("url".into(), text("https://example.com/news/the-article")),
+            ("author".into(), text("Paul Adams")),
+            (
+                "content".into(),
+                text("The Federal Reserve held rates steady, and signalled no change."),
+            ),
+        ]),
+        BTreeMap::from([("author".to_string(), "css:.byline".to_string())]),
+    )
+    .await;
+
+    let object = store
+        .objects()
+        .get(&id)
+        .await
+        .expect("reading")
+        .expect("the object");
+    assert_eq!(
+        object.property_source.get("author").map(String::as_str),
+        Some("css:.byline"),
+        "a property the contribution added carries the contribution's source"
+    );
+    assert!(
+        !object.property_source.contains_key("content"),
+        "the body was replaced by a value no rule wrote, so no rule is \
+         credited with it: {:?}",
+        object.property_source
+    );
+}

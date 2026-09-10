@@ -452,7 +452,10 @@ The `fields` stage reads ONLY a fetched page. Without `extract` before it, it
 has nothing to do: the feed's document was handled at extraction, and by the
 time an object reaches a stage its body is prose — `normalize` and `extract`
 both keep readable text — so a selector would match nothing and a regex rule
-would match the wrong thing.
+would match the wrong thing. It never changes `url` either: identity was
+settled at extraction from the URL the item had then, and a canonical-URL rule
+on the fetched page cannot re-key the object, so it must not rewrite what the
+key was made from.
 
 ## `extract`: recovering a truncated body
 

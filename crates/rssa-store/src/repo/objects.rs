@@ -1156,6 +1156,29 @@ impl Objects<'_> {
             return Ok((existing, Upserted::Unchanged, newly_found));
         }
 
+        // Provenance follows the values. A property the contribution won
+        // takes the contribution's source; one the incumbent kept keeps its
+        // own; and one that was rewritten by a contribution with no source
+        // has no source, rather than a stale one pointing at a rule that did
+        // not write what is there. This column was left out of the UPDATE
+        // while nothing wrote sources, and the omission was invisible.
+        let mut property_source = current.property_source.clone();
+        for (name, value) in &properties {
+            if typed.properties().get(name) == Some(value) {
+                match about.property_source.get(name) {
+                    Some(source) => {
+                        property_source.insert(name.clone(), source.clone());
+                    }
+                    None => {
+                        if current.properties.get(name) != Some(value) {
+                            property_source.remove(name);
+                        }
+                    }
+                }
+            }
+        }
+        property_source.retain(|name, _| properties.contains_key(name));
+
         let catalog = self.store.types();
         let merged = catalog
             .object(typed.kind(), properties)
@@ -1169,10 +1192,16 @@ impl Objects<'_> {
                      title = $title, summary = $summary, content = $content,
                      author = $author, url = $url, lang = $lang,
                      published_at = $published, categories = $categories,
-                     properties = $properties",
+                     properties = $properties, property_source = $property_source",
             )
             .bind(("tb", table::OBJECT))
             .bind(("id", existing.0.clone()))
+            .bind((
+                "property_source",
+                crate::dto::json_to_value(
+                    &serde_json::to_value(&property_source).unwrap_or_default(),
+                ),
+            ))
             .bind(("title", spine.title))
             .bind(("summary", spine.summary))
             .bind(("content", spine.content))

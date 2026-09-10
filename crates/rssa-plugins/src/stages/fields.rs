@@ -103,7 +103,25 @@ impl Stage for Fields {
             if document.trim().is_empty() {
                 continue;
             }
+            // Identity was settled at extraction, from the URL the item had
+            // then; the key is fixed and the markup is filed under that URL.
+            // A canonical-URL rule on the fetched page cannot re-key the
+            // object, so it must not rewrite what the key was made from
+            // either — that was the AMP-versus-canonical duplication, moved
+            // one stage later.
+            let url = object.text("url").map(str::to_string);
             apply_rules(&source.extract_rules, document, object);
+            if let Some(url) = url {
+                if object.text("url") != Some(url.as_str()) {
+                    tracing::debug!(
+                        %url,
+                        "a rule on the fetched page changed `url`; kept the one the \
+                         key was made from"
+                    );
+                    object.set_text("url", url);
+                    object.property_source.remove("url");
+                }
+            }
         }
 
         // Put it back: a stage does not consume what it did not produce, and a
@@ -185,6 +203,14 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
         by_field.entry(leaf.field).or_default().push(leaf);
     }
 
+    // The base every relative match resolves against: the document's own
+    // address, read ONCE before any rule runs. Read per field, a `url` rule
+    // that happened to be processed first — `by_field` is a HashMap, so
+    // which field goes first is the hash seed's choice — changed the base
+    // for the `img@src` after it, and the same page resolved its image
+    // differently from one run to the next.
+    let base = object.text("url").and_then(|u| url::Url::parse(u).ok());
+
     for (property, mut chain) in by_field {
         // A list COLLECTS, so every rule in its chain runs and there is nothing
         // to short-circuit: `article:section` gives the section and
@@ -221,7 +247,6 @@ fn apply(rules: &[ExtractRule], document: &str, object: &mut Object, overwrite: 
                 // property's declared kind chooses one. Either way what leaves
                 // this stage is clean, so nothing downstream has to know that
                 // an article's prose is called `content`.
-                let base = object.text("url").and_then(|u| url::Url::parse(u).ok());
                 let Some(value) = normalized(rule, property, &object.kind, value, base.as_ref())
                 else {
                     continue;

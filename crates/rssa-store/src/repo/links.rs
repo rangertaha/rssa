@@ -111,9 +111,7 @@ impl Links<'_> {
             // organization, and an edge of the first must not count against
             // the cardinality of the second. `link.kind` is the bare name, so
             // the owner is read off the far end.
-            let existing = self
-                .incoming_of(to, edge.kind(), edge.from_kind())
-                .await?;
+            let existing = self.incoming_of(to, edge.kind(), edge.from_kind()).await?;
             if let Some(other) = existing.iter().find(|l| &l.from != from) {
                 return Ok(Some(format!(
                     "`{}` is {} — the target already has a `{}` edge, from {}",
@@ -243,12 +241,7 @@ impl Links<'_> {
 
     /// The edges of one relationship into an object: `kind` from objects of
     /// `from_kind`.
-    async fn incoming_of(
-        &self,
-        id: &ObjectId,
-        kind: &str,
-        from_kind: &str,
-    ) -> Result<Vec<Link>> {
+    async fn incoming_of(&self, id: &ObjectId, kind: &str, from_kind: &str) -> Result<Vec<Link>> {
         let mut res = self
             .store
             .db()

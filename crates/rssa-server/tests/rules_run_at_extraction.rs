@@ -209,3 +209,131 @@ async fn a_relative_match_resolves_against_the_link_as_published() {
         "the URL itself is still canonical"
     );
 }
+
+#[tokio::test]
+async fn a_url_rule_and_a_relative_match_on_the_same_page_resolve_the_same_way_every_time() {
+    // Which field a rule set processes first was the hash seed's choice, and
+    // the base a relative match resolved against was re-read per field — so
+    // with a canonical-URL rule on the same page, the image resolved against
+    // the published link on some runs and against the canonical address on
+    // others.
+    let store = Store::memory().await.expect("a store");
+    let feed = uri_with_rules(
+        &store,
+        "https://example.com/feed.xml",
+        &[
+            rule("url", RuleKind::Attr, r#"link[rel="canonical"]@href"#),
+            rule("image", RuleKind::Attr, "img@src"),
+        ],
+    )
+    .await;
+    let page =
+        r#"<link rel="canonical" href="https://example.com/p/42"><img src="images/lead.jpg">"#;
+
+    for _ in 0..8 {
+        let batch = assemble(
+            &store,
+            &feed,
+            vec![entry("https://example.com/blog/post/", page)],
+        )
+        .await
+        .expect("a batch");
+        let object = &batch.objects[0];
+        assert_eq!(object.text("url"), Some("https://example.com/p/42"));
+        assert_eq!(
+            object.text("image"),
+            Some("https://example.com/blog/post/images/lead.jpg"),
+            "the base is the document's own address, read once before any rule"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_feed_title_that_cleans_away_to_nothing_is_filled_by_the_defaults() {
+    // Seeded raw, a `<title>` of markup and nothing else counted as present,
+    // the shipped `h1` default stepped aside, normalization then cleaned the
+    // title to nothing, and the item was dropped for having none.
+    let store = Store::memory().await.expect("a store");
+    let feed = uri_with_rules(&store, "https://example.com/feed.xml", &[]).await;
+
+    let batch = assemble(
+        &store,
+        &feed,
+        vec![RawItem {
+            url: Some("https://example.com/story".into()),
+            title: Some(r#"<img src="https://example.com/t.png">"#.into()),
+            content: Some("<h1>The real headline</h1><p>Body</p>".into()),
+            ..Default::default()
+        }],
+    )
+    .await
+    .expect("a batch");
+    assert_eq!(
+        batch.objects[0].text("title"),
+        Some("The real headline"),
+        "a default fills what normalization leaves unset"
+    );
+}
+
+#[tokio::test]
+async fn a_rule_on_a_property_declared_at_runtime_is_normalized_by_its_kind() {
+    // A rule normalizes as it matches, by the DEFAULT catalog's idea of the
+    // kind, and a property declared at runtime is one it has never heard of.
+    // The value reached the gate raw and the whole article was refused.
+    use rssa_core::entity::{Catalog, PropertyDef, PropertyKind};
+
+    let store = Store::memory().await.expect("a store");
+    let seed = store.types();
+    let mut types = seed.types().to_vec();
+    let article = types
+        .iter_mut()
+        .find(|t| t.name == "article")
+        .expect("article");
+    article.properties.push(PropertyDef {
+        order: 99,
+        name: "embargo_until".into(),
+        kind: PropertyKind::Datetime,
+        label: None,
+        plural: None,
+        description: None,
+        regex: None,
+        required: false,
+        many: false,
+        column: None,
+        shared: false,
+    });
+    let catalog = Catalog::with_shared(types, seed.relations().to_vec(), seed.shared().to_vec());
+    catalog.validate().expect("valid");
+    store.catalog().write(&catalog).await.expect("writing");
+    store.reload_catalog().await.expect("reloading");
+
+    let feed = uri_with_rules(
+        &store,
+        "https://example.com/feed.xml",
+        &[rule(
+            "embargo_until",
+            RuleKind::Attr,
+            r#"meta[name="embargo"]@content"#,
+        )],
+    )
+    .await;
+    let batch = assemble(
+        &store,
+        &feed,
+        vec![entry(
+            "https://example.com/story",
+            r#"<meta name="embargo" content="2026-09-09"><p>Body</p>"#,
+        )],
+    )
+    .await
+    .expect("a batch");
+    assert_eq!(
+        batch.objects[0].text("embargo_until"),
+        Some("2026-09-09T00:00:00Z"),
+        "normalized by the property's declared kind, whoever declared it"
+    );
+    store
+        .types()
+        .object("article", batch.objects[0].properties.clone())
+        .expect("and so it passes the gate");
+}
