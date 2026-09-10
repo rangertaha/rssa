@@ -205,7 +205,7 @@ move without polling.
 
 ```
 data: {"event":"run_started","run_id":"…","uri":"…","url":"…","trigger":"schedule","at":"…"}
-data: {"event":"run_finished","run_id":"…","status":"ok","stats":{"found":30,"stored":4},…}
+data: {"event":"run_finished","run_id":"…","status":"ok","stats":{"found":30,"stored":4,"filtered":26,"dropped":[{"stage":"language","reason":"language not in [\"eng\"]","count":26}]},…}
 data: {"event":"objects_stored","run_id":"…","objects":["…"],…}
 data: {"event":"metrics","fetches_active":12,"queue_depth":47,"objects_per_min":340.0,…}
 data: {"event":"job_dropped","uri":"…","reason":"queue_full","at":"…"}
@@ -225,6 +225,12 @@ them on its transient status line rather than in the log for that reason.
 and better than a percentage invented from nothing. `job_finished` carries
 `ok`, `failed` or `cancelled`, and is the one frame that answers "did that job
 work?" after the client that started it has gone.
+
+`stats.dropped` says WHY a stage removed objects, and is present only when one
+did. A count on its own is not enough: `"found": 40, "filtered": 40` reads as a
+filter doing its job, and is exactly what an `only = ["en"]` allow-list looked
+like while it was silently dropping every article from every `en-GB` feed. The
+reason names the configured value, so it says what to change.
 
 `lagged` is not an error condition to hide: the underlying channel is a
 broadcast, and a client that cannot keep up is told how many events it missed so

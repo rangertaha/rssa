@@ -494,6 +494,27 @@ impl Batch {
         }
     }
 
+    /// Record that a stage removed objects, and why.
+    ///
+    /// Takes the length BEFORE the removal so a caller cannot get the count
+    /// and the removal out of step — the shape that let a filter report a
+    /// number it had not actually dropped.
+    ///
+    /// A stage that removed nothing records nothing: "0 dropped" is noise on
+    /// every poll of every healthy feed.
+    pub fn record_drops(&mut self, stage: &str, reason: impl Into<String>, before: usize) {
+        let count = before.saturating_sub(self.objects.len()) as u64;
+        if count == 0 {
+            return;
+        }
+        self.stats.filtered += count;
+        self.stats.dropped.push(Dropped {
+            stage: stage.to_string(),
+            reason: reason.into(),
+            count,
+        });
+    }
+
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
     }
@@ -509,9 +530,25 @@ pub struct BatchStats {
     /// Items dropped because they were already stored.
     pub duplicates: u64,
     /// Items dropped by a filter stage.
+    ///
+    /// The COUNT. Why they were dropped is in [`Batch::dropped`], because a
+    /// count on its own is what made the worst filter bug of this project
+    /// invisible: `only = ["en"]` compared against `"en-GB"` and dropped every
+    /// article from every BBC feed, and the run reported "40 found, 40
+    /// filtered" — which reads as a filter doing its job.
     pub filtered: u64,
     /// Items that reached the exporters.
     pub stored: u64,
+    /// Why the filtered ones were dropped. See [`Dropped`].
+    ///
+    /// On the STATS rather than the batch, and that is the whole reason this
+    /// reaches anyone: `stats` is already carried by `RunFinished` and already
+    /// rendered by the TUI, so a reason recorded here arrives at the operator
+    /// without a single publish site changing. On the batch it would have been
+    /// one more field faithfully maintained and read by nothing — the shape
+    /// these counters were themselves guilty of until `describe` was written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dropped: Vec<Dropped>,
 }
 
 impl BatchStats {
@@ -540,7 +577,25 @@ impl BatchStats {
                 parts.push(format!("{n} {label}"));
             }
         }
+        // The reasons, after the counts. "40 found, 40 filtered" reads as a
+        // filter working; "40 filtered (language: language not in [\"eng\"])"
+        // is a sentence the bug is visible in.
+        if !self.dropped.is_empty() {
+            let why: Vec<String> = self
+                .dropped
+                .iter()
+                .map(|d| format!("{}: {}", d.stage, d.reason))
+                .collect();
+            parts.push(format!("({})", why.join("; ")));
+        }
         parts.join(", ")
+    }
+}
+
+impl Dropped {
+    /// `language dropped 40: not in ["eng"]` — one line an operator can act on.
+    pub fn describe(&self) -> String {
+        format!("{} dropped {}: {}", self.stage, self.count, self.reason)
     }
 }
 
@@ -617,6 +672,35 @@ pub trait Stage: Send + Sync {
 pub trait StageFactory: Send + Sync + 'static {
     fn meta(&self) -> &'static PluginMeta;
     fn build(&self, cfg: &PluginConfig) -> Result<Arc<dyn Stage>>;
+}
+
+/// Why a stage removed objects from a batch, and how many.
+///
+/// # A drop has to say why
+///
+/// A stage removing objects is ordinary — `language` filters by an allow-list,
+/// `normalize` refuses an item with no URL — and each one used to do it by
+/// `retain`, add to `stats.filtered`, and say nothing further. The run then
+/// reported "40 found, 40 filtered", which reads as a filter working.
+///
+/// It is also exactly what the worst filter bug in this project looked like
+/// while it was happening: `only = ["en"]` normalised to `["eng"]` and was
+/// compared against `"en-GB"`, so every article from every BBC feed was
+/// dropped, for as long as nobody thought to check. A reason attached to the
+/// count would have said `not in ["eng"]` next to a language of `en-GB`, and
+/// the bug is visible in that sentence.
+///
+/// So a stage that drops says which stage and why, aggregated per batch rather
+/// than per object: `dedupe` legitimately drops most of a steady-state poll,
+/// and an event per object would drown the one that matters.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Dropped {
+    /// The stage that removed them.
+    pub stage: String,
+    /// Why, in a form an operator can act on. Name the CONFIGURED value, not
+    /// just the rule: "not in [eng]" tells someone what to change.
+    pub reason: String,
+    pub count: u64,
 }
 
 /// What an exporter did with a batch.

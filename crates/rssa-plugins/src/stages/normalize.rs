@@ -460,7 +460,19 @@ impl Stage for Normalize {
             true
         });
 
-        batch.stats.filtered += (before - batch.objects.len()) as u64;
+        // One reason for both refusals: they are the same rule — an object
+        // this stage cannot make comparable is not carried further — and
+        // naming which of the two fired per object would mean two passes.
+        batch.record_drops(
+            NAME,
+            match (self.options.require_url, self.options.require_title) {
+                (true, true) => "no usable url, or no title",
+                (true, false) => "no usable url",
+                (false, true) => "no title",
+                (false, false) => "refused by normalize",
+            },
+            before,
+        );
         Ok(batch)
     }
 }

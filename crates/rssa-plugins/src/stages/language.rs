@@ -276,7 +276,11 @@ impl Stage for Language {
             batch
                 .objects
                 .retain(|object| self.keeps(object.text("lang")));
-            batch.stats.filtered += (before - batch.objects.len()) as u64;
+            // Naming the CONFIGURED value, not just the rule. `not in ["eng"]`
+            // beside an article whose language is `en-GB` is a sentence the bug
+            // is visible in; "filtered" is not, and "40 found, 40 filtered" is
+            // what this stage reported while it was emptying every BBC feed.
+            batch.record_drops(NAME, format!("language not in {:?}", self.only), before);
         }
 
         Ok(batch)
