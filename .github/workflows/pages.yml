@@ -1,13 +1,6 @@
 name: Docs
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - "docs/**"
-      - "README.md"
-      - "crates/**/*.rs"
-      - ".github/workflows/pages.yml"
   workflow_dispatch:
 
 permissions:
