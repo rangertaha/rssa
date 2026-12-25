@@ -246,13 +246,14 @@ and runs in under a second.
 
 ## Releases
 
-Pushing a `v*` tag builds binaries for Linux, macOS and Windows, attaches them
+The release workflow is started by hand on a `v*` tag. It builds binaries for Linux, macOS and Windows, attaches them
 to a GitHub Release, publishes a multi-architecture image to
 `ghcr.io/rangertaha/rssa`, and — when a `CARGO_REGISTRY_TOKEN` secret is
 present — publishes the crates to crates.io.
 
 ```bash
 git tag v0.1.1 && git push origin v0.1.1
+gh workflow run release.yml --ref v0.1.1 -f tag=v0.1.1
 ```
 
 ## Layout
