@@ -307,9 +307,8 @@ crates/
   rssa-client/   the typed HTTP + SSE client
   rssa/          the binary: CLI, TUI and MCP server
   rssa-desktop/  the Tauri window; outside the workspace, built on its own
-migrations/      *.surql, embedded at compile time
 docs/            diagram-first documentation
-config/          the commented default config.toml
+config/          a sample feed list; the default config is in rssa-core/config
 ```
 
 ## License

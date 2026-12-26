@@ -198,7 +198,7 @@ where
 mod cascade_lists {
     use super::URI_DEPENDENTS;
 
-    const SCHEMA: &str = include_str!("../../../../migrations/0001_init.surql");
+    const SCHEMA: &str = include_str!("../../migrations/0001_init.surql");
 
     fn uri_referencing_tables() -> Vec<String> {
         SCHEMA

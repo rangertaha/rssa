@@ -38,7 +38,7 @@ RSSA_SCHEDULER__MAX_CONCURRENT=32 rssa server
 
 ## Reference
 
-Every section and option of [`config/config.default.toml`](../config/config.default.toml),
+Every section and option of [`crates/rssa-core/config/config.default.toml`](../crates/rssa-core/config/config.default.toml),
 which is the file written on first run. Commented lines are options whose
 default is what the daemon does when they are absent; the template carries the
 same ones, so anything you can uncomment here exists.

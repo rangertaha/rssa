@@ -36,12 +36,18 @@ macro_rules! id_type {
     };
 }
 
-id_type!(/// Identifier of a [`Domain`] record.
-    DomainId);
-id_type!(/// Identifier of a [`Uri`] record.
-    UriId);
-id_type!(/// Identifier of a [`Subscription`] record.
-    SubscriptionId);
+id_type!(
+    /// Identifier of a [`Domain`] record.
+    DomainId
+);
+id_type!(
+    /// Identifier of a [`Uri`] record.
+    UriId
+);
+id_type!(
+    /// Identifier of a [`Subscription`] record.
+    SubscriptionId
+);
 
 /// A site items are collected from — the root of a `DOMAIN -> URI` tree.
 #[derive(Debug, Clone, Serialize, Deserialize)]

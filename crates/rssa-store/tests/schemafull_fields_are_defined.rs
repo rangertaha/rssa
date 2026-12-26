@@ -50,7 +50,7 @@ fn root() -> PathBuf {
 /// mistake more quietly, because the answer depended on the filesystem.
 fn schema() -> BTreeMap<String, BTreeSet<String>> {
     let mut out: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let dir = root().join("migrations");
+    let dir = root().join("crates/rssa-store/migrations");
 
     let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
         .expect("migrations/ is readable")

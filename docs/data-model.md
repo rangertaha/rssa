@@ -3,7 +3,7 @@
 ![The rssa data model](diagrams/data-model.svg)
 
 An embedded SurrealDB database, every table `SCHEMAFULL`. The schema lives in
-[`migrations/`](../migrations) and is applied at startup; applied versions are
+[`crates/rssa-store/migrations/`](../crates/rssa-store/migrations) and is applied at startup; applied versions are
 recorded in `_migration`, so a restart is a no-op and an upgrade runs only what
 is new.
 

@@ -1100,5 +1100,5 @@ pub fn default_data_dir(user_scoped: bool) -> PathBuf {
 
 /// The commented default written on first run.
 pub fn default_config_toml() -> String {
-    include_str!("../../../config/config.default.toml").to_string()
+    include_str!("../config/config.default.toml").to_string()
 }
