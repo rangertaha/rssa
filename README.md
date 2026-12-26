@@ -1,5 +1,11 @@
 # rssa
 
+[![CI](https://github.com/rangertaha/rssa/actions/workflows/ci.yml/badge.svg)](https://github.com/rangertaha/rssa/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/rangertaha/rssa)](https://github.com/rangertaha/rssa/releases/latest)
+[![crates.io](https://img.shields.io/crates/v/rssa.svg)](https://crates.io/crates/rssa)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
+[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+
 A news crawler in Rust. It fetches feeds and pages on a schedule, extracts what
 it finds by rules you can edit, and stores every story it collects as an
 **event** — one row per story, keyed by its URL, with a title, summary, dates
@@ -59,7 +65,7 @@ own list with `rssa seed --from <opml|json|urls> --sites <urls> --verify`.
 ## Install
 
 ```bash
-cargo install --path crates/rssa
+cargo install rssa
 # or, from a checkout
 cargo build --release && ./target/release/rssa --help
 ```
